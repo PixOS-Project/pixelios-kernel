@@ -209,13 +209,16 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         # docs/research/26 row 1). Off by default: no IO80211 stand-in exists yet, so wifid would only fail and burn CPU.
         node('wlan', [ph(), ('device_type', cstr('wlan')), ('compatible', cstr('sweet,wlan'))])] if wlan_node else []))
 
+    # Only boards with a framebuffer get the node: cheetah's fb_base is 0 (the bootloader hands no
+    # framebuffer over, see device/google/cheetah/docs/PORT-STATUS.md), and a node with reg 0 would make
+    # XNU's console write to physical address 0.
     fbcon = node('sweet-fbcon', [
         ph(),
         ('reg', u64(config['fb_base'], config['fb_size'])),
         ('width', u32(config['fb_width'])),
         ('height', u32(config['fb_height'])),
         ('stride', u32(config['fb_stride'])),
-    ])
+    ]) if config.get('fb_base') else None
 
     # bsd/dev/sweet_ufs.c: the UFS host ABL leaves running (absolute physical reg).
     ufs = node('sweet-ufs', [
@@ -341,7 +344,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, fbcon, buttons] + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([keys] if keys else []) + ([touch] if touch else []))
+    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([keys] if keys else []) + ([touch] if touch else []))
 
 
 if __name__ == '__main__':

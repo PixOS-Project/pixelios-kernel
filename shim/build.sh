@@ -212,8 +212,9 @@ elif [ -n "$dvfs_khz" ]; then
 	echo "--dvfs needs --touch-probe=dvfs" >&2; exit 2
 fi
 if [ "$boot_xnu" = 1 ]; then
-	# Jump into the SWEETXNU payload (ramdisk) right after display setup; bluejay only.
-	[ "$gs101" = 1 ] || { echo "--boot-xnu needs a gs101 board" >&2; exit 2; }
+	# Jump into the SWEETXNU payload (ramdisk) right after display setup. Probe SoCs only: the payload
+	# handoff path is the same on gs201 (it needs no display, only the DTB and the payload address).
+	case "$soc" in google/gs101|google/gs201) ;; *) echo "--boot-xnu needs a probe SoC (gs101/gs201)" >&2; exit 2 ;; esac
 	CFLAGS="$CFLAGS -DBOOT_XNU"
 fi
 if [ "$gpu_handover" = 1 ]; then
