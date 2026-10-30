@@ -387,6 +387,22 @@ size_hex=$("$NM" $O/shim.elf | awk '$3=="_end"{print $1}')
 size=$((16#$size_hex))
 truncate -s "$size" $O/Image
 if [ -n "$payload" ]; then
+	# The XNU payload travels inside the kernel Image, right after _end, and the
+	# arm64 header's image_size field is patched to cover it: the ABL copies
+	# exactly image_size bytes. The ramdisk stays as well (harmless), but the
+	# loader prefers the in-image copy - on cheetah the ABL does not place our
+	# ramdisk at the address /chosen reports (observed 2026-10-30: 0xb0000000
+	# held foreign data, "no SWEETXNU payload"), so the DT cannot be trusted for
+	# this.
+	cat "$payload" >> $O/Image
+	"$PYTHON" - "$O/Image" <<'EOF'
+import os, struct, sys
+p = sys.argv[1]
+size = os.path.getsize(p)
+with open(p, 'r+b') as f:
+    f.seek(16)
+    f.write(struct.pack('<Q', size))       # image_size: code0(4) code1(4) text_offset(8) image_size(8)
+EOF
 	cp "$payload" $O/ramdisk.bin
 else
 	(cd "$O" && rm -rf rd && mkdir rd && cd rd && find . | cpio -o -H newc --quiet | gzip -9 > ../ramdisk.bin)

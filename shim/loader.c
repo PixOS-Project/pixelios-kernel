@@ -77,7 +77,22 @@ const char *loader_boot(uintptr_t dtb)
 		return "no initrd in /chosen";
 	con_hex2("INITRD", "lo=", rd_start, "hi=", rd_end);
 
-	uintptr_t payload_addr = shim_find_magic(rd_start, rd_end, "SWEETXNU", 8);
+	/* The payload is appended to the kernel Image right after _end (build.sh
+	 * patches the arm64 header's image_size to cover it). Prefer that copy: on
+	 * cheetah the ABL does not put our ramdisk at the address /chosen reports, so
+	 * the DT range is only a fallback (bluejay keeps working either way). */
+	extern char _end[];
+	uintptr_t payload_addr = 0;
+	{
+		uintptr_t in_image = (uintptr_t)_end;
+		if (*(volatile const uint64_t *)in_image ==
+		    ((uint64_t)0x554e585445455753ULL)) {   /* "SWEETXNU" little-endian, 8 bytes */
+			payload_addr = in_image;
+		}
+	}
+	con_hex("LB image payload", payload_addr);
+	if (!payload_addr)
+		payload_addr = shim_find_magic(rd_start, rd_end, "SWEETXNU", 8);
 	if (!payload_addr)
 		return "no SWEETXNU payload";
 	if (payload_addr > rd_end || rd_end - payload_addr < sizeof(struct payload))
