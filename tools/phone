@@ -540,6 +540,18 @@ def observe_state(logger=None):
         has_fb_dev = (rc_fb == 0 and bool(re.search(r"^\S+\s+fastboot", fb_out, re.M)))
 
     if has_adb_dev or has_fb_dev:
+        # adb/fastboot see a device that phone-state did not: the phone changed state
+        # between the two probes (a 1 s boot into recovery is enough - test_phone_sm
+        # test_03). Re-probe once so the device is classified by its product instead of
+        # being called another phone; a device that is not bluejay still ends below.
+        rc_ps, ps_out, _ = run_bounded([ps_bin], timeout_s=12, logger=logger)
+        m = re.search(r"^RESULT:\s+([A-Z]+)\s+state=(\w+)\s+product=(\w+)", ps_out, re.M)
+        if m:
+            _, ps_state, ps_prod = m.groups()
+            if logger:
+                logger.log(f"observe_state: re-probe after an adb/fastboot sighting: rc={rc_ps} state={ps_state} product={ps_prod}")
+            if ps_state in ("fastboot", "recovery", "android", "booting") and ps_prod == "bluejay":
+                return ps_state
         return "other-device"
 
     if usb_has_google:
