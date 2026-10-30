@@ -164,8 +164,15 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet'):
     adt_blob = open(adt_path, 'rb').read()
     # The ADT decides where the kernel's RAM is (mkadt.py --highmem).
     PHYS_BASE, MEM_SIZE = adt_dram(adt_blob)
-    if not any(PHYS_BASE >= base and PHYS_BASE + MEM_SIZE <= base + size
-               for base, size in boards.BOARDS[board]['dram_banks']):
+    # The window must be covered by the board's DRAM. One bank suffices for most boards, but the banks
+    # can be physically contiguous (cheetah: 0x880000000, 0x900000000, ... each 2 GiB), and then a window
+    # that spans several of them is just as valid - it is one contiguous physical range.
+    banks = sorted(boards.BOARDS[board]['dram_banks'])
+    covered = PHYS_BASE
+    for base, size in banks:
+        if base <= covered < base + size:
+            covered = base + size
+    if not (PHYS_BASE + MEM_SIZE <= covered):
         raise SystemExit(f'ADT RAM range does not fit board {board}')
     pieces = [(s['vmaddr'], s['vmsize'], buf[s['fileoff']:s['fileoff'] + s['filesize']]) for s in segs]
     ramdisk = None
