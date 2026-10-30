@@ -364,6 +364,7 @@ def c_header(board: str) -> str:
         "FB_BASE": "fb_base", "FB_SIZE": "fb_size", "FB_W": "fb_width",
         "FB_H": "fb_height", "FB_STRIDE": "fb_stride", "UFS_BASE": "ufs_base",
         "UFS_PRDT_BYTE_GRAN": "ufs_prdt_byte_gran", "UART_BASE": "uart_base",
+        "USB_BASE": "usb_base",
         "DECON_BASE": "decon_base", "NR_CPUS": "cpu_count",
         "PSCI_SYSTEM_RESET": "psci_system_reset",
     }
