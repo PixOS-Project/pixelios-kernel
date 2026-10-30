@@ -27,10 +27,13 @@ gets. Everything below is *read from source*; no value has been measured on the 
 
 ## What is still unknown (hard stop)
 
-1. **framebuffer base and size** - `board.json` has `fb_base = 0`. No framebuffer node in the DT, so it
-   must be measured. Until then a cheetah image must not be booted (the console writes to `FB_BASE`).
-2. **live memory map / carve-outs** - the DT is the kernel's view; the shim must print its own before
-   `xnu_ram` is set.
+1. ~~**framebuffer base and size**~~ - **answered: there is none.** No framebuffer node is handed over, and
+   a read-only dump of the whole DECON0 window after handover (0x1c240000 + 0x6000, all 6144 words readable)
+   holds no window base and no DRAM address: the bootloader clears its splash windows. `fb_base` stays 0 and a
+   cheetah image runs with the screen console off; log via USB. A panel console would mean porting DECON+DSIM.
+2. ~~**live memory map / carve-outs**~~ - **measured.** The probe printed all six /memory banks and all 43
+   reserved-memory children. `board.json` now carries `xnu_ram = 0x880000000 + 0x13E000000` (4.97 GiB): the
+   contiguous free part of the high bank below the first carve-out (faceauth_tpu at 0x9be800000).
 3. **UFS cold re-init** - `soc/google/gs201/shim` refuses; the 38.4 MHz tables and sequence are not
    ported (see `soc/google/gs201/docs/gs201-facts.md`).
 4. **ACPM/PMIC, WLAN, GPU, touch, keys, userdata size** - not read for gs201. Do not copy bluejay's.
@@ -57,11 +60,9 @@ reaches Android. Use the USB log.
 
 1. **Phase 0 (done here, host only).** gs201 `soc.json` and cheetah `board.json` from cited sources;
    gs201 shim refuses instead of applying gs101's tables; bluejay stays byte-identical; gate green.
-2. **Phase 1.** A read-only probe (no framebuffer writes, no gs101 register pokes) booted with
-   `fastboot boot` on the phone: prints the live FDT memory map, whether the bootloader left a
-   framebuffer (live video node) and the PSCI/SMCCC/MIDR/GIC/timer state. The framebuffer base itself
-   must come from the DECON scanout registers, which have not been read for gs201 yet. Then fill
-   `fb_base`/`fb_size`/`xnu_ram` and run `tools/pix check cheetah`.
+2. **Phase 1 (done, on hardware).** The read-only probe boots with `fastboot boot` and logs over the USB
+   CDC-ACM gadget: FDT memory map (6 banks, 43 reservations), PSCI 1.1 with all 8 cores, MIDRs, GIC/TYPER,
+   timer, UFS HCI, DWC3, DECON. `xnu_ram` is in `board.json`; the framebuffer turned out not to exist.
 3. **Phase 2.** Port gs201 UFS cold init from the vendor tree (38.4 MHz tables, PRDT layout), then a
    read-only `--udump` compared against Android's view.
 4. **Phase 3.** XNU: ADT for gs201 (GIC/timer/8 CPUs), UFS driver check (patch 0080), then the iOS

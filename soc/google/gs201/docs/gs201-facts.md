@@ -108,3 +108,14 @@ Two gs101 leftovers made the probe fail on gs201 and are fixed in the same
 change: the DWC3 base was hardcoded twice (`usbprobe.h`, `usbgadget.c`), and
 `usbprobe.c` read the gs101 PMU USB-PHY words at 0x1746_xxxx (a data abort on
 gs201, now `SOC_GS101` only).
+
+## Display: no framebuffer handover (measured 2026-10-30)
+
+The device DT hands over no video node, and a read-only dump of the full DECON0
+window (`0x1c240000` + `0x6000`, all 6144 words read without a fault) contains no
+window base address and no word in the DRAM range - the bootloader clears its
+splash windows before the jump (its own log says `command mode, hw trigger`,
+then `decon0 registered successfully`, and the ABL tears the pipe down again).
+So `fb_base` stays 0 for cheetah and the shim console stays off; a panel console
+would mean programming DECON + DSIM + the panel driver. The ABL log does give the
+mode: `xres 1440 yres 3120`, `win_end_pos 0xc2f059f` (x=1439, y=3119).
