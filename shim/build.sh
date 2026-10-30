@@ -445,94 +445,99 @@ else
 	chk "usbgadget_host_test" $O/usbgadget_host_test
 	chk "usbpool_host_test (compile)" gcc -O1 -Wall -Wextra -I. -DUSB_DMA_HI_BASE=1 -o $O/usbpool_host_test usbpool.c usbpool_host_test.c
 	chk "usbpool_host_test" $O/usbpool_host_test
-	chk "wlanprobe_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/wlanprobe_host_test wlanprobe_host_test.c
-	chk "wlanprobe_host_test" $O/wlanprobe_host_test
-	# --wlan-rails (wlanrails.c) against the fake APM of acpm_host_test.c; --wlan-en (wlanen.c) against a fake GPIO bank. try_write32 is deliberately absent from the rails test (linking fails if wlanrails.c ever writes).
-	chk "wlanrails_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DTOUCH_RAILS_WRITE -I. -I$O -include $O/board_config.h -o $O/wlanrails_host_test wlanrails_host_test.c
-	chk "wlanrails_host_test" $O/wlanrails_host_test
-	chk "wlanen_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DWLAN_EN_RUN -I. -I$O -include $O/board_config.h -o $O/wlanen_host_test wlanen_host_test.c
-	chk "wlanen_host_test" $O/wlanen_host_test
-	chk "wlansmc_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DWLAN_SMC_READ -I. -I$O -include $O/board_config.h -o $O/wlansmc_host_test wlansmc_host_test.c
-	chk "wlansmc_host_test" $O/wlansmc_host_test
-	chk "wlaniso_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DWLAN_SMC_READ -DWLAN_ISO_RUN -I. -I$O -include $O/board_config.h -o $O/wlaniso_host_test wlaniso_host_test.c
-	chk "wlaniso_host_test" $O/wlaniso_host_test
-	# --wlan-link (wlanlink.c) against a fake SoC, once per step bound N (S22 is a documented skip: one 0 us delay row; N=20..36 run in the fake SoC; S24 = read-only link report, S25 = read-only iATU layout, S26 = iATU region 0 programmed + CFG window reads, S27 = read-only endpoint config dump + iATU region 1 reset values, S28 = BAR sizing + assignment, S29 = region 1 + BAR0 window + Command MEM, S30 = the first BAR0 read, S31 = read-only ChipCommon eromptr / clk_ctl_st / capabilities_ext, S32 = BAR0 window move to the EROM page + 896 dword dump, S33 = read-only PMU / ARM CA7 wrapper / SYS_MEM wrapper state through three more window moves, S34 = SRPWR request, S35 = SYS_MEM core reset + bank sizing, S36 = ARM CA7 halt: the first BAR0 writes, research 40)
-	for n in 7 8 10 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36; do
-		chk "wlanlink_host_test$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DWLAN_LINK_N=$n -I. -I$O -include $O/board_config.h -o $O/wlanlink_host_test$n wlanlink_host_test.c
-		chk "wlanlink_host_test$n" $O/wlanlink_host_test$n
-	done
-	chk "gpuprobe_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/gpuprobe_host_test gpuprobe_host_test.c
-	chk "gpuprobe_host_test" $O/gpuprobe_host_test
-	chk "gpuprobe_dump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpuprobe_dump_host_test gpuprobe_dump_host_test.c
-	chk "gpuprobe_dump_host_test" $O/gpuprobe_dump_host_test
-	chk "gpus2mpu_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpus2mpu_host_test gpus2mpu_host_test.c
-	chk "gpus2mpu_host_test" $O/gpus2mpu_host_test
-	chk "gpujob_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpujob_host_test gpus2mpu.c gpujob_host_test.c
-	chk "gpujob_host_test" $O/gpujob_host_test
-	chk "gpupower_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpupower_host_test gpupower_host_test.c
-	chk "gpupower_host_test" $O/gpupower_host_test
-	chk "gpupower_stack_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DGPU_POWER_STACK -I. -I$O -include $O/board_config.h -o $O/gpupower_stack_host_test gpupower_host_test.c
-	chk "gpupower_stack_host_test" $O/gpupower_stack_host_test
-	# --gpu-clk (gpuclk.c) against the fake DVFS-channel APM of dvfs_host_test.c; the two gate variants use a copy of the board header with one ACPM gate forced to 0
-	sed 's/^#define ACPM_LAYOUT_VERIFIED 1$/#define ACPM_LAYOUT_VERIFIED 0/' $O/board_config.h > $O/board_config_l0.h
-	sed 's/^#define ACPM_ELEM_UNIT_VERIFIED 1$/#define ACPM_ELEM_UNIT_VERIFIED 0/' $O/board_config.h > $O/board_config_u0.h
-	GCLK="gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DGPU_CLK -I."
-	chk "gpuclk_host_test (compile)" $GCLK -I$O -include $O/board_config.h -o $O/gpuclk_host_test gpuclk_host_test.c
-	chk "gpuclk_host_test" $O/gpuclk_host_test
-	chk "gpuclk_gate_l_host_test (compile)" $GCLK -DGATE_TEST -I$O -include $O/board_config_l0.h -o $O/gpuclk_gate_l_host_test gpuclk_host_test.c
-	chk "gpuclk_gate_l_host_test" $O/gpuclk_gate_l_host_test
-	chk "gpuclk_gate_u_host_test (compile)" $GCLK -DGATE_TEST -DGATE_UNIT -I$O -include $O/board_config_u0.h -o $O/gpuclk_gate_u_host_test gpuclk_host_test.c
-	chk "gpuclk_gate_u_host_test" $O/gpuclk_gate_u_host_test
-	# --gpu-rails (gpurails.c) against the fake APM of acpm_host_test.c; the gate variants again use the sed'ed headers, a null-config variant drops ACPM_S11_KNOWN
-	GRL="gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -I."
-	chk "gpurails_host_test (compile)" $GRL -DTOUCH_RAILS_WRITE -I$O -include $O/board_config.h -o $O/gpurails_host_test gpurails_host_test.c
-	chk "gpurails_host_test" $O/gpurails_host_test
-	chk "gpurails_gate_l_host_test (compile)" $GRL -DTOUCH_RAILS_WRITE -DGATE_TEST -I$O -include $O/board_config_l0.h -o $O/gpurails_gate_l_host_test gpurails_host_test.c
-	chk "gpurails_gate_l_host_test" $O/gpurails_gate_l_host_test
-	chk "gpurails_gate_u_host_test (compile)" $GRL -DTOUCH_RAILS_WRITE -DGATE_TEST -DGATE_UNIT -I$O -include $O/board_config_u0.h -o $O/gpurails_gate_u_host_test gpurails_host_test.c
-	chk "gpurails_gate_u_host_test" $O/gpurails_gate_u_host_test
-	sed 's/^#define ACPM_S11_KNOWN 1$/#define ACPM_S11_KNOWN 0/' $O/board_config.h > $O/board_config_s0.h
-	sed 's/^#define ACPM_S11_ON_KNOWN 1$/#define ACPM_S11_ON_KNOWN 0/' $O/board_config.h > $O/board_config_n0.h
-	chk "gpurails_null_host_test (compile)" $GRL -DTOUCH_RAILS_WRITE -DNULL_TEST -I$O -include $O/board_config_s0.h -o $O/gpurails_null_host_test gpurails_host_test.c
-	chk "gpurails_null_host_test" $O/gpurails_null_host_test
-	# --gpu-rail-on (gpurailon.c, the S2MPG11 BUCK2S writer) against the same fake APM; gate variants and a null rail_on block
-	GRO="$GRL -DTOUCH_RAILS_WRITE -DGPU_RAIL_ON"
-	chk "gpurailon_host_test (compile)" $GRO -I$O -include $O/board_config.h -o $O/gpurailon_host_test gpurailon_host_test.c
-	chk "gpurailon_host_test" $O/gpurailon_host_test
-	chk "gpurailon_gate_l_host_test (compile)" $GRO -DGATE_TEST -I$O -include $O/board_config_l0.h -o $O/gpurailon_gate_l_host_test gpurailon_host_test.c
-	chk "gpurailon_gate_l_host_test" $O/gpurailon_gate_l_host_test
-	chk "gpurailon_gate_u_host_test (compile)" $GRO -DGATE_TEST -DGATE_UNIT -I$O -include $O/board_config_u0.h -o $O/gpurailon_gate_u_host_test gpurailon_host_test.c
-	chk "gpurailon_gate_u_host_test" $O/gpurailon_gate_u_host_test
-	chk "gpurailon_null_host_test (compile)" $GRO -DNULL_TEST -I$O -include $O/board_config_n0.h -o $O/gpurailon_null_host_test gpurailon_host_test.c
-	chk "gpurailon_null_host_test" $O/gpurailon_null_host_test
-	chk "touch_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/touch_host_test touch_host_test.c
-	chk "touch_host_test" $O/touch_host_test
-	chk "acpm_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DTOUCH_RAILS_WRITE -I. -I$O -include $O/board_config.h -o $O/acpm_host_test acpm_host_test.c
-	chk "acpm_host_test" $O/acpm_host_test
-	for v in 0 1; do chk "rails_host_test$v (compile)" gcc -O1 -Wall -Wextra -Werror -DRT_VERIFIED=$v -I. -I$O -include $O/board_config.h -o $O/rails_host_test$v rails_host_test.c; chk "rails_host_test$v" $O/rails_host_test$v; done
-	# ACPM DVFS client (docs/research/25): the fake channel-1 APM; the read-only build has no request tests (no acpm_dvfs_set there).
-	# Every check below FAILS the build (a plain `a && b && echo PASS` chain only skips the PASS line under set -e: review dvfs-1 M1).
-	chk "dvfs_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DTOUCH_DVFS_WRITE -I. -I$O -include $O/board_config.h -o $O/dvfs_host_test dvfs_host_test.c
-	chk "dvfs_host_test (rw)" $O/dvfs_host_test
-	chk "dvfs_host_test_ro (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/dvfs_host_test_ro dvfs_host_test.c
-	chk "dvfs_host_test (ro)" $O/dvfs_host_test_ro
-	for w in 0 1; do
-		chk "dvfs_probe_host_test$w (compile)" gcc -O1 -Wall -Wextra -Werror -DDP_WRITE=$w -I. -I$O -include $O/board_config.h -o $O/dvfs_probe_host_test$w dvfs_probe_host_test.c
-		chk "dvfs_probe_host_test DP_WRITE=$w" $O/dvfs_probe_host_test$w
-	done
-	# review 2 M3: a read-only (railsr) image must not contain the UPDATE path
-	gcc -O1 -w -DTOUCH_PROBE -DTOUCH_RAILS -I. -I$O -include $O/board_config.h -c -o $O/acpm_ro.o acpm.c
-	chk "railsr object has no acpm_pmic_update" sh -c '! nm $O/acpm_ro.o | grep -q acpm_pmic_update'
-	# the same for DVFS: a dvfsr object has the read path and no request path (acpm_dvfs_set); the dvfs object has both
-	gcc -O1 -w -DTOUCH_PROBE -DTOUCH_DVFS -I. -I$O -include $O/board_config.h -c -o $O/acpm_dvfs_ro.o acpm.c
-	chk "dvfsr object has acpm_dvfs_get" sh -c 'nm $O/acpm_dvfs_ro.o | grep -q acpm_dvfs_get'
-	chk "dvfsr object has no acpm_dvfs_set" sh -c '! nm $O/acpm_dvfs_ro.o | grep -q acpm_dvfs_set'
-	gcc -O1 -w -DTOUCH_PROBE -DTOUCH_DVFS -DTOUCH_DVFS_WRITE -I. -I$O -include $O/board_config.h -c -o $O/acpm_dvfs_rw.o acpm.c
-	chk "dvfs object has acpm_dvfs_set" sh -c 'nm $O/acpm_dvfs_rw.o | grep -q acpm_dvfs_set'
-	# a --gpu-clk object has the GPU-only request path and NOT the CPU one; a plain one has neither
-	gcc -O1 -w -DGPU_CLK -I. -I$O -include $O/board_config.h -c -o $O/acpm_gpuclk.o acpm.c
-	chk "gpu-clk acpm object has acpm_dvfs_reassert and no acpm_dvfs_set" sh -c 'nm $O/acpm_gpuclk.o | grep -q acpm_dvfs_reassert && ! nm $O/acpm_gpuclk.o | grep -q acpm_dvfs_set'
-	chk "acpm objects built without --gpu-clk have no acpm_dvfs_reassert" sh -c '! nm $O/acpm_ro.o $O/acpm_dvfs_ro.o $O/acpm_dvfs_rw.o | grep -q acpm_dvfs_reassert'
+	# The wlan/gpu/touch/ACPM host tests need the gs101 board keys (soc/google/gs101/soc.json: wlan, gpu, acpm,
+	# touch_*). A board on another SoC has none of them, so they are gs101-only - the gate itself builds bluejay,
+	# where every one of them still runs.
+	if [ "$gs101" = 1 ]; then
+		chk "wlanprobe_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/wlanprobe_host_test wlanprobe_host_test.c
+		chk "wlanprobe_host_test" $O/wlanprobe_host_test
+		# --wlan-rails (wlanrails.c) against the fake APM of acpm_host_test.c; --wlan-en (wlanen.c) against a fake GPIO bank. try_write32 is deliberately absent from the rails test (linking fails if wlanrails.c ever writes).
+		chk "wlanrails_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DTOUCH_RAILS_WRITE -I. -I$O -include $O/board_config.h -o $O/wlanrails_host_test wlanrails_host_test.c
+		chk "wlanrails_host_test" $O/wlanrails_host_test
+		chk "wlanen_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DWLAN_EN_RUN -I. -I$O -include $O/board_config.h -o $O/wlanen_host_test wlanen_host_test.c
+		chk "wlanen_host_test" $O/wlanen_host_test
+		chk "wlansmc_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DWLAN_SMC_READ -I. -I$O -include $O/board_config.h -o $O/wlansmc_host_test wlansmc_host_test.c
+		chk "wlansmc_host_test" $O/wlansmc_host_test
+		chk "wlaniso_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DWLAN_SMC_READ -DWLAN_ISO_RUN -I. -I$O -include $O/board_config.h -o $O/wlaniso_host_test wlaniso_host_test.c
+		chk "wlaniso_host_test" $O/wlaniso_host_test
+		# --wlan-link (wlanlink.c) against a fake SoC, once per step bound N (S22 is a documented skip: one 0 us delay row; N=20..36 run in the fake SoC; S24 = read-only link report, S25 = read-only iATU layout, S26 = iATU region 0 programmed + CFG window reads, S27 = read-only endpoint config dump + iATU region 1 reset values, S28 = BAR sizing + assignment, S29 = region 1 + BAR0 window + Command MEM, S30 = the first BAR0 read, S31 = read-only ChipCommon eromptr / clk_ctl_st / capabilities_ext, S32 = BAR0 window move to the EROM page + 896 dword dump, S33 = read-only PMU / ARM CA7 wrapper / SYS_MEM wrapper state through three more window moves, S34 = SRPWR request, S35 = SYS_MEM core reset + bank sizing, S36 = ARM CA7 halt: the first BAR0 writes, research 40)
+		for n in 7 8 10 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36; do
+			chk "wlanlink_host_test$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DWLAN_LINK_N=$n -I. -I$O -include $O/board_config.h -o $O/wlanlink_host_test$n wlanlink_host_test.c
+			chk "wlanlink_host_test$n" $O/wlanlink_host_test$n
+		done
+		chk "gpuprobe_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/gpuprobe_host_test gpuprobe_host_test.c
+		chk "gpuprobe_host_test" $O/gpuprobe_host_test
+		chk "gpuprobe_dump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpuprobe_dump_host_test gpuprobe_dump_host_test.c
+		chk "gpuprobe_dump_host_test" $O/gpuprobe_dump_host_test
+		chk "gpus2mpu_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpus2mpu_host_test gpus2mpu_host_test.c
+		chk "gpus2mpu_host_test" $O/gpus2mpu_host_test
+		chk "gpujob_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpujob_host_test gpus2mpu.c gpujob_host_test.c
+		chk "gpujob_host_test" $O/gpujob_host_test
+		chk "gpupower_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpupower_host_test gpupower_host_test.c
+		chk "gpupower_host_test" $O/gpupower_host_test
+		chk "gpupower_stack_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DGPU_POWER_STACK -I. -I$O -include $O/board_config.h -o $O/gpupower_stack_host_test gpupower_host_test.c
+		chk "gpupower_stack_host_test" $O/gpupower_stack_host_test
+		# --gpu-clk (gpuclk.c) against the fake DVFS-channel APM of dvfs_host_test.c; the two gate variants use a copy of the board header with one ACPM gate forced to 0
+		sed 's/^#define ACPM_LAYOUT_VERIFIED 1$/#define ACPM_LAYOUT_VERIFIED 0/' $O/board_config.h > $O/board_config_l0.h
+		sed 's/^#define ACPM_ELEM_UNIT_VERIFIED 1$/#define ACPM_ELEM_UNIT_VERIFIED 0/' $O/board_config.h > $O/board_config_u0.h
+		GCLK="gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DGPU_CLK -I."
+		chk "gpuclk_host_test (compile)" $GCLK -I$O -include $O/board_config.h -o $O/gpuclk_host_test gpuclk_host_test.c
+		chk "gpuclk_host_test" $O/gpuclk_host_test
+		chk "gpuclk_gate_l_host_test (compile)" $GCLK -DGATE_TEST -I$O -include $O/board_config_l0.h -o $O/gpuclk_gate_l_host_test gpuclk_host_test.c
+		chk "gpuclk_gate_l_host_test" $O/gpuclk_gate_l_host_test
+		chk "gpuclk_gate_u_host_test (compile)" $GCLK -DGATE_TEST -DGATE_UNIT -I$O -include $O/board_config_u0.h -o $O/gpuclk_gate_u_host_test gpuclk_host_test.c
+		chk "gpuclk_gate_u_host_test" $O/gpuclk_gate_u_host_test
+		# --gpu-rails (gpurails.c) against the fake APM of acpm_host_test.c; the gate variants again use the sed'ed headers, a null-config variant drops ACPM_S11_KNOWN
+		GRL="gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -I."
+		chk "gpurails_host_test (compile)" $GRL -DTOUCH_RAILS_WRITE -I$O -include $O/board_config.h -o $O/gpurails_host_test gpurails_host_test.c
+		chk "gpurails_host_test" $O/gpurails_host_test
+		chk "gpurails_gate_l_host_test (compile)" $GRL -DTOUCH_RAILS_WRITE -DGATE_TEST -I$O -include $O/board_config_l0.h -o $O/gpurails_gate_l_host_test gpurails_host_test.c
+		chk "gpurails_gate_l_host_test" $O/gpurails_gate_l_host_test
+		chk "gpurails_gate_u_host_test (compile)" $GRL -DTOUCH_RAILS_WRITE -DGATE_TEST -DGATE_UNIT -I$O -include $O/board_config_u0.h -o $O/gpurails_gate_u_host_test gpurails_host_test.c
+		chk "gpurails_gate_u_host_test" $O/gpurails_gate_u_host_test
+		sed 's/^#define ACPM_S11_KNOWN 1$/#define ACPM_S11_KNOWN 0/' $O/board_config.h > $O/board_config_s0.h
+		sed 's/^#define ACPM_S11_ON_KNOWN 1$/#define ACPM_S11_ON_KNOWN 0/' $O/board_config.h > $O/board_config_n0.h
+		chk "gpurails_null_host_test (compile)" $GRL -DTOUCH_RAILS_WRITE -DNULL_TEST -I$O -include $O/board_config_s0.h -o $O/gpurails_null_host_test gpurails_host_test.c
+		chk "gpurails_null_host_test" $O/gpurails_null_host_test
+		# --gpu-rail-on (gpurailon.c, the S2MPG11 BUCK2S writer) against the same fake APM; gate variants and a null rail_on block
+		GRO="$GRL -DTOUCH_RAILS_WRITE -DGPU_RAIL_ON"
+		chk "gpurailon_host_test (compile)" $GRO -I$O -include $O/board_config.h -o $O/gpurailon_host_test gpurailon_host_test.c
+		chk "gpurailon_host_test" $O/gpurailon_host_test
+		chk "gpurailon_gate_l_host_test (compile)" $GRO -DGATE_TEST -I$O -include $O/board_config_l0.h -o $O/gpurailon_gate_l_host_test gpurailon_host_test.c
+		chk "gpurailon_gate_l_host_test" $O/gpurailon_gate_l_host_test
+		chk "gpurailon_gate_u_host_test (compile)" $GRO -DGATE_TEST -DGATE_UNIT -I$O -include $O/board_config_u0.h -o $O/gpurailon_gate_u_host_test gpurailon_host_test.c
+		chk "gpurailon_gate_u_host_test" $O/gpurailon_gate_u_host_test
+		chk "gpurailon_null_host_test (compile)" $GRO -DNULL_TEST -I$O -include $O/board_config_n0.h -o $O/gpurailon_null_host_test gpurailon_host_test.c
+		chk "gpurailon_null_host_test" $O/gpurailon_null_host_test
+		chk "touch_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/touch_host_test touch_host_test.c
+		chk "touch_host_test" $O/touch_host_test
+		chk "acpm_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DTOUCH_RAILS_WRITE -I. -I$O -include $O/board_config.h -o $O/acpm_host_test acpm_host_test.c
+		chk "acpm_host_test" $O/acpm_host_test
+		for v in 0 1; do chk "rails_host_test$v (compile)" gcc -O1 -Wall -Wextra -Werror -DRT_VERIFIED=$v -I. -I$O -include $O/board_config.h -o $O/rails_host_test$v rails_host_test.c; chk "rails_host_test$v" $O/rails_host_test$v; done
+		# ACPM DVFS client (docs/research/25): the fake channel-1 APM; the read-only build has no request tests (no acpm_dvfs_set there).
+		# Every check below FAILS the build (a plain `a && b && echo PASS` chain only skips the PASS line under set -e: review dvfs-1 M1).
+		chk "dvfs_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DTOUCH_DVFS_WRITE -I. -I$O -include $O/board_config.h -o $O/dvfs_host_test dvfs_host_test.c
+		chk "dvfs_host_test (rw)" $O/dvfs_host_test
+		chk "dvfs_host_test_ro (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/dvfs_host_test_ro dvfs_host_test.c
+		chk "dvfs_host_test (ro)" $O/dvfs_host_test_ro
+		for w in 0 1; do
+			chk "dvfs_probe_host_test$w (compile)" gcc -O1 -Wall -Wextra -Werror -DDP_WRITE=$w -I. -I$O -include $O/board_config.h -o $O/dvfs_probe_host_test$w dvfs_probe_host_test.c
+			chk "dvfs_probe_host_test DP_WRITE=$w" $O/dvfs_probe_host_test$w
+		done
+		# review 2 M3: a read-only (railsr) image must not contain the UPDATE path
+		gcc -O1 -w -DTOUCH_PROBE -DTOUCH_RAILS -I. -I$O -include $O/board_config.h -c -o $O/acpm_ro.o acpm.c
+		chk "railsr object has no acpm_pmic_update" sh -c '! nm $O/acpm_ro.o | grep -q acpm_pmic_update'
+		# the same for DVFS: a dvfsr object has the read path and no request path (acpm_dvfs_set); the dvfs object has both
+		gcc -O1 -w -DTOUCH_PROBE -DTOUCH_DVFS -I. -I$O -include $O/board_config.h -c -o $O/acpm_dvfs_ro.o acpm.c
+		chk "dvfsr object has acpm_dvfs_get" sh -c 'nm $O/acpm_dvfs_ro.o | grep -q acpm_dvfs_get'
+		chk "dvfsr object has no acpm_dvfs_set" sh -c '! nm $O/acpm_dvfs_ro.o | grep -q acpm_dvfs_set'
+		gcc -O1 -w -DTOUCH_PROBE -DTOUCH_DVFS -DTOUCH_DVFS_WRITE -I. -I$O -include $O/board_config.h -c -o $O/acpm_dvfs_rw.o acpm.c
+		chk "dvfs object has acpm_dvfs_set" sh -c 'nm $O/acpm_dvfs_rw.o | grep -q acpm_dvfs_set'
+		# a --gpu-clk object has the GPU-only request path and NOT the CPU one; a plain one has neither
+		gcc -O1 -w -DGPU_CLK -I. -I$O -include $O/board_config.h -c -o $O/acpm_gpuclk.o acpm.c
+		chk "gpu-clk acpm object has acpm_dvfs_reassert and no acpm_dvfs_set" sh -c 'nm $O/acpm_gpuclk.o | grep -q acpm_dvfs_reassert && ! nm $O/acpm_gpuclk.o | grep -q acpm_dvfs_set'
+		chk "acpm objects built without --gpu-clk have no acpm_dvfs_reassert" sh -c '! nm $O/acpm_ro.o $O/acpm_dvfs_ro.o $O/acpm_dvfs_rw.o | grep -q acpm_dvfs_reassert'
+	fi
 	chk "udump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/udump_host_test udump.c udump_host_test.c
 	chk "udump_host_test" $O/udump_host_test
 	# the debounce under test is the header shipped in xnu patch 0087 (new-file hunk: drop the leading "+")
