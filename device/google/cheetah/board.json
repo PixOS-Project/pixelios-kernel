@@ -17,12 +17,16 @@
   "fb_height": 3120,
   "fb_stride": 5760,
   "usb_dma_range": ["0xf8800000", "0x1000000"],
+  "pstore_base": "0xfd3ff000",
+  "pstore_size": "0x400000",
+  "pstore_console_size": "0x200000",
   "notes": {
     "status": "NOT BOOTED. fb_base is 0 because the bootloader's splash framebuffer has not been measured on this phone; con_clear()/con_str() would write to physical address 0. Do not fastboot-boot an image built from this board until Phase 1 has measured fb_base over UART/pstore. The port plan: docs/PORT-STATUS.md in this directory.",
     "dram_banks": "READ FROM SOURCE: the six /memory nodes of the device DT (hardware/kernel-devicetree.dts) are 0x80000000, 0x880000000, 0x900000000, 0x980000000, 0xa00000000 and 0xa80000000, each 0x80000000 (2 GiB) = 12 GiB total. The low bank contains all the carve-outs (tpu_fw@93000000, aoc@94000000, xhci_dma@97000000, gxp_fw@98000000, gsa@90200000, ...). The high range 0x880000000..0xb00000000 is contiguous (10 GiB) and has no reserved-memory node with a reg inside it. NOT measured on hardware.",
     "xnu_ram": "DELIBERATELY ABSENT until Phase 1: it must be a hole-free, 32 MiB aligned window (XNU maps [kernel, physBase+memSize) cacheable) and must not contain the bootloader framebuffer. The high 10 GiB are the candidate, but fb_base is still unknown. Do not add it before the probe has printed the live memory map and the framebuffer address.",
     "fb": "Panel mode 1440x3120 with 4 bytes/pixel = stride 5760, seen in the display timing modes of the device DT (1440x3120, 1440x3040, 1440x2960; command line exynos_drm.panel_name=sdc-s6e3hc4, panel compatible samsung,s6e3hc4). fb_size is stride*height = 0x1124a00, a lower bound. fb_base is UNKNOWN: unlike bluejay, the device DT has no framebuffer node, so the shim cannot inherit it from the live FDT. Measure it (UART/pstore) before using this board to boot anything.",
     "usb_dma_range": "READ FROM SOURCE: the device DT's reserved-memory node abl@f8800000 is reg = <0 0xf8800000 0x1000000> with no-map. On bluejay ABL's DWC3 event buffer (GEVNTADR) lies inside that range; that is unverified on cheetah, so XNU's usbpool (xnu patch 0082) must keep refusing if GEVNTADR falls outside it. Same base/size as bluejay, which is expected (same bootloader generation) but not proven here.",
+    "pstore": "READ FROM SOURCE: /reserved-memory/ramoops_mem@fd3ff000 in the device DT is reg = <0 0xfd3ff000 0x400000> with console-size = 0x200000 and pmsg-size = 0x200000 and no record-size, i.e. the console zone starts at the region base with 2 MiB capacity (the same rule shim/pstore.c mirrors from fs/pstore/ram.c). pstore_init_fixed() writes the first checkpoint there before the FDT is parsed; pstore_init() still runs the full FDT gates and wins when they pass. Observed on hardware: the Linux side attaches the very same node (dmesg 'OF: reserved mem ... ramoops_mem@fd3ff000', 4096 KiB).",
     "not_derived": "No key_pins, touch_*, userdata_mib: the cheetah GPIO banks, the touch controller (gs201-cheetah-touch.dtsi) and the GPT userdata size have not been read from this phone yet. Do not copy bluejay's values - gs201's pinctrl bases and the S2MPG12/13 rails differ."
   }
 }

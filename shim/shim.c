@@ -80,7 +80,12 @@ static inline void wr32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; 
 static inline void wr8(uintptr_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 
 extern char secondary_entry[];
-#if SOC_GS101
+/* The probe sections (watchdog, FDT, PSCI/CPU report, pstore, USB) are built for
+ * the Pixel SoCs this port targets. Anything gs101-specific inside them is
+ * guarded by its own SOC_GS101 block (DECON re-arm, PMU CPU prep, reset chain);
+ * other SoCs keep the legacy loader/UFS path in shim_main(). */
+#define SHIM_PROBE (SOC_GS101 || SOC_GS201)
+#if SHIM_PROBE
 static const uint64_t board_mpidrs[NR_CPUS] = {
 	BOARD_MPIDR_0, BOARD_MPIDR_1, BOARD_MPIDR_2, BOARD_MPIDR_3,
 	BOARD_MPIDR_4, BOARD_MPIDR_5, BOARD_MPIDR_6, BOARD_MPIDR_7,
@@ -90,7 +95,7 @@ static const uint64_t board_mpidrs[NR_CPUS] = {
 static const char *stage;	/* set at runtime: no absolute pointers in data */
 volatile uint64_t probe_entry_el;
 static volatile uint32_t probe_guard, probe_fault;
-#if SOC_GS101
+#if SHIM_PROBE
 static volatile uintptr_t probe_fault_address;
 #endif
 static volatile uint64_t sec_mpidr[NR_CPUS];
@@ -147,8 +152,8 @@ int try_read32(uintptr_t address, uint32_t *value)
 	return !probe_fault;
 }
 
-#if SOC_GS101
-/* Defined for SOC_GS101 only; declared (with try_read32) in
+#if SHIM_PROBE
+/* Defined for the probe SoCs only; declared (with try_read32) in
  * shim/usbgadget.h, whose only caller is usbgadget.c - linked into the
  * shim only when build.sh runs with --usb-gadget. */
 int try_write32(uintptr_t address, uint32_t value)
@@ -531,6 +536,21 @@ static void udump_dump(void)
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
+#ifdef PSTORE_BASE
+	/* First checkpoint before anything else is parsed or written: if a later
+	 * step hangs (the ABL's watchdog then resets the phone) or faults, this log
+	 * still reaches Android through the board's own ramoops zone. */
+	pstore_init_fixed(PSTORE_BASE, PSTORE_SIZE, PSTORE_CONSOLE_SIZE);
+	con_str("BOOT", "C entry (fixed pstore zone from board.json)");
+	pstore_save();
+#endif
+#ifdef USB_GADGET
+	/* Arm the live log before anything else can hang: a watchdog reset then
+	 * still leaves every line the host received. It refuses (and writes
+	 * nothing) when the DWC3 event buffer is not inside the ABL's reserved
+	 * window. */
+	usb_gadget_start(dtb);
+#endif
 	struct wdt_state wdt_cl0 = {0}, wdt_cl1 = {0};
 	disable_bluejay_watchdog(WDT_CL0_BASE, &wdt_cl0);
 	disable_bluejay_watchdog(WDT_CL1_BASE, &wdt_cl1);
@@ -560,7 +580,14 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	/* Locate the ramoops console zone before anything can crash: from
 	 * here on every checkpoint save (and the panic path) hands the log
 	 * to Android through pstore. */
-	pstore_init(dtb);
+	if (!pstore_init(dtb)) {
+		/* The FDT gates refused (or the walk failed): keep the board's cited
+		 * zone so the log still lands, and say so in the log itself. */
+		con_str("PSTORE", "FDT gates refused; using the board.json zone");
+#ifdef PSTORE_BASE
+		pstore_init_fixed(PSTORE_BASE, PSTORE_SIZE, PSTORE_CONSOLE_SIZE);
+#endif
+	}
 	pstore_save();			/* checkpoint 1: earliest log */
 	report_bluejay_watchdog("WDT CL0", &wdt_cl0);
 	report_bluejay_watchdog("WDT CL1", &wdt_cl1);
@@ -630,9 +657,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 		delay_ms(3000);
 	}
 #endif
-#ifdef USB_GADGET
-	usb_gadget_start(dtb);		/* live log from here on */
-#endif
+	/* The live USB log was armed right after the first pstore checkpoint, so
+	 * everything below streams to the host (see usb_gadget_start above). */
 
 	delay_ms(3000);
 	con_clear(0xff000000U);
@@ -986,8 +1012,15 @@ static void __attribute__((noreturn)) reset(unsigned after_s)
 #endif
 #else
 	con_skip();
+#ifdef PSTORE_FAST
+	/* No screen to photograph and no restart chain for this SoC: the log is in
+	 * pstore already, so reset quickly instead of holding a blank screen. */
+	con_str("RESET", "fast: system reset in ~5s");
+	wait_ticks(counter_freq() * 5);
+#else
 	con_str("RESET", after_s > 20 ? "in 40s" : "in 20s");
 	wait_ticks(counter_freq() * after_s);
+#endif
 	/* No board-specific restart path exists for this SoC yet: PSCI only. The
 	 * gs101 else-branch used to write IMEM_RESTART_REASON (0x146aa65c, a
 	 * Qualcomm address that does not exist here) and PSHOLD 0x0c264000 (a
@@ -1317,7 +1350,12 @@ static uint32_t to_us(uint64_t ticks)
 
 void shim_main(uint64_t dtb)
 {
-#if SOC_GS101
+	/* The probe is the port's main path on every SoC. It used to run only for
+	 * SOC_GS101; a gs201 build fell through to the loader/UFS path below and sat
+	 * in its 3-minute delay until the ABL's APC watchdog reset the phone, with no
+	 * output anywhere. Its gs101-only register writes are compiled out by the
+	 * SOC_GS101 guards inside it (DECON re-arm, PMU CPU prep). */
+#if SHIM_PROBE
 	bluejay_probe(dtb);
 #endif
 	struct mmu_info mi = { 0 };	/* mmu_enable can bail before n_l3/sctlr_* are set */

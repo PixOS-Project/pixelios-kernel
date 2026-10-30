@@ -367,8 +367,14 @@ def c_header(board: str) -> str:
         "DECON_BASE": "decon_base", "NR_CPUS": "cpu_count",
         "PSCI_SYSTEM_RESET": "psci_system_reset",
     }
+    # Optional: the board's ramoops window, so the probe can write its first pstore
+    # checkpoint before it parses the FDT (device DT, e.g. ramoops_mem@fd3ff000).
+    names.update({"PSTORE_BASE": "pstore_base", "PSTORE_SIZE": "pstore_size",
+                  "PSTORE_CONSOLE_SIZE": "pstore_console_size"})
     lines = ["/* Generated from tools/boards.py; do not edit. */", "#pragma once"]
     for macro, key in names.items():
+        if key in ("pstore_base", "pstore_size", "pstore_console_size") and key not in values:
+            continue
         value = 8 if key == "cpu_count" else values[key]
         lines.append(f"#define {macro} {value}" if key == "cpu_count" else f"#define {macro} {value:#x}UL")
     for i, mpidr in enumerate(values["cpu_mpidrs"]):

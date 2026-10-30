@@ -100,8 +100,9 @@ AVBTOOL=${AVBTOOL:-$tp/avbtool.py}
 build_id=$(git rev-parse --short HEAD 2>/dev/null || date -u +%Y%m%d)
 CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -march=armv8-a+crc -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra -Werror -I$O -include $O/board_config.h -DPSTORE_BUILD_ID=\"$build_id\""
 if [ "$usb_gadget" = 1 ]; then
-	# Stage-2 CDC-ACM log gadget (default OFF): bluejay only (needs try_write32).
-	[ "$gs101" = 1 ] || { echo "--usb-gadget needs a gs101 board" >&2; exit 2; }
+	# Stage-2 CDC-ACM log gadget (default OFF). Needs try_write32, which the probe
+	# SoCs build (SHIM_PROBE in shim.c); the gadget refuses without a validated pool.
+	case "$soc" in google/gs101|google/gs201) ;; *) echo "--usb-gadget needs a probe SoC (gs101/gs201)" >&2; exit 2 ;; esac
 	CFLAGS="$CFLAGS -DUSB_GADGET"
 fi
 if [ "$wlan_probe" = 1 ]; then
