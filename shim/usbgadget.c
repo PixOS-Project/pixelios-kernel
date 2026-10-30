@@ -759,6 +759,12 @@ size_t usbgadget_write(const char *buf, size_t len)
 	return len;
 }
 
+int
+usbgadget_busy(void)
+{
+	return g.inited && !g.fault && g.bulk_busy;
+}
+
 int usbgadget_ready(void)
 {
 	return g.inited && !g.fault && g.proto.configured != 0 &&

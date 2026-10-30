@@ -352,6 +352,15 @@ static struct {
 	char buf[4096];
 } usbg;
 
+/* Non-zero while the live-log pump still holds unsent console lines. loader.c
+ * waits on this (plus the endpoint) before it hands over to a kernel: after the
+ * jump nobody calls con_service(), so queued lines would never be sent. */
+int
+usbg_log_pending(void)
+{
+	return usbg.len > usbg.off;
+}
+
 static void usbg_pump(void)
 {
 	if (!usbgadget_ready()) {

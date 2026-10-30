@@ -134,6 +134,22 @@ const char *loader_boot(uintptr_t dtb)
 	uintptr_t entry_pa = p->entry_va + pa_of_va_base;
 	con_hex("JUMP", entry_pa);
 	con_str("XNU", "jumping (fbcon clears screen)");
+#ifdef USB_GADGET
+	/* Drain the live log before the CPU leaves the shim: after the jump nobody
+	 * polls the endpoint, so a transfer still in flight would swallow exactly the
+	 * lines that say where the kernel was handed over. Bounded to 2 s. */
+	{
+		extern int usbgadget_busy(void);
+		extern void usbgadget_poll(void);
+		extern uint64_t counter_freq(void);
+		extern void wait_ticks(uint64_t);
+		extern int usbg_log_pending(void);
+		for (int i = 0; i < 2000 && (usbg_log_pending() || usbgadget_busy()); i++) {
+			usbgadget_poll();
+			wait_ticks(counter_freq() / 1000);   /* calls con_service(): the pump */
+		}
+	}
+#endif
 
 	/* Everything was written with the MMU and caches off; drop any stale I-cache lines too. */
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
