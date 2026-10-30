@@ -1,0 +1,345 @@
+02038000-02038fff : 2038000.boot-metrics ns_sram_base
+10060000-100600ff : 10060000.watchdog_cl0 watchdog_cl0@10060000
+10070000-100700ff : 10070000.watchdog_cl1 watchdog_cl1@10070000
+10110000-10110fff : pdma0@10110000
+  10110000-10110fff : 10110000.pdma0 pdma0@10110000
+101e0000-101effff : 101e0000.s2mpu_misc s2mpu_misc@101e0000
+101f0000-101fffff : 101f0000.sysmmu_sync_misc
+10400000-1040ffff : GICD
+10440000-1053ffff : GICR
+10540204-10540303 : 180d0000.exynos-pm gicd_ispendrn_base
+10900000-10900fff : 10900000.hsi2c hsi2c@10900000
+10910000-10910fff : 10910000.hsi2c hsi2c@10910000
+10920000-10920fff : 10920000.hsi2c hsi2c@10920000
+10930000-10930fff : 10930000.hsi2c hsi2c@10930000
+10940000-10940fff : 10940000.spi spi@10940000
+10960000-10960fff : 10960000.spi spi@10960000
+10970000-10970fff : 10970000.hsi2c hsi2c@10970000
+10a00000-10a000ff : 10a00000.uart
+10d10000-10d10fff : 10d10000.spi spi@10D10000
+10d20000-10d20fff : 10d20000.spi spi@10D20000
+10d30000-10d30fff : 10d30000.spi spi@10D30000
+10d60000-10d60fff : 10d60000.hsi2c hsi2c@10D60000
+10da0000-10da0fff : 10da0000.hsi2c hsi2c@10DA0000
+10db0000-10db0fff : 10db0000.spi spi@10DB0000
+11070000-1107ffff : 11070000.s2mpu_hsi0 s2mpu_hsi0@11070000
+110f0000-110f27ff : 11200000.phy phy@11200000
+11100000-111007ff : 11200000.phy phy@11200000
+11110000-1111ffff : 11110000.sysmmu_sync_hsi0
+11200000-112001ff : 11200000.phy phy@11200000
+1121c100-1121ffff : 11210000.dwc3 dwc3
+11820000-11821fff : 11920000.pcie sysreg
+11860000-1186ffff : 11860000.sysmmu sysmmu@11860000
+11880000-1188ffff : 11880000.s2mpu_hsi1 s2mpu_hsi1@11880000
+118b0000-118bffff : 118b0000.sysmmu_sync_hsi1
+11900000-11900fff : 11920000.pcie ia
+11920000-11921fff : 11920000.pcie elbi
+11940000-11940fff : 11920000.pcie pcs
+11950000-11951fff : 11920000.pcie phy
+11960000-1196cfff : 11920000.pcie udbg
+11c00000-11f00fff : 11920000.pcie dbi
+14420000-14421fff : 14520000.pcie sysreg
+14500000-14500fff : 14520000.pcie ia
+14520000-14521fff : 14520000.pcie elbi
+14540000-14540fff : 14520000.pcie pcs
+14550000-14551fff : 14520000.pcie phy
+14560000-1456cfff : 14520000.pcie udbg
+145c0000-145cffff : 145c0000.sysmmu sysmmu@145C0000
+145e0000-145effff : 145e0000.s2mpu_hsi2 s2mpu_hsi2@145e0000
+145f0000-145fffff : 145f0000.sysmmu_sync_hsi2
+14600000-146000ff : 14700000.ufs ufs@14700000
+14700000-147001ff : 14700000.ufs ufs@14700000
+14701100-147012ff : 14700000.ufs ufs@14700000
+14704000-14706fff : 14700000.ufs ufs@14700000
+14708000-14708803 : 14700000.ufs ufs@14700000
+14780000-14789fff : 14700000.ufs ufs@14700000
+14800000-14b00fff : 14520000.pcie dbi
+17040000-1704ffff : 17040000.s2mpu_eh s2mpu_eh@17040000
+17070000-1707ffff : 17070000.sysmmu_sync_eh
+17c60000-17c6ffff : 17c60000.s2mpu_gsa s2mpu_gsa@17c60000
+17c70000-17c7ffff : 17c70000.sysmmu_sync_gsa
+17c90000-17c90fff : 17c90000.gsa-ns gsa-ns
+1802048c-1802049f : 18210000.acpm_ipc acpm_ipc
+180d0000-180d0fff : 180d0000.exynos-pm gpio_alive_base
+180e0000-180e0fff : 180d0000.exynos-pm gpio_far_alive_base
+181b0000-181b00ff : 181b0000.serial
+181c0000-181c0fff : 181c0000.spi spi@181C0000
+181d0000-181d0fff : 19000000.aoc aoc_req
+18210000-18210fff : 18210000.acpm_ipc acpm_ipc
+18300000-183000ff : 180d0000.exynos-pm mailbox_ap_aoca3_host
+18320000-183200ff : 180d0000.exynos-pm mailbox_ap_aocf1_host
+18360000-18360fff : 18360000.exynos-adv_tracer mailbox
+18380000-18380fff : 25c00000.gxp mailbox0
+183a0000-183a0fff : 25c00000.gxp mailbox1
+183c0000-183c0fff : 25c00000.gxp mailbox2
+183e0000-183e0fff : 25c00000.gxp mailbox3
+18500000-18547fff : 18210000.acpm_ipc acpm_ipc
+19000000-19ffffff : 19000000.aoc blk_aoc
+1a090000-1a09ffff : 1a090000.sysmmu sysmmu@1A090000
+1a4f1300-1a4f17ff : 1a4f1300.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F1300
+1a4f1b00-1a4f1fff : 1a4f1b00.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F1B00
+1a4f2300-1a4f25ff : 1a4f2300.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F2300
+1a4f2600-1a4f28ff : 1a4f2600.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F2600
+1a4f2b00-1a4f2dff : 1a4f2b00.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F2B00
+1a4f2e00-1a4f30ff : 1a4f2e00.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F2E00
+1a4f3300-1a4f35ff : 1a4f3300.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F3300
+1a4f3600-1a4f38ff : 1a4f3600.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F3600
+1a510000-1a51ffff : 1a510000.sysmmu sysmmu@1A510000
+1a520000-1a52ffff : 1a520000.s2mpu_csis0 s2mpu_csis0@1a520000
+1a540000-1a54ffff : 1a540000.sysmmu sysmmu@1A540000
+1a550000-1a55ffff : 1a550000.s2mpu_csis1 s2mpu_csis1@1a550000
+1a560000-1a56ffff : 1a560000.sysmmu_sync_csis0
+1a570000-1a57ffff : 1a570000.sysmmu_sync_csis1
+1a880000-1a88ffff : 1a880000.sysmmu sysmmu@1A880000
+1a8a0000-1a8affff : 1a8a0000.s2mpu_g3aa s2mpu_g3aa@1a8a0000
+1a8b0000-1a8bffff : 1a8b0000.sysmmu_sync_g3aa
+1acf0000-1acfffff : 1acf0000.sysmmu_sync_ipp
+1ad00000-1ad0ffff : 1ad00000.sysmmu sysmmu@1AD00000
+1ad20000-1ad2ffff : 1ad20000.s2mpu_ipp s2mpu_ipp@1ad20000
+1b060000-1b06ffff : 1b060000.sysmmu_sync_dns
+1b080000-1b08ffff : 1b080000.sysmmu sysmmu@1B080000
+1b0a0000-1b0affff : 1b0a0000.s2s2mpu_dnsmpu s2s2mpu_dnsmpu@1b0a0000
+1b780000-1b78ffff : 1b780000.sysmmu sysmmu@1B780000
+1b7a0000-1b7affff : 1b7a0000.s2mpu_mcsc0 s2mpu_mcsc0@1b7a0000
+1b7b0000-1b7bffff : 1b7b0000.sysmmu sysmmu@1B7B0000
+1b7d0000-1b7dffff : 1b7d0000.s2mpu_mcsc1 s2mpu_mcsc1@1b7d0000
+1b7e0000-1b7effff : 1b7e0000.sysmmu sysmmu@1B7E0000
+1b800000-1b80ffff : 1b800000.s2mpu_mcsc2 s2mpu_mcsc2@1b800000
+1b990000-1b99ffff : 1b990000.sysmmu_sync_mcsc0
+1b9a0000-1b9affff : 1b9a0000.sysmmu_sync_mcsc1
+1b9b0000-1b9bffff : 1b9b0000.sysmmu_sync_mcsc2
+1bc70000-1bc7ffff : 1bc70000.sysmmu sysmmu@1BC70000
+1bc90000-1bc9ffff : 1bc90000.s2mpu_tnr0 s2mpu_tnr0@1bc90000
+1bca0000-1bcaffff : 1bca0000.sysmmu sysmmu@1BCA0000
+1bcc0000-1bccffff : 1bcc0000.s2mpu_tnr1 s2mpu_tnr1@1bcc0000
+1bcd0000-1bcdffff : 1bcd0000.sysmmu sysmmu@1BCD0000
+1bcf0000-1bcfffff : 1bcf0000.s2mpu_tnr2 s2mpu_tnr2@1bcf0000
+1bd00000-1bd0ffff : 1bd00000.sysmmu sysmmu@1BD00000
+1bd20000-1bd2ffff : 1bd20000.s2mpu_tnr3 s2mpu_tnr3@1bd20000
+1bd30000-1bd3ffff : 1bd30000.sysmmu sysmmu@1BD30000
+1bd50000-1bd5ffff : 1bd50000.s2mpu_tnr4 s2mpu_tnr4@1bd50000
+1bf00000-1bf0ffff : 1bf00000.sysmmu_sync_tnr0
+1bf10000-1bf1ffff : 1bf10000.sysmmu_sync_tnr1
+1bf20000-1bf2ffff : 1bf20000.sysmmu_sync_tnr2
+1bf30000-1bf3ffff : 1bf30000.sysmmu_sync_tnr3
+1bf40000-1bf4ffff : 1bf40000.sysmmu_sync_tnr4
+1c040000-1c04ffff : 1c040000.sysmmu_sync_dpu0
+1c050000-1c05ffff : 1c050000.sysmmu_sync_dpu1
+1c060000-1c06ffff : 1c060000.sysmmu_sync_dpu2
+1c100000-1c10ffff : 1c100000.sysmmu sysmmu@1C100000
+1c110000-1c11ffff : 1c110000.sysmmu sysmmu@1C110000
+1c120000-1c12ffff : 1c120000.sysmmu sysmmu@1C120000
+1c160000-1c16ffff : 1c160000.s2mpu_dpu0 s2mpu_dpu0@1c160000
+1c170000-1c17ffff : 1c170000.s2mpu_dpu1 s2mpu_dpu1@1c170000
+1c180000-1c18ffff : 1c180000.s2mpu_dpu2 s2mpu_dpu2@1c180000
+1c640000-1c649fff : 1c640000.g2d g2d@1C640000
+1c660000-1c66ffff : 1c660000.sysmmu sysmmu@1C660000
+1c680000-1c68ffff : 1c680000.s2mpu_g2d0 s2mpu_g2d0@1c680000
+1c690000-1c69ffff : 1c690000.sysmmu sysmmu@1C690000
+1c6b0000-1c6bffff : 1c6b0000.s2mpu_g2d1 s2mpu_g2d1@1c6b0000
+1c6e0000-1c6effff : 1c6e0000.sysmmu_sync_g2d0
+1c6f0000-1c6fffff : 1c6f0000.sysmmu_sync_g2d1
+1c700000-1c700fff : 1c700000.smfc smfc@1C700000
+1c710000-1c71ffff : 1c710000.sysmmu sysmmu@1C710000
+1c730000-1c73ffff : 1c730000.s2mpu_g2d2 s2mpu_g2d2@1c730000
+1c750000-1c75ffff : 1c750000.sysmmu_sync_g2d2
+1c870000-1c87ffff : 1c870000.sysmmu sysmmu@1C870000
+1c890000-1c89ffff : 1c890000.s2mpu_mfc0 s2mpu_mfc0@1c890000
+1c8a0000-1c8affff : 1c8a0000.sysmmu sysmmu@1C8A0000
+1c8c0000-1c8cffff : 1c8c0000.s2mpu_mfc1 s2mpu_mfc1@1c8c0000
+1c8d0000-1c8dffff : 1c8d0000.MFC-0
+1c900000-1c90ffff : 1c900000.sysmmu_sync_mfc0
+1c910000-1c91ffff : 1c910000.sysmmu_sync_mfc1
+1ca40000-1ca4ffff : 1ca40000.sysmmu sysmmu@1CA40000
+1ca60000-1ca6ffff : 1ca60000.s2mpu_bo s2mpu_bo@1ca60000
+1ca94000-1ca949ff : 1cb00000.bigocean ssmt_pid
+1caa0000-1caaffff : 1caa0000.sysmmu_sync_bo
+1cb00000-1cb0054f : 1cb00000.bigocean regs
+1cc40000-1cc4ffff : 1cc40000.sysmmu sysmmu@1CC40000
+1cc60000-1cc6ffff : 1cc60000.s2mpu_tpu s2mpu_tpu@1cc60000
+1ccf0000-1ccfffff : 1ce00000.janeiro ssmt
+1ce00000-1cffffff : 1ce00000.janeiro tpu
+1d0a0000-1d0affff : 1d0a0000.sysmmu sysmmu@1D0A0000
+1d0c0000-1d0cffff : 1d0c0000.s2mpu_gdc0 s2mpu_gdc0@1d0c0000
+1d0d0000-1d0dffff : 1d0d0000.sysmmu sysmmu@1D0D0000
+1d0f0000-1d0fffff : 1d0f0000.s2mpu_gdc1 s2mpu_gdc1@1d0f0000
+1d100000-1d10ffff : 1d100000.sysmmu sysmmu@1D100000
+1d120000-1d12ffff : 1d120000.s2mpu_gdc2 s2mpu_gdc2@1d120000
+1d2d0000-1d2dffff : 1d2d0000.sysmmu_sync_gdc0
+1d2e0000-1d2effff : 1d2e0000.sysmmu_sync_gdc1
+1d2f0000-1d2fffff : 1d2f0000.sysmmu_sync_gdc2
+1e400000-1e4000ff : exynos-bts bts_cpu0
+1e410000-1e4100ff : exynos-bts bts_cpu1
+1e420000-1e4200ff : exynos-bts bts_cpu2
+1e430000-1e4300ff : exynos-bts bts_cpu3
+1e4b4000-1e4b43ff : exynos-bts bts_corem0
+1e4c4000-1e4c43ff : exynos-bts bts_corem1
+1e4d4000-1e4d43ff : exynos-bts bts_corem2
+1e4e4000-1e4e43ff : exynos-bts bts_corem3
+1e501000-1e501003 : exynos-bts bts_vc_num_11
+1ea00000-1ea000ff : exynos-bts bts_alive
+1ea10000-1ea100ff : exynos-bts bts_aoc
+1ea20000-1ea200ff : exynos-bts bts_cssys
+1ea30000-1ea300ff : exynos-bts bts_gsa
+1ea40000-1ea400ff : exynos-bts bts_hsi0
+1ea50000-1ea500ff : exynos-bts bts_hsi1
+1ea62000-1ea620ff : exynos-bts bts_nocl1b
+1ea81000-1ea81003 : exynos-bts bts_vc_num_0
+1ea81004-1ea81007 : exynos-bts bts_vc_num_1
+1f400000-1f4000ff : exynos-bts bts_bo
+1f410000-1f4100ff : exynos-bts bts_csis0
+1f420000-1f4200ff : exynos-bts bts_csis1
+1f430000-1f4300ff : exynos-bts bts_dns
+1f440000-1f4400ff : exynos-bts bts_dpu0
+1f450000-1f4500ff : exynos-bts bts_dpu1
+1f460000-1f4600ff : exynos-bts bts_dpu2
+1f470000-1f4700ff : exynos-bts bts_gdc0
+1f480000-1f4800ff : exynos-bts bts_gdc1
+1f490000-1f4900ff : exynos-bts bts_gdc2
+1f4a0000-1f4a00ff : exynos-bts bts_g2d0
+1f4b0000-1f4b00ff : exynos-bts bts_g2d1
+1f4c0000-1f4c00ff : exynos-bts bts_g2d2
+1f4d0000-1f4d00ff : exynos-bts bts_g3aa
+1f4e0000-1f4e00ff : exynos-bts bts_hsi2
+1f4f0000-1f4f00ff : exynos-bts bts_ipp
+1f500000-1f5000ff : exynos-bts bts_mcsc0
+1f510000-1f5100ff : exynos-bts bts_mcsc1
+1f520000-1f5200ff : exynos-bts bts_mcsc2
+1f530000-1f5300ff : exynos-bts bts_mfc0
+1f540000-1f5400ff : exynos-bts bts_mfc1
+1f550000-1f5500ff : exynos-bts bts_misc
+1f560000-1f5600ff : exynos-bts bts_tnr0
+1f570000-1f5700ff : exynos-bts bts_tnr1
+1f580000-1f5800ff : exynos-bts bts_tnr2
+1f590000-1f5900ff : exynos-bts bts_tnr3
+1f5a0000-1f5a00ff : exynos-bts bts_tnr4
+1f5b2000-1f5b20ff : exynos-bts bts_nocl2a_0
+1f5c2000-1f5c20ff : exynos-bts bts_nocl2a_1
+1f5d2000-1f5d20ff : exynos-bts bts_nocl2a_2
+1f5e2000-1f5e20ff : exynos-bts bts_nocl2a_3
+1f601000-1f601003 : exynos-bts bts_vc_num_2
+1f601004-1f601007 : exynos-bts bts_vc_num_3
+1f601008-1f60100b : exynos-bts bts_vc_num_4
+1f60100c-1f60100f : exynos-bts bts_vc_num_5
+1f601010-1f601013 : exynos-bts bts_vc_num_6
+1f601014-1f601017 : exynos-bts bts_vc_num_7
+1f601018-1f60101b : exynos-bts bts_vc_num_8
+20080000-2008ffff : 20080000.s2mpu_g3d s2mpu_g3d@20080000
+20090000-2009ffff : 20090000.sysmmu_sync_g3d0
+200a0000-200affff : 200a0000.sysmmu_sync_g3d1
+200b0000-200bffff : 200b0000.sysmmu_sync_g3d2
+201f0000-201fffff : 201f0000.sysmmu_sync_g3d3
+20400000-204000ff : exynos-bts bts_aur0
+20410000-204100ff : exynos-bts bts_aur1
+20430000-204300ff : exynos-bts bts_gpu0
+20440000-204400ff : exynos-bts bts_gpu1
+20450000-204500ff : exynos-bts bts_gpu2
+20460000-204600ff : exynos-bts bts_gpu3
+20470000-204700ff : exynos-bts bts_tpu
+204c2000-204c20ff : exynos-bts bts_nocl1a_0
+204d2000-204d20ff : exynos-bts bts_nocl1a_1
+204e2000-204e20ff : exynos-bts bts_nocl1a_2
+204f2000-204f20ff : exynos-bts bts_nocl1a_3
+20511000-20511003 : exynos-bts bts_vc_num_9
+20511004-20511007 : exynos-bts bts_vc_num_10
+20512000-20512003 : exynos-bts bts_vc_num_12
+2084f258-2084f25b : exynos-bts bts_smc0
+2094f258-2094f25b : exynos-bts bts_smc1
+20a4f258-20a4f25b : exynos-bts bts_smc2
+20b4f258-20b4f25b : exynos-bts bts_smc3
+20c70000-20c7ffff : 20c70000.s2mpu_cpucl0 s2mpu_cpucl0@20c70000
+20cd0000-20cdffff : 20cd0000.sysmmu_sync_cpucl0
+25a00000-25a00fff : 25c00000.gxp cmu
+25a50000-25a5ffff : 25a50000.sysmmu sysmmu@25A50000
+25a70000-25a7ffff : 25a70000.s2mpu_aur_idma s2mpu_aur_idma@25a70000
+25a80000-25a8ffff : 25a80000.sysmmu sysmmu@25A80000
+25aa0000-25aaffff : 25aa0000.s2mpu_aur_inst_data s2mpu_aur_inst_data@25aa0000
+25ad0000-25adffff : 25c00000.gxp ssmt_idma
+25ae0000-25aeffff : 25c00000.gxp ssmt_inst_data
+25b10000-25b1ffff : 25b10000.sysmmu_sync_aur_idma
+25b20000-25b2ffff : 25b20000.sysmmu_sync_aur_inst_data
+25c00000-26ffffff : 25c00000.gxp aur
+28000000-2847ffff : 28000000.mali
+2b004000-2b004fff : etf@2b004000
+2b005000-2b005fff : etf@2b005000
+2b007000-2b007fff : funnel-base
+2b008000-2b008fff : funnel-base
+2b009000-2b009fff : funnel-base
+2b00a000-2b00afff : etr@2b00a000
+2b840000-2b840fff : etm@2b840000
+2b940000-2b940fff : etm@2b940000
+2ba40000-2ba40fff : etm@2ba40000
+2bb40000-2bb40fff : etm@2bb40000
+2bc40000-2bc40fff : etm@2bc40000
+2bd40000-2bd40fff : etm@2bd40000
+2be40000-2be40fff : etm@2be40000
+2bf40000-2bf40fff : etm@2bf40000
+40000000-40feffff : pcie@11920000
+  40000000-405fffff : PCI Bus 0000:01
+    40000001-40000001 : 0000:01:00.0
+    40000002-40000002 : 0000:01:00.0
+    40000003-40000003 : 0000:01:00.0
+    40000004-40000004 : 0000:01:00.0
+    40000005-40001005 : 0000:01:00.0
+40ffe000-40ffffff : 11920000.pcie config
+60000000-60feffff : pcie@14520000
+  60000000-600fffff : 0001:00:00.0
+  60100000-6010ffff : 0001:00:00.0
+  60200000-607fffff : PCI Bus 0001:01
+    60200000-6020ffff : 0001:01:00.0
+    60400000-607fffff : 0001:01:00.0
+60ffe000-60ffffff : 14520000.pcie config
+80000000-901fffff : System RAM
+  80010000-81bdffff : Kernel code
+  81be0000-81ffffff : reserved
+  82000000-8229ffff : Kernel data
+  87fff000-87ffffff : reserved
+  90000000-90039fff : reserved
+90200000-905fffff : reserved
+90600000-91dfffff : System RAM
+91e00000-973fffff : reserved
+  94000000-96ffffff : 19000000.aoc
+97400000-97ffffff : System RAM
+98000000-984fffff : reserved
+98500000-b4ffffff : System RAM
+  b0000000-b2166fff : reserved
+  b4000000-b405ffff : reserved
+b5000000-b50cffff : reserved
+b50d0000-b71fffff : System RAM
+b7200000-bfffffff : reserved
+c0000000-d80fffff : System RAM
+  c3000000-c307ffff : reserved
+d8100000-daa0ffff : reserved
+daa10000-dd60ffff : System RAM
+dd610000-dda1ffff : reserved
+dda20000-dfffffff : System RAM
+e0000000-e37fffff : reserved
+e3800000-f87fffff : System RAM
+  e8000000-e9ffffff : reserved
+  ea400000-eabfffff : reserved
+  f6200000-f6200fff : reserved
+f8800000-f97fffff : reserved
+f9800000-fd3effff : System RAM
+  fa3f0000-fd3effff : reserved
+fd3f0000-fd3fefff : reserved
+fd3ff000-fd7fffff : System RAM
+  fd3ff000-fd7fefff : reserved
+fd800000-fd8fffff : reserved
+fd900000-fd90bfff : System RAM
+fd90c000-fd90cfff : reserved
+fd90d000-ffffffff : System RAM
+  fec00000-ffbfffff : reserved
+  ffdf0000-ffffffff : reserved
+880000000-affffffff : System RAM
+  9be800000-9c3bfffff : reserved
+  9c3d00000-9ffffffff : reserved
+  aedd80000-affbfffff : reserved
+  affc4e000-affc4efff : reserved
+  affc4f000-affd3efff : reserved
+  affd41000-affd41fff : reserved
+  affd42000-affd42fff : reserved
+  affd43000-affd5afff : reserved
+  affd5b000-affd5cfff : reserved
+  affd5d000-affd7efff : reserved
+  affd7f000-afff68fff : reserved
+  afff69000-affffffff : reserved
