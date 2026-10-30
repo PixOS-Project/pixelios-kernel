@@ -43,9 +43,9 @@
 #endif
 #endif
 
-#define IMEM_RESTART_REASON	0x146aa65cUL	/* qcom,msm-imem restart_reason@65c */
-#define RESTART_BOOTLOADER	0x77665500U
-#define PSHOLD			0x0c264000UL
+/* IMEM_RESTART_REASON / RESTART_BOOTLOADER / PSHOLD (gs101 restart words, the
+ * first a Qualcomm IMEM address) were dropped with the non-gs101 reset path:
+ * no gs201 source for them exists, so only PSCI SYSTEM_RESET is used. */
 
 #define GICR_TYPER		0x08
 #define GICR_WAKER		0x14
@@ -257,6 +257,7 @@ static void __attribute__((noreturn)) bluejay_reset_chain(void)
 /* Whole-word command-mode trigger value 0x3061: https://gitlab.com/postmarketOS/pmaports/-/blob/v26.06/device/testing/soc-google-gs101/00-enable-fb.sh */
 static void decon_rearm_trigger(void)
 {
+#if SOC_GS101
 	const uintptr_t trigger = DECON_BASE + 0x30;
 	uint32_t before, after;
 	if (!try_read32(trigger, &before)) {
@@ -270,6 +271,14 @@ static void decon_rearm_trigger(void)
 		return;
 	}
 	con_hex2("DECON TRIG", "before=", before, "after=", after);
+#else
+	/* The three citations above are gs101 sources (DECON0 0x1c300000, cal_9845
+	 * register set, the 0x3061 whole-word command). gs201's DECON is a different
+	 * block at 0x1c240000 (device/google/cheetah/hardware/kernel-devicetree.dts,
+	 * drmdecon@1C240000) and neither its trigger offset nor its command word has
+	 * been read from gs201 source, so nothing is written here until it has. */
+	con_str("DECON", "trigger re-arm not derived for this SoC; nothing written");
+#endif
 }
 
 static void report_cpu(unsigned cpu)
@@ -289,6 +298,7 @@ static void report_cpu(unsigned cpu)
 	con_hex("timer freq used", counter_freq());
 }
 
+#if SOC_GS101
 static int prepare_bluejay_cpu(unsigned cpu)
 {
 	uint64_t caller = rsr("mpidr_el1");
@@ -309,6 +319,7 @@ static int prepare_bluejay_cpu(unsigned cpu)
 	con_hex("PMU intr-gen success", ok);
 	return ok;
 }
+#endif	/* SOC_GS101 */
 
 
 #ifdef USB_GADGET
@@ -537,6 +548,14 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	con_set_video(video.base, video.width, video.height, video.stride);
 	con_clear(0xff000000U);
 	con_str("FB", live_framebuffer ? "from live FDT" : "board fallback");
+	/* Always print where the console thinks the framebuffer is: on a board whose
+	 * fb_base is still unmeasured (cheetah) this line is the record that the
+	 * console stayed off instead of writing to physical address 0. */
+	con_hex("FB base", video.base);
+	con_hex2("FB geom", "w=", video.width, "h=", video.height);
+	con_hex2("FB layout", "stride=", video.stride, "size=", (uint32_t)video.size);
+	if (!video.base)
+		con_str("FB", "NONE: no live video node, no measured fb_base; screen off, log via pstore/USB/UART");
 	con_hex("ENTRY EL", probe_entry_el);
 	/* Locate the ramoops console zone before anything can crash: from
 	 * here on every checkpoint save (and the panic path) hands the log
@@ -648,12 +667,19 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 			/* ALREADY_ON / ON_PENDING: the core is coming; just wait. */
 			con_str("CPU path", "already on / on pending; wait");
 		} else {
+#if SOC_GS101
 			con_str("CPU path", "error: PMU prep, then one retry");
 			prepare_bluejay_cpu(cpu);
 			ret = (int32_t)smc(PSCI_CPU_ON, board_mpidrs[cpu],
 						   (uintptr_t)secondary_entry, cpu);
 			con_hex2("CPU_ON 2nd", "cpu=", cpu, "ret=", (uint32_t)ret);
 			retried = 1;
+#else
+			/* The retry above is a gs101 PMU sequence (PMU 0x1746_xxxx words
+			 * and SMC 0x82000504). No gs201 equivalent has been read, so
+			 * report the failure instead of poking unverified registers. */
+			con_str("CPU path", "error: no SoC CPU prep derived; not retried");
+#endif
 		}
 		/* 2 s: A76s can take ~300 ms to reach secondary_entry. */
 		uint64_t deadline = now() + counter_freq() * 2;
@@ -962,10 +988,16 @@ static void __attribute__((noreturn)) reset(unsigned after_s)
 	con_skip();
 	con_str("RESET", after_s > 20 ? "in 40s" : "in 20s");
 	wait_ticks(counter_freq() * after_s);
-	wr32(IMEM_RESTART_REASON, RESTART_BOOTLOADER);
+	/* No board-specific restart path exists for this SoC yet: PSCI only. The
+	 * gs101 else-branch used to write IMEM_RESTART_REASON (0x146aa65c, a
+	 * Qualcomm address that does not exist here) and PSHOLD 0x0c264000 (a
+	 * gs101 block, unverified on gs201) - both removed rather than carried
+	 * over. PSCI SYSTEM_RESET is the documented reset method for these cores
+	 * (device/google/cheetah/hardware/kernel-devicetree.dts: enable-method
+	 * "psci"). */
+	con_str("RESET", "PSCI SYSTEM_RESET; no board-specific restart path");
 	__asm__ volatile("dsb sy" ::: "memory");
 	smc(PSCI_SYSTEM_RESET, 0, 0, 0);
-	wr32(PSHOLD, 0);
 	for (;;)
 		__asm__ volatile("wfe");
 #endif

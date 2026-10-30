@@ -39,9 +39,11 @@ gets. Everything below is *read from source*; no value has been measured on the 
 
 1. **Phase 0 (done here, host only).** gs201 `soc.json` and cheetah `board.json` from cited sources;
    gs201 shim refuses instead of applying gs101's tables; bluejay stays byte-identical; gate green.
-2. **Phase 1.** A UART/pstore-only probe (no framebuffer writes) booted with `fastboot boot` on the
-   phone: prints the live FDT memory map, the framebuffer address the bootloader set up, PSCI/SMCCC
-   version, GIC and timer state. Fill `fb_base`/`fb_size`/`xnu_ram`, then `tools/pix check cheetah`.
+2. **Phase 1.** A read-only probe (no framebuffer writes, no gs101 register pokes) booted with
+   `fastboot boot` on the phone: prints the live FDT memory map, whether the bootloader left a
+   framebuffer (live video node) and the PSCI/SMCCC/MIDR/GIC/timer state. The framebuffer base itself
+   must come from the DECON scanout registers, which have not been read for gs201 yet. Then fill
+   `fb_base`/`fb_size`/`xnu_ram` and run `tools/pix check cheetah`.
 3. **Phase 2.** Port gs201 UFS cold init from the vendor tree (38.4 MHz tables, PRDT layout), then a
    read-only `--udump` compared against Android's view.
 4. **Phase 3.** XNU: ADT for gs201 (GIC/timer/8 CPUs), UFS driver check (patch 0080), then the iOS
