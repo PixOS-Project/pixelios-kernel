@@ -344,6 +344,10 @@ void usbprobe_report(uintptr_t fdt)
 		emit("USB", line, p);
 	}
 
+#if SOC_GS101
+	/* gs101 PMU words (0x1746_xxxx). gs201's PMU block is different and no
+	 * equivalent word for the USB PHY has been read from its source, so a
+	 * gs201 build neither reads nor guesses them: the read would fault. */
 	struct usb_reg pmu20 = usb_read(USBPROBE_PMU_PHY_USB20);
 	struct usb_reg pmudp = usb_read(USBPROBE_PMU_PHY_USBDP);
 	p = 0;
@@ -351,6 +355,7 @@ void usbprobe_report(uintptr_t fdt)
 	p = put_reg(line, sizeof(line), p, "usb20", &pmu20);
 	p = put_reg(line, sizeof(line), p, " usbdp", &pmudp);
 	emit("USB", line, p);
+#endif
 
 	/* Event-buffer range flags: where does GEVNTADR point, and is that
 	 * inside an FDT reserved range or inside the shim image? */

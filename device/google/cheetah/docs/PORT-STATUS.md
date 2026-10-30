@@ -35,6 +35,24 @@ gets. Everything below is *read from source*; no value has been measured on the 
    ported (see `soc/google/gs201/docs/gs201-facts.md`).
 4. **ACPM/PMIC, WLAN, GPU, touch, keys, userdata size** - not read for gs201. Do not copy bluejay's.
 
+## Phase 1 progress (2026-10-30, observed on hardware)
+
+`fastboot boot` on cheetah now runs the full probe and streams its log live over
+the USB CDC-ACM gadget (`--usb-gadget`, `tools/usb-log.py capture`). Two gs101
+leftovers blocked that and are fixed: the DWC3 base was hardcoded to 0x11110000
+in two files (cheetah's is 0x11210000), and `usbprobe.c` read gs101 PMU words
+that fault on gs201.
+
+Measured: entry at EL2, `CNTFRQ_EL0` = 24.576 MHz, PSCI 1.1 with all 8 cores
+coming up (MIDRs: 4x A55 0xD05, 2x A78 0xD41, 2x X1 0xD44), GICD_TYPER
+0x079041E, UFS HCI readable, DWC3 in device role with the event buffer inside
+`abl@f8800000`, and **no framebuffer** - the bootloader hands none over, so the
+screen console stays off and the log is USB/pstore only.
+
+pstore is write-only in practice on cheetah: the bootloader rewrites the
+ramoops zone with its own ~30 KB log at every boot, so a shim checkout never
+reaches Android. Use the USB log.
+
 ## Order of work
 
 1. **Phase 0 (done here, host only).** gs201 `soc.json` and cheetah `board.json` from cited sources;

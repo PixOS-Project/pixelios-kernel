@@ -438,7 +438,8 @@ else
 	chk "fdt_host_test" $O/fdt_host_test
 	chk "pstore_host_test (compile)" gcc -O1 -Wall -Wextra -I. -o $O/pstore_host_test fdt.c pstore.c pstore_host_test.c
 	chk "pstore_host_test" $O/pstore_host_test
-	chk "usbprobe_host_test (compile)" gcc -O1 -Wall -Wextra -I. -o $O/usbprobe_host_test fdt.c usbprobe.c usbprobe_host_test.c
+	# The fake register window is the gs101 one (usbprobe.h falls back to 0x11110000 without a board header)
+	chk "usbprobe_host_test (compile)" gcc -O1 -Wall -Wextra -DSOC_GS101=1 -I. -o $O/usbprobe_host_test fdt.c usbprobe.c usbprobe_host_test.c
 	chk "usbprobe_host_test" $O/usbprobe_host_test
 	chk "usbproto_host_test (compile)" gcc -O1 -Wall -Wextra -I. -o $O/usbproto_host_test usbproto.c usbproto_host_test.c
 	chk "usbproto_host_test" $O/usbproto_host_test

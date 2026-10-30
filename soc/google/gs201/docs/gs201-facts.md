@@ -86,3 +86,25 @@ bluejay, not here.
 `device/google/cheetah/board.json` has `fb_base = 0` (the splash framebuffer is unmeasured). **Do not
 boot such an image**: the shared console would write to physical address 0. Phase 1 of the port is a
 UART/pstore-only probe that measures the framebuffer and the live memory map first.
+
+## Observed on hardware (2026-10-30, local wip probe, Android 17 CP3A.261005.002.A1)
+
+The cheetah probe now runs end to end and streams a live log over the USB
+CDC-ACM gadget (`tools/usb-log.py capture`), so these are measurements, not
+source readings:
+
+| Fact | Value | Note |
+|---|---|---|
+| Entry exception level | EL2 | `ENTRY EL 2`; the shim's EL2 path drops to EL1 |
+| CPU MIDRs | cpu0-3 `0x412FD050`, cpu4-5 `0x411FD411`, cpu6-7 `0x411FD440` | parts `0xD05` (A55), `0xD41` (A78), `0xD44` (X1) - the attribution in `soc.json` is now measured |
+| `CNTFRQ_EL0` | `0x1770000` (24.576 MHz) | matches the DT `clock-frequency` |
+| GICD_TYPER | `0x079041E` | LPI-capable, 992 IRQs, security extensions |
+| PSCI version | `0x10001` (1.1) | `CPU_ON` for all 7 secondaries returns 0 and every core reports its MIDR |
+| UFS HCI | `hcs=0x10F cap=0x1303FF1F ver=0x300` | readable at 0x14700000 with the gs101 survey code; cold init still refuses |
+| DWC3 | `GSNPSID=0x33313130`, `GCTL=0x12004` (role device), `DCFG=0x200808`, `GEVNTADR=0xF8B6C000` | in device role at handover, event buffer inside `abl@f8800000` |
+| Boot picture | no framebuffer | `fdt_framebuffer` finds no video node; `FB base 0`, console stays off |
+
+Two gs101 leftovers made the probe fail on gs201 and are fixed in the same
+change: the DWC3 base was hardcoded twice (`usbprobe.h`, `usbgadget.c`), and
+`usbprobe.c` read the gs101 PMU USB-PHY words at 0x1746_xxxx (a data abort on
+gs201, now `SOC_GS101` only).
