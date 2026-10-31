@@ -70,6 +70,39 @@ every register in that window is live.
   every address to `symbol + offset` (the frame-pointer chain is unusable: calls go through the V=P->KVA
   trampoline).
 
+## 3b. Update after the register fixes (observed, same day)
+
+The panic above was **our own bug**: the diagnostic block used `x20` (boot args pointer) and `x19` as
+scratch, and the `SWEET_HEX64` macro used `x20` as its write cursor. That nulled the boot args, which is
+why `const_boot_args = *args` faulted at `far = 0x220` (inside the `boot_args` struct). With the block
+rewritten to use only `x0`-`x18`, XNU now walks through the whole early init:
+
+```
+1 arm_init entered -> 11 pre_sign -> 12 slide rebase -> 15/16/17 boot_args copy
+14/13 cpu_data_init -> 2 PE_init_platform -> 3 ml_parse_cpu_topology
+4 cpu_bootstrap -> 5 kernel_startup_bootstrap -> 6 cpu_init
+7 entering arm_vm_init -> 8 leaving bootstrap TTBR0 -> 9 kernel framebuffer VA live
+19 relocate returned   <- then silence
+```
+
+So XNU reaches `arm_vm_init` and stops exactly at
+
+```c
+	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);   /* TTBR0 off */
+	flush_mmu_tlb();
+```
+
+The early console's DWC3 (`0x11200000`) and DMA-pool (`0xF8800000`) mappings live in the **V=P
+(TTBR0) table**, so the first console write after TTBR0 is dropped faults, and the fault path cannot
+print either (same unmapped registers). Nothing is wrong with XNU here: the sink simply loses its
+addresses.
+
+**Next step (clear):** give the early sink a VA that survives the switch, exactly like the framebuffer
+console does (`sweet_early_relocate(SWEET_EARLY_FB_VA)`, patch 0012): map the DWC3 window and the DMA
+pool into the final kernel tables at a fixed VA and point `sg_regs`/the pool at those addresses after
+relocate. Also: the framebuffer path in `sweet_early` is now disabled when `early_fb == NULL` (cheetah
+has none), so only the USB sink draws.
+
 ## 4. Next steps
 
 1. Identify the per-CPU access between marks 12 and 14 (add marks between the individual statements, or
