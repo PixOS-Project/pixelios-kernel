@@ -163,6 +163,29 @@ Also learned: the sink is **lossy under bursts** (one 4 KiB buffer, drop when th
 of markers (e.g. every lock group) silently truncates the log, which cost several confusing iterations.
 The current build waits up to ~2M spins instead of dropping, which is better but still not a queue.
 
+## 3e. Prepared, not yet run (device was disconnected)
+
+Two changes are implemented in the local build tree and compile, but have not been booted:
+
+1. **The early sink is now a queue, not a single buffer.** `sg_putc` appends to a 1 KiB byte queue and
+   `sg_pump` sends chunks only when the previous transfer's *event* has landed (`sg_inflight`, cleared by
+   `GEVNTCOUNT`). Using `DEPCMD.CMDACT` alone was wrong: it reports command acceptance, not completion, so
+   the data buffer was overwritten while the controller was still reading it (the garbled marker text seen
+   in one run). Lines are only lost past a 1 KiB backlog - the burst truncation that cost several
+   iterations is gone.
+2. **`pmap_map_bd` instead of `ml_io_map`.** After the physmap rebind in `arm_vm_init` (mark 11) the two
+   windows are mapped through the pmap itself - DWC3 (`0x11200000`, device) at `SWEET_EARLY_FB_VA` and the
+   DMA pool (`0xF8800000`, `PMAP_MAP_BD_WCOMB`) one 32 MB block above - and `sweet_early_set_windows()`
+   repoints the sink. `ml_io_map` was the wrong tool there: it needs the pmap fully up, and its failure
+   was silent.
+
+If the mapping works, mark 18 ("console rewired (pmap_map_bd)") appears and the rest of `arm_vm_init`,
+`serial_init` and the startup phases become visible.
+
+**Note for the next session:** keeping the bootstrap TTBR0 alive (`#if defined(SWEET)` in
+`arm_vm_init.c`) is a debugging aid, not a fix - it also applies to bluejay in this local tree and must not
+be merged as-is.
+
 ## 4. Next steps
 
 1. Identify the per-CPU access between marks 12 and 14 (add marks between the individual statements, or
