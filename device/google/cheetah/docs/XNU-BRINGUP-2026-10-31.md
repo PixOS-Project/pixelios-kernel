@@ -1,0 +1,91 @@
+# cheetah XNU bring-up: working notes 2026-10-31
+
+Continuation of `SESSION-2026-10-30.md`. Everything tagged **observed** (hardware), **source** (cited
+file) or **guess**.
+
+## 1. The early console now works past the MMU (observed)
+
+The blocker of the previous session is solved: XNU's own output reaches the host through the USB gadget
+the shim leaves running, from the kernel's first instructions on. Two page-table facts made it work, both
+installed in `osfmk/arm64/start.s` in the same first L2 page (16 KiB granule, so one L1 entry covers
+64 GB and `0x880000000`, `0x11200000`, `0xF8800000` all share L1 index 0):
+
+- the **DWC3 register block** at `0x11200000` as one 32 MB Device-nGnRnE block;
+- the **gadget DMA pool** at `0xF8800000` (the ABL event buffer the shim took) as one 32 MB
+  Normal-Non-Cacheable block. This was the missing piece: the pool sits far below the kernel's RAM
+  window (`0x880000000` + 5.09 GiB), so every post-MMU TRB/payload write faulted.
+
+XNU's early writer uses its **own** TRB slot (`pool+0x2580`) and payload buffer (`pool+0x2600`), so it
+does not collide with the shim's 4-slot ring (`pool+0x1400`) or its 4 KiB buffer (`pool+0x1500`).
+
+Observed log of a run:
+
+```
+JUMP 00000008814BD488
+SWEETXNU ENTER                     <- entry, MMU off
+0000000881180000 0000000881188000 0000000881188003   <- L1 PA, L2 PA, L1[0] (valid table)
+00600000112006.. 00600000880060.. 0000000880000601   <- L2[8] DWC3, L2[124] pool, L2[PC]
+POTMM                              <- post-MMU marker
+SWEET EARLY 1: arm_init entered (MMU on)
+SWEET EARLY 11: pre_sign done
+SWEET EARLY 12: slide rebase done
+SWEET EARLY PANIC: Synchronous exception taken while SP1 selected ...
+```
+
+## 2. Where XNU stops (observed)
+
+A synchronous exception between mark 12 (`arm_slide_rebase_and_sign_image` done) and the next step,
+before `cpu_data_init(&BootCpuData)`:
+
+```
+pc = lr = 0xfffffe00074b4bfc   (resolves to _current_percpu_base + 0xc)
+esr = 0x96000006 (data abort, translation fault)
+far = 0x0000000000000220       (offsetof(thread_t, machine.pcpu_data_base))
+```
+
+`current_percpu_base()` is `current_thread()->machine.pcpu_data_base` (source: `osfmk/arm/cpu_common.c`),
+and on arm64 `current_thread()` reads `TPIDR_EL0` (source: `osfmk/arm/locks.h`), which `start.s` clears on
+the cold path ("updated in ml_parse_cpu_topology(), which happens later"). A null thread pointer therefore
+dereferences `0x220`. Which statement in that window touches per-CPU state is **not yet identified**;
+marks 13 (`cpu_data_init` done) and 14 (before it) never print, so the fault is at or before the
+`const_boot_args = *args` / `cpu_data_init(&BootCpuData)` pair.
+
+Note: an earlier run showed a *different* panic (`phystokv: illegal PA: 0x66`). That one was **my bug**:
+the diagnostic block used `x21` as a scratch register for the text length, and `x21` is the CPU-data
+physical address in `start.s` (`cbnz x21, Ltrampoline`). Fixed by using `x8`; it is a good reminder that
+every register in that window is live.
+
+## 3. Tooling built for unattended runs
+
+- `/tmp/opencode/pixrun.sh` - `ensure_fastboot` / `wait_android` / `run_image`: puts the phone into
+  fastboot whatever state it is in, boots an image, captures the gadget log, and always brings Android
+  back (watchdog in the test builds, `fastboot reboot` if it lands in the bootloader). It refuses any
+  device whose `getvar product` / `ro.product.device` is not `cheetah`.
+- `/tmp/opencode/cycle.sh NAME` - one full iteration: payload from the current local kernel, boot image
+  with the test shim (watchdogs armed, 20 s window before the jump), run, print the log from the jump on.
+- `tools/xnu-local-build` remains the kernel build (~2 min incremental). Its last step (symbolsets)
+  fails; the kernel binary is complete and works.
+- Panic diagnostics added locally: the early panic prints a stack scan of kernel-text return addresses
+  (`PANIC ST:`), and `phystokv`'s panic prints its caller. The unstripped kernel plus `nm -n` resolves
+  every address to `symbol + offset` (the frame-pointer chain is unusable: calls go through the V=P->KVA
+  trampoline).
+
+## 4. Next steps
+
+1. Identify the per-CPU access between marks 12 and 14 (add marks between the individual statements, or
+   disassemble `arm_init`; `otool -tv` in the local toolchain did not produce output for this Mach-O).
+2. If it is `cpu_data_init(&BootCpuData)`, check what sets `TPIDR_EL0`/the boot per-CPU base on this tree -
+   a valid bootstrap thread pointer may be missing for gs201.
+3. Then `PE_init_platform` -> `arm_vm_init` -> `serial_init`; the remaining marks (2, 3, 15, 16, 19, 20)
+   will show the progress.
+4. Phase 2 (gs201 UFS cold init, 38.4 MHz tables) so `mountroot` works and XNU's own USB log driver
+   (`sweet_usb_probe`, started from `sweet_ufs_init`) becomes available in addition to the early sink.
+
+## 5. Notes on the device
+
+- The phone always came back to Android by itself in the last runs (ABL watchdog, ~60-100 s); the shim
+  test builds deliberately leave the watchdogs armed.
+- No UART cable is worth buying: measured with root + debugfs `pinmux-pins`, no pin is muxed for the
+  console UART (`10a00000.serial`, ttySAC0); only `uart18` (`181b0000.serial`) has pins. The DT's
+  `uart_virt_states = "0000000000000000"` matches that.
+- The display is alive but DSC-compressed (see the previous report); screen output is its own project.
