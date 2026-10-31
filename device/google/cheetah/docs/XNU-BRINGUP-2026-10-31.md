@@ -112,6 +112,37 @@ So the remaining work is in the pmap: find the L2 page the final TTBR1 actually 
 framebuffer path in `sweet_early` is disabled when `early_fb == NULL` (cheetah has none), so only the USB
 sink draws.
 
+## 3c. Further progress (observed, same day, later)
+
+Two more things were tried for the console-across-TTBR0 problem:
+
+1. Mapping the two windows into the *live* TTBR1 (read from the register, written through the V=P alias)
+   - **failed**: for those VAs the final table has no L2 page at all, so the slots were never installed and
+   the read probe faulted.
+2. `ml_io_map()` after `pmap_bootstrap` (`sweet_early_rewire`) - the sink is parked across the blind
+   window; it did not produce output, so either the boot does not reach that point or `ml_io_map` is not
+   usable yet.
+
+**What worked instead: keep the bootstrap TTBR0 alive** in `arm_vm_init` for SWEET builds (skip
+`set_mmu_ttb(invalid_ttep)`). That trades one of XNU's safety checks for visibility and keeps the sink's
+V=P windows valid. With that, the boot now reports:
+
+```
+8 leaving bootstrap TTBR0 -> 19 relocate returned -> 11 physmap table pointers rebound
+12 calling pmap_bootstrap -> "pmap_bootstrap entered"
+```
+
+and then stops **inside `pmap_bootstrap`, in `lck_grp_init(&pmap_lck_grp, "pmap", ...)`**: the marks in
+`lock_group.c` show several groups initialised successfully ("bzero done" -> "id assigned") and the next
+one dying in `compact_id_get_locked()` (which grows the compact-ID table when the slab pointer is NULL).
+Not yet diagnosed further; it may be a table-growth path that assumes earlier initialisation, or an
+allocation made before the zone allocator is ready for it.
+
+Note the register lessons from this session: in `start.s` only `x0`-`x18` are scratch in the early window,
+`x19`/`x20`/`x21` hold the reset-handler data, the boot args and the CPU-data PA; and the asm markers must
+use a TRB inside the endpoint's configured ring (`pool+0x1400`), not a private slot - a TRB outside the ring
+never completes and leaves the endpoint busy, after which the C-side writer silently drops every line.
+
 ## 4. Next steps
 
 1. Identify the per-CPU access between marks 12 and 14 (add marks between the individual statements, or
