@@ -97,11 +97,20 @@ The early console's DWC3 (`0x11200000`) and DMA-pool (`0xF8800000`) mappings liv
 print either (same unmapped registers). Nothing is wrong with XNU here: the sink simply loses its
 addresses.
 
-**Next step (clear):** give the early sink a VA that survives the switch, exactly like the framebuffer
-console does (`sweet_early_relocate(SWEET_EARLY_FB_VA)`, patch 0012): map the DWC3 window and the DMA
-pool into the final kernel tables at a fixed VA and point `sg_regs`/the pool at those addresses after
-relocate. Also: the framebuffer path in `sweet_early` is now disabled when `early_fb == NULL` (cheetah
-has none), so only the USB sink draws.
+**Attempted, not yet working:** map the DWC3 and the pool at fixed VAs above the low globals
+(`SWEET_EARLY_FB_VA` and `+32 MB`, i.e. the two slots patch 0012 uses for the framebuffer) and repoint the
+sink in `sweet_early_relocate()`. Two placements were tried:
+
+- mapping before `arm_vm_physmap_init()` (where patch 0012 maps the framebuffer): the physmap init runs
+  afterwards and the sink dies at the same place as before;
+- mapping after `arm_vm_physmap_init()`: a read probe of `SWEET_EARLY_FB_VA + 0xc120` (the DWC3 GSNPSID)
+  faults with `far = 0xfffffe000200c120`, i.e. the slot was written (no assert) but the live TTBR1 does
+  not see it - `phystokv()` of the table PA apparently no longer refers to the table the MMU walks.
+
+So the remaining work is in the pmap: find the L2 page the final TTBR1 actually uses (or ask
+`pmap_map_bd`/`ml_io_map` to map the two windows once the pmap is up) and repoint the sink there. The
+framebuffer path in `sweet_early` is disabled when `early_fb == NULL` (cheetah has none), so only the USB
+sink draws.
 
 ## 4. Next steps
 
