@@ -143,6 +143,26 @@ Note the register lessons from this session: in `start.s` only `x0`-`x18` are sc
 use a TRB inside the endpoint's configured ring (`pool+0x1400`), not a private slot - a TRB outside the ring
 never completes and leaves the endpoint busy, after which the C-side writer silently drops every line.
 
+## 3d. State at the end of the session (observed)
+
+With the bootstrap TTBR0 kept (see 3c) and the sink's flush waiting instead of dropping lines, the boot
+reaches:
+
+```
+7 entering arm_vm_init -> 8 leaving bootstrap TTBR0 -> 10 TTBR0 off; TLB flushed
+11 physmap table pointers rebound   <- last reliable line
+```
+
+and stops there. `arm_vm_init` has just rebound the physmap (`kva_active = TRUE`, `phystokv()` now uses the
+new tables), which is exactly where the sink's V=PA windows stop being valid: the next console write does
+not arrive. Mapping attempts at that point (`ml_io_map` before/after `pmap_bootstrap`, live-TTBR1 patching)
+were inconclusive - either `ml_io_map` is not usable yet or the mapping lands in a table the MMU does not
+walk.
+
+Also learned: the sink is **lossy under bursts** (one 4 KiB buffer, drop when the endpoint is busy); a burst
+of markers (e.g. every lock group) silently truncates the log, which cost several confusing iterations.
+The current build waits up to ~2M spins instead of dropping, which is better but still not a queue.
+
 ## 4. Next steps
 
 1. Identify the per-CPU access between marks 12 and 14 (add marks between the individual statements, or
