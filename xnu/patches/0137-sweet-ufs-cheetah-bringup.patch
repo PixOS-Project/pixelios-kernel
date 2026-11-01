@@ -1,5 +1,5 @@
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
-index 4d98b4c..3bfbd8f 100644
+index 4d98b4c..0b34aea 100644
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
 @@ -68,6 +68,12 @@ extern void sweet_wlan_init(void);          /* bsd/dev/sweet_wlan.c, read-only s
@@ -34,7 +34,31 @@ index 4d98b4c..3bfbd8f 100644
  #define CMD_SPIN_NS     (50ull * NSEC_PER_USEC)
  #define CMD_SLEEP_NS    (200ull * NSEC_PER_USEC)
  
-@@ -114,6 +127,7 @@ static struct {
+@@ -99,8 +112,14 @@ struct ucd {
+ 
+ /* Layout of the contiguous DMA allocation. */
+ #define DMA_UTRL        0x0000                  /* 1 KiB aligned */
+-#define DMA_UCD         0x1000                  /* 128 byte aligned */
+-#define DMA_BOUNCE      0x4000
++/* One command descriptor per slot (slot 0 = device management, 1..UFS_SLOTS = SCSI),
++ * 4 KiB each and 128-byte aligned as UFSHCI requires. Sharing one UCD between slots
++ * meant a new command overwrote the previous one's descriptors. */
++/* sizeof(struct ucd) is 512 + 512 + PRDT_MAX * 16 = 5120 bytes (PRDT_MAX = 256), so
++ * each descriptor needs an 8 KiB stride - a 4 KiB stride let one slot's bzero wipe
++ * the next slot's descriptors (cheetah, measured: the command then never completed). */
++#define DMA_UCD(n)      (0x1000 + (n) * 0x2000)
++#define DMA_BOUNCE      0xC000
+ #define DMA_SIZE        (DMA_BOUNCE + BOUNCE_SIZE)
+ 
+ static struct {
+@@ -109,11 +128,14 @@ static struct {
+ 	uint64_t dma_pa;
+ 	uint8_t lun;
+ 	uint8_t tag;
++	unsigned slot;                          /* last SCSI slot used (rotation) */
++	unsigned nslots;                        /* boot-arg ufsslots=N: SCSI slots to rotate over (1 = old behaviour) */
+ 	bool gs101;                             /* Pixel 6a: ADT compatible google,gs101-ufs */
+ 	bool byte_gran;                         /* PRDT in bytes (gs101); cheetah uses DWORD */
  	uint64_t first_block, nblocks;          /* partition, in 4 KiB device blocks */
  	uint32_t secsize;                       /* logical sector size for the BSD layer */
  	bool writable;                          /* boot-arg ufsrw=1 */
@@ -42,7 +66,34 @@ index 4d98b4c..3bfbd8f 100644
  	bool cache;                             /* boot-arg ufscache=1 */
  	bool wait;                              /* boot-arg ufswait=1 */
  	int bmajor, cmajor;
-@@ -155,15 +169,22 @@ dma_clean(uint32_t off, uint32_t len)
+@@ -121,6 +143,26 @@ static struct {
+ 	bool ready;
+ } su;
+ 
++/* SCSI slots: 0 is the device-management nexus (HCI_UTRL_NEXUS_TYPE 0xFFFFFFFE),
++ * 1..UFS_SLOTS take SCSI commands. */
++#define UFS_SLOTS       4
++
++static struct ucd *
++ufs_ucd(unsigned slot)
++{
++	return (struct ucd *)(su.dma + DMA_UCD(slot));
++}
++
++static unsigned
++ufs_next_slot(void)
++{
++	if (su.nslots <= 1)
++		return 1;
++	su.slot = su.slot >= su.nslots ? 1 : su.slot + 1;
++	return su.slot;
++}
++
++
+ static LCK_GRP_DECLARE(sweet_ufs_grp, "sweet_ufs");
+ static LCK_MTX_DECLARE(sweet_ufs_lock, &sweet_ufs_grp);
+ 
+@@ -155,15 +197,23 @@ dma_clean(uint32_t off, uint32_t len)
   * Returns 0 or an errno.
   */
  static int
@@ -51,12 +102,16 @@ index 4d98b4c..3bfbd8f 100644
 +    uint32_t cmd_type)
  {
  	const uint32_t slot_bit = 1u << slot;
++	const uint32_t ucd_off = DMA_UCD(slot);
  	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
- 	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
- 	uint64_t ucd_pa = su.dma_pa + DMA_UCD, bounce_pa = su.dma_pa + DMA_BOUNCE;
- 
+-	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
+-	uint64_t ucd_pa = su.dma_pa + DMA_UCD, bounce_pa = su.dma_pa + DMA_BOUNCE;
+-
 -	/* DD: 1 = memory to device, 2 = device to memory. */
 -	utrd->dw0 = (1u << 28) | ((len ? (write ? 1u : 2u) : 0u) << 25) | (1u << 24);
++	struct ucd *ucd = ufs_ucd(slot);
++	uint64_t ucd_pa = su.dma_pa + ucd_off, bounce_pa = su.dma_pa + DMA_BOUNCE;
++
 +	/* DW0 (ufshci.h): UTP command type at bit 28 (0 = SCSI, 1 = UFS/query), data
 +	 * direction UTP_HOST_TO_DEVICE 0x02000000 / UTP_DEVICE_TO_HOST 0x04000000,
 +	 * UTP_REQ_DESC_INT_CMD 0x01000000. The controller here rejects a SCSI command
@@ -68,7 +123,27 @@ index 4d98b4c..3bfbd8f 100644
  	utrd->dw2 = 0x0f;                       /* OCS invalid until updated */
  	utrd->ucdba = (uint32_t)ucd_pa;
  	utrd->ucdbau = (uint32_t)(ucd_pa >> 32);
-@@ -202,6 +223,23 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+@@ -183,15 +233,15 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+ 
+ 	if (su.cache) {
+ 		dma_clean(DMA_UTRL + slot * sizeof(*utrd), sizeof(*utrd));
+-		dma_clean(DMA_UCD, upiu_len);
+-		dma_sync(DMA_UCD + offsetof(struct ucd, resp), sizeof(ucd->resp));
++		dma_clean(ucd_off, upiu_len);
++		dma_sync(ucd_off + offsetof(struct ucd, resp), sizeof(ucd->resp));
+ 		if (len) {
+-			dma_clean(DMA_UCD + offsetof(struct ucd, prdt),
++			dma_clean(ucd_off + offsetof(struct ucd, prdt),
+ 			    (utrd->prdt & 0xffff) * sizeof(ucd->prdt[0]));
+ 		}
+ 	} else {
+ 		dma_sync(DMA_UTRL + slot * sizeof(*utrd), sizeof(*utrd));
+-		dma_sync(DMA_UCD, sizeof(*ucd));
++		dma_sync(ucd_off, sizeof(*ucd));
+ 	}
+ 	if (len) {
+ 		if (su.cache && write) {
+@@ -202,6 +252,23 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
  	}
  	__builtin_arm_dsb(0xf);
  
@@ -92,7 +167,7 @@ index 4d98b4c..3bfbd8f 100644
  	ufs_wr(REG_UTRLDBR, slot_bit);
  	uint64_t deadline;
  	nanoseconds_to_absolutetime(CMD_TIMEOUT_NS, &deadline);
-@@ -214,8 +252,27 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+@@ -214,8 +281,27 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
  		spin_until += mach_absolute_time();
  		nanoseconds_to_absolutetime(CMD_SLEEP_NS, &sleep_interval);
  	}
@@ -120,7 +195,7 @@ index 4d98b4c..3bfbd8f 100644
  		if (now > deadline) {
  			/* gs101 has an inverted UTRLCLR (write the slot mask); standard hosts want ~mask */
  			ufs_wr(REG_UTRLCLR, su.gs101 ? slot_bit : ~slot_bit);
-@@ -224,6 +281,24 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+@@ -224,6 +310,24 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
  			    cmd0, slot, ufs_rd(REG_UTRLDBR), ufs_rd(REG_HCE), ufs_rd(REG_HCS),
  			    ufs_rd(REG_IS), ufs_rd(REG_CAP), ufs_rd(REG_UTRLBA), ufs_rd(REG_UTRLBAU),
  			    ufs_rd(REG_UTRLRSR), utrd->dw2 & 0xff);
@@ -145,7 +220,7 @@ index 4d98b4c..3bfbd8f 100644
  			return ETIMEDOUT;
  		}
  		if (sleepable && now >= spin_until) {
-@@ -239,6 +314,8 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+@@ -239,6 +343,8 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
  	}
  	__builtin_arm_dsb(0xf);
  	ufs_wr(REG_IS, ufs_rd(REG_IS));         /* acknowledge completion status */
@@ -154,7 +229,31 @@ index 4d98b4c..3bfbd8f 100644
  
  	/* gs101: the UTRD write-back can land a little after the doorbell clears */
  	for (int w = 0; su.gs101 && w < 100; w++) {
-@@ -300,7 +377,8 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+@@ -250,9 +356,9 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+ 	}
+ 	dma_sync(DMA_UTRL + slot * sizeof(*utrd), sizeof(*utrd));
+ 	if (su.cache) {
+-		dma_sync(DMA_UCD + offsetof(struct ucd, resp), sizeof(ucd->resp));
++		dma_sync(ucd_off + offsetof(struct ucd, resp), sizeof(ucd->resp));
+ 	} else {
+-		dma_sync(DMA_UCD, sizeof(*ucd));
++		dma_sync(ucd_off, sizeof(*ucd));
+ 	}
+ 	if (len && !(su.cache && write)) {
+ 		dma_sync(DMA_BOUNCE, len);
+@@ -283,9 +389,9 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+ static int
+ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ {
+-	const unsigned slot = su.gs101 ? 1 : 0;
++	const unsigned slot = ufs_next_slot();
+ 	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
+-	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
++	struct ucd *ucd = ufs_ucd(slot);
+ 
+ 	assert(len <= BOUNCE_SIZE);
+ 	bzero(utrd, sizeof(*utrd));
+@@ -300,7 +406,8 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
  	ucd->cmd[14] = (uint8_t)(len >> 8);
  	ucd->cmd[15] = (uint8_t)len;
  	memcpy(&ucd->cmd[16], cdb, cdb_len);
@@ -164,7 +263,16 @@ index 4d98b4c..3bfbd8f 100644
  }
  
  /* UFS Query Request (0x16). For SET FLAG: opcode 0x06, idn (e.g. 0x01 fDeviceInit),
-@@ -323,7 +401,8 @@ ufs_query_set_flag(uint8_t idn)
+@@ -312,7 +419,7 @@ ufs_query_set_flag(uint8_t idn)
+ 	 * slot 0 = device management, slots 1+ = SCSI). */
+ 	const unsigned slot = 0;
+ 	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
+-	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
++	struct ucd *ucd = ufs_ucd(slot);
+ 
+ 	bzero(utrd, sizeof(*utrd));
+ 	bzero(ucd, sizeof(*ucd));
+@@ -323,7 +430,8 @@ ufs_query_set_flag(uint8_t idn)
  	ucd->cmd[5] = 0x81;                     /* query_func = STANDARD WRITE */
  	ucd->cmd[12] = 0x06;                    /* UPIU_QUERY_OPCODE_SET_FLAG */
  	ucd->cmd[13] = idn;                     /* QUERY_FLAG_IDN_* */
@@ -174,7 +282,16 @@ index 4d98b4c..3bfbd8f 100644
  }
  
  /* READ FLAG (ufshcd.c UPIU_QUERY_OPCODE_READ_FLAG), returns the flag value or -1. */
-@@ -342,7 +421,7 @@ ufs_query_get_flag(uint8_t idn, uint32_t *out)
+@@ -332,7 +440,7 @@ ufs_query_get_flag(uint8_t idn, uint32_t *out)
+ {
+ 	const unsigned slot = 0;
+ 	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
+-	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
++	struct ucd *ucd = ufs_ucd(slot);
+ 
+ 	bzero(utrd, sizeof(*utrd));
+ 	bzero(ucd, sizeof(*ucd));
+@@ -342,7 +450,7 @@ ufs_query_get_flag(uint8_t idn, uint32_t *out)
  	ucd->cmd[5] = 0x01;                     /* query_func = STANDARD READ */
  	ucd->cmd[12] = 0x05;                    /* UPIU_QUERY_OPCODE_READ_FLAG */
  	ucd->cmd[13] = idn;
@@ -183,7 +300,7 @@ index 4d98b4c..3bfbd8f 100644
  		return -1;
  	*out = ((uint32_t)ucd->resp[24] << 24) | ((uint32_t)ucd->resp[25] << 16) |
  	    ((uint32_t)ucd->resp[26] << 8) | ucd->resp[27];
-@@ -350,9 +429,17 @@ ufs_query_get_flag(uint8_t idn, uint32_t *out)
+@@ -350,9 +458,17 @@ ufs_query_get_flag(uint8_t idn, uint32_t *out)
  }
  
  /* READ(10) of count device blocks at lba into the bounce buffer. */
@@ -201,7 +318,7 @@ index 4d98b4c..3bfbd8f 100644
  	if (lba > UINT32_MAX || count > BOUNCE_SIZE / UFS_BLOCK) {
  		return EINVAL;
  	}
-@@ -530,6 +617,12 @@ sweet_ufs_strategy(buf_t bp)
+@@ -530,6 +646,12 @@ sweet_ufs_strategy(buf_t bp)
  		uint64_t lba = pos / UFS_BLOCK;
  		uint32_t skip = (uint32_t)(pos % UFS_BLOCK);
  		uint32_t want = MIN(count - done, BOUNCE_SIZE - skip);
@@ -214,7 +331,7 @@ index 4d98b4c..3bfbd8f 100644
  		uint32_t blocks = (skip + want + UFS_BLOCK - 1) / UFS_BLOCK;
  		void *bounce = (void *)(su.dma + DMA_BOUNCE);
  		if (rd) {
-@@ -719,6 +812,10 @@ sweet_ufs_init(void)
+@@ -719,6 +841,15 @@ sweet_ufs_init(void)
  		if (PE_parse_boot_argn("ufsdword", &dword, sizeof(dword)) && dword) {
  			su.byte_gran = false;
  		}
@@ -222,10 +339,15 @@ index 4d98b4c..3bfbd8f 100644
 +		if (PE_parse_boot_argn("ufsdbg", &dbg, sizeof(dbg)) && dbg) {
 +			su.dbg = true;
 +		}
++		int nslots = 1;
++		if (PE_parse_boot_argn("ufsslots", &nslots, sizeof(nslots)) &&
++		    nslots > 1 && nslots <= UFS_SLOTS) {
++			su.nslots = (unsigned)nslots;
++		}
  		/* The ADT says google,gs101-ufs for cheetah, but the real DT is
  		 * samsung,exynos-ufs (standard exynos quirks). Override for testing. */
  		int gs = 1;
-@@ -752,6 +849,20 @@ sweet_ufs_init(void)
+@@ -752,6 +883,20 @@ sweet_ufs_init(void)
  	lck_mtx_lock(&sweet_ufs_lock);
  	error = ufs_take_over_host();
  	if (!error) {
