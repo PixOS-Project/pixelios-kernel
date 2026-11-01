@@ -70,6 +70,25 @@ The rows are filtered by `pmd`: a row runs when `row.pmd & requested_pmd` (e.g. 
 always, `PMD_HS` only for a high-speed gear change). `ufs_cal_init` (ufs-cal-if.c:1226)
 drives the whole thing for the driver.
 
+## Result so far (observed on hardware)
+
+`soc/google/gs201/shim/ufsinit.c` now implements the cold init from these tables
+(offset conventions: PCS/UniPro are byte offsets in 0x14780000, PMA is a byte
+offset in 0x14704000, PMA lane 1 = +0x800; the table `off` is already a byte
+offset). With `XNU_UFS=1` the link comes up: `UFSINIT linkstartup res=0`, HCS
+reports the link, and the first SCSI commands now **complete** instead of timing
+out. The device answers the first TEST UNIT READY with
+`response 0x01 status 0x02` (TARGET_FAILURE / CHECK CONDITION) with an empty
+sense block, so `mountroot` still stops - but at the device response now, not at
+a dead controller.
+
+What is still missing (next step):
+1. The device's TARGET_FAILURE on TUR: try the vendor post-link power-mode setup
+   (ufs_cal_post_link / the HS gear switch with calib_of_hs_rate_a/_b, which the
+   first pass skips) and compare the command UPIU with a working gs101 boot.
+2. The gs101 pre-HCE PMU probe is gs101-only; gs201's PMU is 0x18060000 (device
+   DT "samsung,gs101-pmu"), the UFS-power offset there is not yet read from V.
+
 ## What is still missing (next step, needs review)
 
 `soc/google/gs201/shim/ufsinit.c` is still the refusal stub. The cold init needs:
