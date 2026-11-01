@@ -295,7 +295,44 @@ does in `ufs-qcom`/`ufs-mediatek` is missing. `sweetusb=2` (the full USB gadget,
 which creates a network interface at mountroot) is not usable yet either: it
 `zalloc`s before the network stack is up and panics with a NULL zone.
 
+## 6b. UFS state at the mountroot wall (observed)
+
+`sweet_ufs` takes over the bootloader's UFS host (the shim does not run its cold
+init on cheetah: `XNU_UFS` is not set, so `shim/shim.c` never calls
+`ufs_cold_init()`). The take-over checks pass, but the first SCSI command never
+completes. Register dump from the timeout:
+
+```
+SWEET UFS: command 0x00 timed out
+  (slot 1 dbr 0x2 hce 0x1 hcs 0x10f is 0x0 cap 0x1303ff1f
+   utrlba 0x84f84000/8 rsr 0x1 ocs 0xf)
+```
+
+So HCE is on, HCS says DP|UTRLRDY|UTMRLRDY (`0x10f`), the request-list run bit is
+set (`rsr 0x1`), our list base was accepted, the doorbell for slot 1 is written
+(`dbr 0x2`) - but the controller never fetches the UTRD (`ocs 0xf` = invalid, the
+UTRD is untouched). Two variations were tried without changing it: `ufsdword=1`
+(the standard DWORD PRDT instead of gs101's byte layout, since cheetah's DT has
+`fixed-prdt-req_list-ocs`) and the gs101 slot-1 vs standard slot-0 split.
+
+That points at the **gs201 UFS cold bring-up** - the PHY reference clock is
+38.4 MHz (gs101 uses 26 MHz) and its calibration tables are not in the tree yet
+(see `soc/google/gs201/docs/gs201-facts.md`, "UFS: the reason gs101's code must
+not be copied"). Until those tables exist the controller will not fetch work.
+
 ## 7. Next steps
+
+1. Extract the gs201 UFS PHY tables and sequence from the vendor source
+   (`drivers/scsi/ufs/gs201/ufs-cal-if.c`, `ufs-cal.h`: `USE_38_4_MHZ`,
+   `init_cfg`, `post_init_cfg`, `calib_of_pwm`, `calib_of_hs_rate_a/b`) into a
+   generated `ufsphy_tables.h`, review it, then have the shim do the cold init
+   (`XNU_UFS`) before the XNU jump.
+2. Once the controller fetches requests, mount the root volume and continue to
+   the iOS userland hand-off.
+3. Capture the bring-up changes (SMP guard, D-cache flush, early console, the
+   `byte_gran` override) as patches before anything is merged.
+
+
 
 1. Bring up the gs201 UFS controller: GCC clocks, UFS PHY, controller reset and
    the reference clock, before the first command. Compare with the gs201 Linux
