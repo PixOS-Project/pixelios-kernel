@@ -1,0 +1,827 @@
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 023086f..80aab32 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -530,6 +588,59 @@ Lsweet_mark_pixel:
+ 	subs	x2, x2, #1
+ 	b.ne	Lsweet_mark_row
+ 	dsb		sy
++
++	/*
++	 * Stage 0b (cheetah experiment): report the entry over the USB CDC-ACM
++	 * gadget the boot shim armed. The MMU is still off here, so every address
++	 * is physical; the layout is shim/usbgadget.h (event buffer = GEVNTADR,
++	 * bulk IN data at pool+0x1500, TRBs at pool+0x1400, ep1 IN = endp 3).
++	 */
++	MOV64	x9, 0x11210000			/* DWC3 core (device DT usb@11210000) */
++	MOV64	x16, 0xc400
++	add	x16, x9, x16			/* &GEVNTADRLO */
++	ldr	w10, [x16]
++	ldr	w11, [x16, #4]
++	orr	x10, x10, x11, lsl #32		/* pool PA */
++	MOV64	x17, 0x2600
++	add	x12, x10, x17			/* bulk IN data buffer */
++	MOV64	x13, 0x554e585445455753		/* "SWEETXNU" */
++	str	x13, [x12]
++	MOV64	x13, 0x000a5245544e4520		/* " ENTER\n" */
++	str	x13, [x12, #8]
++	/* Wait (bounded) until ep1 has no command in flight, then reuse TRB slot 0:
++	 * the shim may have left its last log transfer running. */
++	MOV64	x16, 0xc800
++	add	x16, x9, x16
++	mov	x18, #0
++Lsweet_wait_ep1:
++	ldr	w15, [x16, #0x3c]
++	tbnz	w15, #10, Lsweet_ep1_busy
++	b	Lsweet_ep1_idle
++Lsweet_ep1_busy:
++	add	x18, x18, #1
++	MOV64	x17, 200000
++	cmp	x18, x17
++	b.lo	Lsweet_wait_ep1
++Lsweet_ep1_idle:
++	MOV64	x17, 0x1400
++	add	x14, x10, x17			/* TRB ring */
++	str	w12, [x14]			/* param lo */
++	lsr	x15, x12, #32
++	str	w15, [x14, #4]			/* param hi */
++	mov	w15, #16
++	str	w15, [x14, #8]			/* status = length */
++	MOV64	x15, 0xc13			/* NORMAL|HWO|LST|ISP_IMI|IOC */
++	str	w15, [x14, #12]			/* control */
++	dsb		sy
++	MOV64	x16, 0xc800
++	add	x16, x9, x16			/* &DEPCMDPAR2 of endp 3 */
++	str	wzr, [x16, #0x30]
++	str	w14, [x16, #0x34]
++	lsr	x15, x14, #32
++	str	w15, [x16, #0x38]
++	MOV64	x15, 0x406			/* STARTTRANSFER | CMDACT */
++	str	w15, [x16, #0x3c]
++	dsb		sy
+ #endif
+ 
+ 	// Set low reset vector before attempting any loads
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 023086f..80aab32 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -693,6 +804,36 @@ Lkernelcache_base_found:
+ 	lsr		x12, x12, #(ARM_TT_L2_SHIFT)
+ 	add		x13, x25, #(2 * PGBYTES)
+ 	str		x11, [x13, x12, lsl #TTE_SHIFT]
++
++	/*
++	 * cheetah: the USB gadget the shim leaves running sits at 0x11200000,
++	 * outside the kernel's RAM window, so the early marker mirror has no window
++	 * once the MMU is on. Map one 32 MB Device-nGnRnE block V=P into the SAME
++	 * first L2 page: with the 16 KiB granule an L1 entry covers 64 GB, so
++	 * 0x880000000 (34 GB, the kernel) and 0x11200000 (274 MB) share L1 index 0
++	 * and this L2 table - only the L2 entry at index 8 is added, the L1 entry
++	 * (and the RAM mapping in the same table) stays untouched.
++	 */
++	MOV64	x10, 0x11200000
++	MOV64	x11, (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
++	orr		x11, x11, x10
++	and		x12, x10, #(ARM_TT_L2_INDEX_MASK)
++	lsr		x12, x12, #(ARM_TT_L2_SHIFT)
++	str		x11, [x13, x12, lsl #TTE_SHIFT]
++
++	/*
++	 * The gadget's DMA pool is the ABL event buffer that shim/usbpool.c took,
++	 * inside abl@f8800000 - far below the kernel's RAM window, so it is not
++	 * mapped either. Map one 32 MB Normal-Non-Cacheable block at 0xF8800000
++	 * (L2 index 124, same table, no L1 change) so the early markers can write
++	 * their TRB and payload after the MMU is on.
++	 */
++	MOV64	x10, 0xF8800000
++	MOV64	x11, (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
++	orr		x11, x11, x10
++	and		x12, x10, #(ARM_TT_L2_INDEX_MASK)
++	lsr		x12, x12, #(ARM_TT_L2_SHIFT)
++	str		x11, [x13, x12, lsl #TTE_SHIFT]
+ #endif
+ 
+ 	/* Ensure TTEs are visible */
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 023086f..80aab32 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -832,11 +973,24 @@ common_start:
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++
++
++#if defined(SWEET)
++	/* The secondary cores come out of PSCI CPU_ON with whatever D-cache content
++	 * Android left behind; the first translation walk after the MMU comes on
++	 * would read those stale lines instead of the page tables. Flush (clean +
++	 * invalidate by set/way) before the MMU/caches are enabled. */
++	mov	x19, lr
++	bl	EXT(FlushPoC_Dcache)
++	mov	lr, x19
++#endif
++
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
+ 
++
+ #if !VMAPPLE && !defined(SWEET)
+ 	MOV64   x1, SCTLR_EL1_DEFAULT
+ 	cmp		x0, x1
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 42362c5..5d2b4d6 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -524,6 +531,17 @@ arm_init(
+ 	sweet_early_mark(7, "entering arm_vm_init");
+ 	arm_vm_init(xmaxmem, args);
+ 	sweet_early_mark(15, "arm_vm_init returned");
++#if defined(SWEET)
++	/* cheetah: now that the VM exists, map the USB block the shim left running and
++	 * switch the early marker mirror over to it (raw physical access would fault). */
++	{
++		vm_offset_t sg = ml_io_map(0x11210000, 0x10000);
++		if (sg != 0) {
++			sweet_early_gadget_attach((volatile void *)sg);
++			sweet_early_mark(21, "usb gadget mapped");
++		}
++	}
++#endif
+ 
+ 	if (debug_boot_arg) {
+ 		patch_low_glo();
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 42362c5..5d2b4d6 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -541,6 +559,16 @@ arm_init(
+ 	sweet_early_mark(19, "serial_init returned");
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
+ 	kprintf("kprintf initialized\n");
++#if defined(SWEET) && defined(ARM64_BOARD_CONFIG_SWEET)
++	/* cheetah: bring the USB live log up here instead of at mountroot - it is the
++	 * only console this board can have, and everything after this point (pmap,
++	 * serial, startup) should be visible. sweetusb=2 selects "start the device". */
++	{
++		extern void sweet_usb_probe(void);
++		/* temporarily disabled to isolate the early-console regression */
++		(void)sweet_usb_probe;
++	}
++#endif
+ 	sweet_early_mark(20, "kprintf startup complete");
+ 	if (serial_exists) {
+ 		sweet_early_disable();
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 6928957..1137f94 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -11,7 +11,7 @@
+ #include <stdint.h>
+ #include <kern/misc_protos.h>
+ 
+-static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
++static volatile uint32_t *early_fb;   /* cheetah hands over no framebuffer: USB sink only */
+ #define EARLY_FB early_fb
+ #define EARLY_WIDTH 1080u
+ #define EARLY_HEIGHT 2400u
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 6928957..1137f94 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -24,6 +24,120 @@ static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
+ 
+ extern unsigned char iso_font[256 * 16];
+ 
++/*
++ * sweet (cheetah experiment): mirror the early markers to the USB CDC-ACM
++ * gadget the boot shim already enumerated, so a board with no framebuffer and
++ * no UART still reports how far the kernel gets. Raw physical addresses: this
++ * runs before the VM is up, exactly like the framebuffer writes above (the
++ * bootstrap page tables map the low 4 GiB device space).
++ *
++ * Physical layout copied from shim/usbgadget.c (server: bluejay):
++ *   DWC3 core      0x11210000 (device DT /usb@11210000/dwc3; soc.json usb_base)
++ *   DMA pool       = GEVNTADR read back from the core (the shim's pool)
++ *   bulk IN data   = pool + 0x1500, TRBs at pool + 0x1400 (4 x 16 B)
++ *   ep1 IN         = physical endp 3
++ * A transfer that does not complete within the poll bound is dropped; the
++ * console must never spin forever.
++ */
++#define SG_DWC3_PA      0x11210000UL
++#define SG_GSNPSID      0xc120u
++#define SG_GEVNTADRLO   0xc400u
++#define SG_GEVNTADRHI   0xc404u
++#define SG_GEVNTCOUNT   0xc40cu
++#define SG_DEPCMD(n)    (0xc80cu + 0x10u * (n))
++#define SG_DEPCMDPAR0(n) (0xc808u + 0x10u * (n))
++#define SG_DEPCMDPAR1(n) (0xc804u + 0x10u * (n))
++#define SG_DEPCMDPAR2(n) (0xc800u + 0x10u * (n))
++#define SG_EP1IN        3u
++#define SG_TRB_OFF      0x1400u
++#define SG_DATA_OFF     0x2600u
++#define SG_TRB_N        4u
++#define SG_LINE_MAX     240u
++
++static volatile uint32_t *sg_regs = (volatile uint32_t *)(uintptr_t)SG_DWC3_PA;
++static uintptr_t sg_pool_va_tag;   /* 0 = V=P; else KVA of the 0xF8800000 block */
++#define SG_POOL_BLOCK 0xF8800000ULL
++static char sg_line[SG_LINE_MAX];
++static unsigned int sg_len;
++static unsigned int sg_trb;   /* rotating TRB ring slot, like shim/usbgadget.c */
++
++static uint32_t
++sg_rd(unsigned int off)
++{
++	return sg_regs[off / 4];
++}
++
++static void
++sg_wr(unsigned int off, uint32_t v)
++{
++	sg_regs[off / 4] = v;
++}
++
++void
++sweet_early_gadget_attach(volatile void *regs)
++{
++	if (regs != NULL) {
++		sg_regs = (volatile uint32_t *)regs;
++	}
++}
++
++/* Send the buffered line in one bulk-IN transfer. The endpoint only ever has
++ * one transfer in flight; the caller drops the line if the controller has not
++ * accepted the previous one yet (CMDACT still set). The DMA pointer is the
++ * physical pool address read back from GEVNTADR, exactly as start.s does. */
++static void
++sg_flush(void)
++{
++	uintptr_t pool, dp, tp;
++	volatile uint32_t *t;
++	volatile uint8_t *d;
++	unsigned int n = sg_len, spins, i;
++
++	if (n == 0 || (sg_rd(SG_GSNPSID) >> 16) != 0x3331u) {
++		return;
++	}
++	pool = (uintptr_t)sg_rd(SG_GEVNTADRHI);
++	pool = (pool << 32) | (uintptr_t)sg_rd(SG_GEVNTADRLO);
++	if (pool == 0 || (pool & 0xfffu) != 0) {
++		return;
++	}
++	for (spins = 0; spins < 2000000u &&
++	    (sg_rd(SG_DEPCMD(SG_EP1IN)) & (1u << 10)) != 0; spins++) {
++		;
++	}
++	dp = (sg_pool_va_tag ? sg_pool_va_tag + (pool - SG_POOL_BLOCK) : pool) + SG_DATA_OFF;
++	d = (volatile uint8_t *)dp;
++	for (i = 0; i < n; i++) {
++		d[i] = (uint8_t)sg_line[i];
++	}
++	tp = (sg_pool_va_tag ? sg_pool_va_tag + (pool - SG_POOL_BLOCK) : pool)
++	    + SG_TRB_OFF + (sg_trb & (SG_TRB_N - 1u)) * 16u;
++	t = (volatile uint32_t *)tp;
++	t[0] = (uint32_t)dp;
++	t[1] = (uint32_t)(dp >> 32);
++	t[2] = n;
++	t[3] = (1u << 4) | 1u | (1u << 1) | (1u << 10) | (1u << 11);
++	__asm__ volatile("dsb sy" ::: "memory");
++	sg_wr(SG_DEPCMDPAR0(SG_EP1IN), (uint32_t)(tp >> 32));
++	sg_wr(SG_DEPCMDPAR1(SG_EP1IN), (uint32_t)tp);
++	sg_wr(SG_DEPCMDPAR2(SG_EP1IN), 0);
++	sg_wr(SG_DEPCMD(SG_EP1IN), 6u | (1u << 10));
++	sg_trb++;
++	sg_len = 0;
++}
++
++static void
++sg_putc(char c)
++{
++	if (sg_len + 1 >= SG_LINE_MAX) {
++		sg_flush();
++	}
++	sg_line[sg_len++] = c;
++	if (c == '\n') {
++		sg_flush();
++	}
++}
++
+ /* Initialized data must remain writable until disable, including panics. */
+ static unsigned int early_row, early_col;
+ static unsigned int early_started, early_disabled, early_panicking;
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 6928957..1137f94 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -31,6 +145,9 @@ static unsigned int early_started, early_disabled, early_panicking;
+ static void
+ sweet_early_clear_row(void)
+ {
++	if (early_fb == NULL) {
++		return;         /* cheetah: no framebuffer handed over */
++	}
+ 	for (unsigned int y = 0; y < EARLY_CELL_H; y++) {
+ 		volatile uint32_t *line = EARLY_FB + (early_row * EARLY_CELL_H + y) * EARLY_STRIDE;
+ 		for (unsigned int x = 0; x < EARLY_WIDTH; x++) {
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 6928957..1137f94 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -42,9 +159,16 @@ sweet_early_clear_row(void)
+ void
+ sweet_early_putc(char c)
+ {
++	/* no framebuffer: draw nothing, the USB sink carries the log */
+ 	if (early_disabled) {
+ 		return;
+ 	}
++	/* The USB block is mapped V=P by start.s (sweet), so the raw physical
++	 * address works from the first mark on. */
++	sg_putc(c);
++	if (early_fb == NULL) {
++		return;         /* cheetah: USB sink only, nothing to draw */
++	}
+ 	if (!early_started) {
+ 		early_started = 1;
+ 		sweet_early_clear_row();
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 6928957..1137f94 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -89,13 +213,16 @@ sweet_early_string(const char *s)
+ void
+ sweet_early_mark(unsigned int stage, const char *label)
+ {
++	/* no framebuffer: draw nothing, the USB sink carries the log */
+ 	if (early_disabled || stage > 20) {
+ 		return;
+ 	}
+-	uint32_t color = 0xff00ff00u | ((stage & 7u) * 32u << 16);
+-	for (unsigned int y = EARLY_HEIGHT - 32; y < EARLY_HEIGHT; y++) {
+-		for (unsigned int x = stage * 48; x < (stage + 1) * 48; x++) {
+-			EARLY_FB[y * EARLY_STRIDE + x] = color;
++	if (early_fb != NULL) {         /* cheetah: no framebuffer, USB sink only */
++		uint32_t color = 0xff00ff00u | ((stage & 7u) * 32u << 16);
++		for (unsigned int y = EARLY_HEIGHT - 32; y < EARLY_HEIGHT; y++) {
++			for (unsigned int x = stage * 48; x < (stage + 1) * 48; x++) {
++				EARLY_FB[y * EARLY_STRIDE + x] = color;
++			}
+ 		}
+ 	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 6928957..1137f94 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -109,6 +236,28 @@ sweet_early_mark(unsigned int stage, const char *label)
+ 	sweet_early_putc('\n');
+ }
+ 
++
++void
++sweet_early_report64(const char *label, uint64_t v)
++{
++	sweet_early_string(label);
++	sweet_early_putc('=');
++	for (int shift = 60; shift >= 0; shift -= 4) {
++		unsigned int d = (unsigned int)((v >> shift) & 0xfu);
++		sweet_early_putc((char)(d < 10u ? '0' + d : 'a' + (d - 10u)));
++	}
++	sweet_early_putc('\n');
++}
++
++static void
++sweet_early_hex(uint64_t v)
++{
++	for (int shift = 60; shift >= 0; shift -= 4) {
++		unsigned int d = (unsigned int)((v >> shift) & 0xfu);
++		sweet_early_putc((char)(d < 10u ? '0' + d : 'a' + (d - 10u)));
++	}
++	sweet_early_putc('\n');
++}
+ void
+ sweet_early_panic(const char *fmt, va_list *args)
+ {
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 6928957..1137f94 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -122,6 +271,29 @@ sweet_early_panic(const char *fmt, va_list *args)
+ 	_doprnt(fmt, &copy, sweet_early_putc, 16);
+ 	va_end(copy);
+ 	sweet_early_putc('\n');
++
++	/*
++	 * cheetah: a one-line panic is not enough to find the faulting caller, and no
++	 * other console exists. Walk the frame-pointer chain and print each return
++	 * address as hex; the unstripped kernel maps them back to file:line.
++	 */
++	{
++		/* The Arm64 kernel does not keep a usable frame-pointer chain here (calls
++		 * go through the V=P->KVA trampoline), so scan the stack for return
++		 * addresses inside the kernel image instead; the nearest hits are the
++		 * call chain, and the unstripped kernel resolves them to symbols. */
++		uint64_t sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
++		int hits = 0;
++		for (int i = 0; i < 256 && hits < 12; i++) {
++			uint64_t w = *(volatile uint64_t *)(uintptr_t)(sp + (uint64_t)i * 8);
++			if (w >= 0xfffffe0007000000ULL && w < 0xfffffe0009000000ULL) {
++				sweet_early_string("PANIC ST: ");
++				sweet_early_hex(w);
++				hits++;
++			}
++		}
++	}
++	sweet_early_putc('\n');
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 6928957..1137f94 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -129,11 +301,29 @@ void
+ sweet_early_relocate(uint64_t base)
+ {
+ 	sweet_early_mark(8, "leaving bootstrap TTBR0");
+-	early_fb = (volatile uint32_t *)(uintptr_t)base;
++	/* cheetah: no framebuffer, but the USB windows moved to fixed kernel VAs
++	 * (arm_vm_init.c: sweet_early_map_final maps DWC3 at `base` and the DMA pool
++	 * one 32 MB block above it). Repoint the sink; sg_ready() re-probes. */
++	/* cheetah bring-up keeps the bootstrap TTBR0 alive (arm_vm_init), so the V=P
++	 * windows of the sink stay valid and nothing needs to be repointed here. */
++	(void)base;
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	sweet_early_mark(9, "kernel framebuffer VA live");
+ }
+ 
++/*
++ * cheetah: hand the sink the VAs the pmap mapped for it (arm_vm_init.c does the
++ * pmap_map_bd calls; this file only repoints and re-probes).
++ */
++void
++sweet_early_set_windows(uint64_t dwc_va, uint64_t pool_va)
++{
++	if (dwc_va != 0) {
++		sg_regs = (volatile uint32_t *)(uintptr_t)dwc_va;
++	}
++	sg_pool_va_tag = (uintptr_t)pool_va;
++}
++
+ void
+ sweet_early_disable(void)
+ {
+
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+index d7a25f2..5e6c6ce 100644
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -12,6 +12,14 @@ void sweet_early_putc(char c);
+ void sweet_early_panic(const char *fmt, va_list *args);
+ void sweet_early_relocate(uint64_t base);
+ void sweet_early_disable(void);
++/* cheetah: switch the marker mirror to a mapped USB window (arm_init calls this
++ * after arm_vm_init with ml_io_map(0x11210000)); before that call the mirror is
++ * off, because with the MMU on the raw physical address would fault. */
++void sweet_early_gadget_attach(volatile void *regs);
++/* Re-map the early USB console through ml_io_map once the pmap is up. */
++void sweet_early_rewire(void);
++void sweet_early_set_windows(uint64_t dwc_va, uint64_t pool_va);
++void sweet_early_report64(const char *label, uint64_t v);
+ #else
+ static inline void sweet_early_mark(unsigned int stage, const char *label)
+ {
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+index 19f27cd..4c3fd06 100644
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -842,6 +842,192 @@ fbcon_probe(void)
+ 	}
+ }
+ 
++
++/*
++ * sweet: USB CDC-ACM "serial" that reuses the gadget the boot shim (or an
++ * earlier stage) already enumerated. The board has no framebuffer handed over
++ * and no UART cable, so this is the only way to see kprintf output before the
++ * BSD layer starts.
++ *
++ * Register/TRB layout copied from shim/usbgadget.c (proven on bluejay):
++ *   DMA pool       = GEVNTADR (the event ring starts at pool + 0)
++ *   bulk IN data   = pool + 0x1500 (4 KiB)
++ *   bulk IN TRBs   = pool + 0x1400 (4 x 16 B)
++ *   logical ep1 IN = physical endp 3 -> DEPCMD 0xc83c, PAR 0xc838/0xc834/0xc830
++ * Only the transmit path is here: the host enumerated the device before the
++ * handoff, so ep0 is left alone. A transfer that does not complete in time is
++ * dropped rather than blocking the console.
++ */
++
++#define SG_GEVNTADRLO   0xc400u
++#define SG_GEVNTADRHI   0xc404u
++#define SG_GEVNTCOUNT   0xc40cu
++#define SG_GSNPSID      0xc120u
++#define SG_DEPCMD(n)    (0xc80cu + 0x10u * (n))
++#define SG_DEPCMDPAR0(n) (0xc808u + 0x10u * (n))
++#define SG_DEPCMDPAR1(n) (0xc804u + 0x10u * (n))
++#define SG_DEPCMDPAR2(n) (0xc800u + 0x10u * (n))
++#define SG_CMDACT       (1u << 10)
++#define SG_STARTTRANSFER 6u
++#define SG_EP1IN        3u
++#define SG_TRB_OFF      0x1400u
++#define SG_DATA_OFF     0x1500u
++#define SG_TRB_N        4u
++#define SG_BULK_MAX     512u
++#define SG_POOL_MIN     0x8000u
++
++static volatile uint32_t *sg_regs;
++static uintptr_t sg_pool;
++static unsigned int sg_trb;
++static char sg_line[SG_BULK_MAX];
++static unsigned int sg_len;
++static int sg_ok;
++
++static uint32_t
++sg_rd(unsigned int off)
++{
++	return sg_regs[off / 4];
++}
++
++static void
++sg_wr(unsigned int off, uint32_t v)
++{
++	sg_regs[off / 4] = v;
++}
++
++static void
++sg_ack_events(void)
++{
++	uint32_t c = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
++	if (c) {
++		sg_wr(SG_GEVNTCOUNT, c);
++	}
++}
++
++static int
++sg_busy(void)
++{
++	return (sg_rd(SG_DEPCMD(SG_EP1IN)) & SG_CMDACT) != 0;
++}
++
++static void
++sg_flush(void)
++{
++	volatile uint32_t *t;
++	uintptr_t tp, dp;
++	int spins;
++
++	if (!sg_ok || sg_len == 0) {
++		sg_len = 0;
++		return;
++	}
++	for (spins = 0; spins < 20000 && sg_busy(); spins++) {
++		;
++	}
++	if (sg_busy()) {          /* never block the console on a stuck endpoint */
++		sg_len = 0;
++		return;
++	}
++	sg_ack_events();
++	dp = sg_pool + SG_DATA_OFF;
++	tp = sg_pool + SG_TRB_OFF + sg_trb * 16u;
++	t = (volatile uint32_t *)tp;
++	t[0] = (uint32_t)dp;
++	t[1] = (uint32_t)(dp >> 32);
++	t[2] = sg_len;
++	t[3] = (1u << 4) | 1u | (1u << 1) | (1u << 10) | (1u << 11);
++	sg_wr(SG_DEPCMDPAR0(SG_EP1IN), (uint32_t)(tp >> 32));
++	sg_wr(SG_DEPCMDPAR1(SG_EP1IN), (uint32_t)tp);
++	sg_wr(SG_DEPCMDPAR2(SG_EP1IN), 0);
++	sg_wr(SG_DEPCMD(SG_EP1IN), SG_STARTTRANSFER | SG_CMDACT);
++	sg_trb = (sg_trb + 1u) % SG_TRB_N;
++	sg_len = 0;
++}
++
++static unsigned int
++sweet_gadget_transmit_ready(void)
++{
++	return sg_ok != 0;
++}
++
++static void
++sweet_gadget_transmit_data(uint8_t c)
++{
++	if (!sg_ok) {
++		return;
++	}
++	sg_line[sg_len++] = (char)c;
++	if (c == '\n' || sg_len == sizeof(sg_line)) {
++		for (unsigned int i = 0; i < sg_len; i++) {
++			((volatile uint8_t *)(sg_pool + SG_DATA_OFF))[i] = (uint8_t)sg_line[i];
++		}
++		sg_flush();
++	}
++}
++
++static unsigned int
++sweet_gadget_receive_ready(void)
++{
++	return 0;
++}
++
++static uint8_t
++sweet_gadget_receive_data(void)
++{
++	return 0;
++}
++
++static void
++sweet_gadget_init(void)
++{
++	/* The shim enumerated the CDC-ACM gadget before handoff and left the
++	 * endpoint armed; sweet_gadget_probe() has already mapped the core and read
++	 * the DMA pool back. There is nothing to initialize here. */
++}
++
++SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) sweet_gadget_serial_functions =
++{
++	.init = sweet_gadget_init,
++	.transmit_ready = sweet_gadget_transmit_ready,
++	.transmit_data = sweet_gadget_transmit_data,
++	.receive_ready = sweet_gadget_receive_ready,
++	.receive_data = sweet_gadget_receive_data,
++	.device = SERIAL_SWEET_FBCON,
++};
++
++static void
++sweet_gadget_probe(void)
++{
++	DTEntry entry;
++	uintptr_t const *reg;
++	uint32_t size;
++	uint32_t lo, hi;
++
++	if (SecureDTFindEntry("name", "sweet-usb", &entry) != kSuccess ||
++	    SecureDTGetProperty(entry, "reg", (void const **)&reg, &size) != kSuccess || size < 16) {
++		return;
++	}
++	if (reg[1] < 0xd000u) {
++		return;
++	}
++	sg_regs = (volatile uint32_t *)ml_io_map(reg[0], reg[1]);
++	if (sg_regs == NULL) {
++		return;
++	}
++	/* Read-only identity check first (the shim refuses the same way). */
++	if ((sg_rd(SG_GSNPSID) >> 16) != 0x3331u) {
++		return;
++	}
++	lo = sg_rd(SG_GEVNTADRLO);
++	hi = sg_rd(SG_GEVNTADRHI);
++	sg_pool = ((uintptr_t)hi << 32) | (uintptr_t)lo;
++	if (sg_pool == 0 || (sg_pool & 0xfffu) != 0) {
++		return;
++	}
++	sg_ok = 1;
++	register_serial_functions(&sweet_gadget_serial_functions);
++}
++
+ #if HIBERNATION
+ /**
+  * Transitions the serial driver into a mode that can be run in the hibernation
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+index 19f27cd..4c3fd06 100644
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -923,6 +1109,7 @@ serial_init(void)
+ 	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
+ 
+ 	fbcon_probe();
++	sweet_gadget_probe();
+ 
+ #ifdef PI3_UART
+ 	if (SecureDTFindEntry("name", "gpio", &entryP) == kSuccess) {
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 007a577..3c4c3de 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -92,10 +92,19 @@ usb_dump_dwc3(vm_offset_t dwc)
+ 	    usb_rd(dwc, 0xc140));
+ }
+ 
++static bool sweet_usb_probed_once;
++
+ void
+ sweet_usb_probe(void)
+ {
+ 	int enabled = 1;
++
++	/* Called from two places now (arm_init after the kprintf startup, and the UFS
++	 * root path at mountroot): only the first call may touch the controller. */
++	if (sweet_usb_probed_once) {
++		return;
++	}
++	sweet_usb_probed_once = true;
+ 	uint32_t gdscr, cbcr[sizeof(usb_cbcr) / sizeof(usb_cbcr[0])];
+ 	bool clocks_on = true;
+ 
+
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 06bb568..ce0ec5e 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -377,8 +377,9 @@ phystokv(pmap_paddr_t pa)
+ 		}
+ 	}
+ 	if (__improbable((pa < gPhysBase) || ((pa - gPhysBase) >= real_phys_size))) {
+-		panic("%s: illegal PA: 0x%llx; phys base 0x%llx, size 0x%llx", __func__,
+-		    (unsigned long long)pa, (unsigned long long)gPhysBase, (unsigned long long)real_phys_size);
++		panic("%s: illegal PA: 0x%llx; phys base 0x%llx, size 0x%llx; caller 0x%llx", __func__,
++		    (unsigned long long)pa, (unsigned long long)gPhysBase, (unsigned long long)real_phys_size,
++		    (unsigned long long)(uintptr_t)__builtin_return_address(0));
+ 	}
+ 	return pa - gPhysBase + gVirtBase;
+ }
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 06bb568..ce0ec5e 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1833,6 +1834,8 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
+  */
+ #define SWEET_EARLY_FB_VA (VM_MIN_KERNEL_ADDRESS + ARM_TT_L2_SIZE)
+ 
++
++
+ static void
+ sweet_early_map_final(void)
+ {
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 06bb568..ce0ec5e 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2179,28 +2182,38 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 
+ 	arm_set_user_tbi();
+ 
+-#if defined(SWEET)
+-	/* phystokv() must still refer to the bootstrap aperture here. */
+-	sweet_early_map_final();
+-#endif
+ 	arm_vm_physmap_init(args);
+ 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
+ 
+ 	ml_enable_monitor();
+ 
+ #if defined(SWEET)
+-	/* The final TTBR1 is live; leave the outgoing VA=PA framebuffer alias. */
++	/* Map the early-console windows into the final tables and switch the sink to
++	 * them. This has to happen AFTER arm_vm_physmap_init(), which fills in the
++	 * physmap slots in the same L2 page. */
++	/* The final TTBR1 is live; leave the outgoing VA=PA alias. */
+ 	sweet_early_relocate(SWEET_EARLY_FB_VA);
++	sweet_early_mark(19, "relocate returned");
+ #endif
++#if defined(SWEET)
++	/* Bring-up aid: keep the bootstrap TTBR0 (VA=PA) alive so the early USB
++	 * console, whose windows live in that table, stays usable. Production XNU
++	 * drops it here to catch stray low-VA accesses; for debugging we trade that
++	 * check for visibility. */
++	(void)invalid_ttep;
++#else
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
+-
+ 	flush_mmu_tlb();
++#endif
+ 	sweet_early_mark(10, "TTBR0 off; TLB flushed");
+ 	kva_active = TRUE;
+ 	// global table pointers may need to be different due to physical aperture remapping
+ 	cpu_tte = (tt_entry_t*)(phystokv(cpu_ttep));
+ 	invalid_tte = (tt_entry_t*)(phystokv(invalid_ttep));
+ 	sweet_early_mark(11, "physmap table pointers rebound");
++	/* cheetah bring-up keeps the bootstrap TTBR0 alive, so the sink's V=P windows
++	 * (DWC3 0x11210000, pool from GEVNTADR) stay valid right through the rebind.
++	 * No rewiring needed while we are debugging the rest of the boot. */
+ 
+ 	// From here on out, we're off the bootstrap translation tables.
+ 
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index b082a10..f510eff 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -933,6 +933,11 @@ cpu_start(int cpu)
+ 		CleanPoC_DcacheRegion_Force((vm_offset_t)&sysreg_restore, sizeof(sysreg_restore));
+ 		CleanPoC_DcacheRegion_Force((vm_offset_t)&cpu_ttep, sizeof(cpu_ttep));
+ 		CleanPoC_DcacheRegion_Force((vm_offset_t)bootstrap_pagetables, BOOTSTRAP_TABLE_SIZE);
++		/* The secondary walks the FINAL kernel tables (TTBR1 = cpu_ttep) with its
++		 * own MMU as soon as it comes up; those tables were written with the boot
++		 * CPU's D-cache on and may still be dirty. Clean the whole D-cache to PoC
++		 * so the walk reads real DRAM, not stale lines. */
++		CleanPoC_Dcache();
+ 		__builtin_arm_dsb(DSB_SY);
+ #endif
+ #if defined(KERNEL_INTEGRITY_CTRR)

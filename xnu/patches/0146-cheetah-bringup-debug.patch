@@ -1,0 +1,245 @@
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 023086f..80aab32 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -285,6 +285,64 @@ LEXT(bootstrap_instructions)
+  * Firmware may return at EL1 or EL2; check before accessing EL1 state.
+  * The EL2 path assumes no resident hypervisor and CNTVOFF_EL2=0 on boot.
+  */
++
++
++/* Diagnostic: send the 64-bit value in x0 as 16 ASCII hex chars (no stack). */
++	.align 2
++sweet_usb_hex:
++	mov	x9, x0
++	MOV64	x10, 0x11210000
++	MOV64	x16, 0xc400
++	add	x16, x10, x16
++	ldr	w11, [x16]
++	ldr	w12, [x16, #4]
++	orr	x11, x11, x12, lsl #32
++	MOV64	x17, 0x2700
++	add	x12, x11, x17
++	add	x7, x12, #0
++	mov	x14, x9
++	mov	x15, #16
++Lsweet_hx_lp:
++	lsr	x16, x14, #60
++	cmp	x16, #10
++	b.lo	1f
++	add	x16, x16, #(97 - 10)
++	b	2f
++1:	add	x16, x16, #48
++2:	strb	w16, [x7], #1
++	lsl	x14, x14, #4
++	subs	x15, x15, #1
++	b.ne	Lsweet_hx_lp
++	mov	w16, #10
++	strb	w16, [x7], #1
++	MOV64	x16, 0xc800
++	add	x16, x10, x16
++Lsweet_hx_wait:
++	ldr	w15, [x16, #0x3c]
++	tbnz	w15, #10, Lsweet_hx_busy
++	b	Lsweet_hx_go
++Lsweet_hx_busy:
++	b	Lsweet_hx_wait
++Lsweet_hx_go:
++	MOV64	x17, 0x1400
++	add	x14, x11, x17
++	str	w12, [x14]
++	lsr	x15, x12, #32
++	str	w15, [x14, #4]
++	mov	w15, #17
++	str	w15, [x14, #8]
++	MOV64	x15, 0xc13
++	str	w15, [x14, #12]
++	dsb	sy
++	str	wzr, [x16, #0x30]
++	str	w14, [x16, #0x34]
++	lsr	x15, x14, #32
++	str	w15, [x16, #0x38]
++	MOV64	x15, 0x406
++	str	w15, [x16, #0x3c]
++	dsb	sy
++	ret
++
+ 	.align 2
+ 	.globl EXT(sweet_secondary_entry)
+ LEXT(sweet_secondary_entry)
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 023086f..80aab32 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -955,6 +1109,13 @@ arm_init_tramp:
+ 	bl		EXT(phystokv)
+ 
+ 	mov		lr, x19
++#if defined(SWEET)
++	/* diagnostic: dump SP then the phystokv result (x0) */
++	mov	x0, sp
++	bl	sweet_usb_hex
++	mov	x0, x19
++	bl	sweet_usb_hex
++#endif
+ 
+ 	/* Return to arm_init() */
+ 	ret
+
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 42362c5..5d2b4d6 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -350,14 +350,21 @@ arm_init(
+ 	sweet_early_mark(1, "arm_init entered (MMU on)");
+ 
+ 	arm_setup_pre_sign();
++	sweet_early_mark(11, "pre_sign done");
+ 
+ 	arm_slide_rebase_and_sign_image();
++	sweet_early_mark(12, "slide rebase done");
+ 
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
++	sweet_early_mark(15, "before boot_args copy");
+ 	const_boot_args = *args;
++	sweet_early_mark(16, "boot_args copied");
+ 	BootArgs = args = &const_boot_args;
++	sweet_early_mark(17, "BootArgs set");
+ 
++	sweet_early_mark(14, "before cpu_data_init");
+ 	cpu_data_init(&BootCpuData);
++	sweet_early_mark(13, "cpu_data_init done");
+ #if defined(HAS_APPLE_PAC)
+ 	/* bootstrap cpu process dependent key for kernel has been loaded by start.s */
+ 	BootCpuData.rop_key = ml_default_rop_pid();
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 42362c5..5d2b4d6 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -676,6 +704,12 @@ void
+ arm_init_cpu(
+ 	cpu_data_t      *cpu_data_ptr)
+ {
++	{
++		uint64_t _sp;
++		__asm__ volatile("mov %0, sp" : "=r"(_sp));
++		kprintf("SWEET CPU: arm_init_cpu@0 cpu=%p sp=0x%llx\\n",
++		    cpu_data_ptr, _sp);
++	}
+ #if __ARM_PAN_AVAILABLE__
+ 	__builtin_arm_wsr("pan", 1);
+ #endif
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 42362c5..5d2b4d6 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -687,9 +721,13 @@ arm_init_cpu(
+ 
+ 	cpu_data_ptr->cpu_flags &= ~SleepState;
+ 
++	kprintf("SWEET CPU: arm_init_cpu stage1 cpu_data=%p active=%p\\n",
++	    cpu_data_ptr, cpu_data_ptr->cpu_active_thread);
+ 
+ 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
+ 
++	kprintf("SWEET CPU: arm_init_cpu stage2 (thread set)\\n");
++
+ #if APPLE_ARM64_ARCH_FAMILY
+ 	configure_late_apple_regs();
+ #endif
+
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 27709c8..9db7184 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -35,6 +35,7 @@
+ #include <mach/vm_prot.h>
+ #include <mach/vm_map.h>
+ #include <mach/machine/vm_param.h>
++#include <arm64/sweet_early.h>
+ #include <mach/machine/vm_types.h>
+ 
+ #include <mach/boolean.h>
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 27709c8..9db7184 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2097,7 +2098,9 @@ pmap_bootstrap(
+ {
+ 	vm_map_offset_t maxoffset;
+ 
++	sweet_early_mark(20, "pmap_bootstrap entered");
+ 	lck_grp_init(&pmap_lck_grp, "pmap", LCK_GRP_ATTR_NULL);
++	sweet_early_mark(20, "pmap lck_grp ready");
+ 
+ #if XNU_MONITOR
+ 
+
+diff --git a/osfmk/kern/lock_group.c b/osfmk/kern/lock_group.c
+index 6bc1b52..a95815f 100644
+--- a/osfmk/kern/lock_group.c
++++ b/osfmk/kern/lock_group.c
+@@ -57,6 +57,7 @@
+ #define LOCK_PRIVATE 1
+ 
+ #include <mach_ldebug.h>
++#include <arm64/sweet_early.h>
+ #include <debug.h>
+ 
+ #include <mach/mach_host_server.h>
+
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 06bb568..ce0ec5e 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2234,6 +2247,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	vm_page_kernelcache_count = (unsigned int) (atop_64(arm_vm_kernelcache_phys_end - arm_vm_kernelcache_phys_start));
+ 
+ 	if (arm_vm_auxkc_init()) {
++		sweet_early_mark(18, "auxkc init returned true");
+ 		if (segLOWESTROAuxKC < segLOWESTRO) {
+ 			segLOWESTRO = segLOWESTROAuxKC;
+ 		}
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 06bb568..ce0ec5e 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2293,6 +2307,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+     }
+ #endif
+ #endif
++	sweet_early_mark(18, "after auxkc block");
+ 	sweet_early_mark(12, "calling pmap_bootstrap");
+ 	pmap_bootstrap(dynamic_memory_begin);
+ 	sweet_early_mark(13, "pmap_bootstrap done");
+
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index f510eff..6bf0004 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -939,6 +939,25 @@ cpu_start(int cpu)
+ 		 * so the walk reads real DRAM, not stale lines. */
+ 		CleanPoC_Dcache();
+ 		__builtin_arm_dsb(DSB_SY);
++		{
++			extern tt_entry_t *cpu_tte;
++			kprintf("SWEET SMP: cpu_ttep=0x%llx tte0=0x%llx idx=%d tte1=0x%llx\\n",
++			    (uint64_t)cpu_ttep, (uint64_t)cpu_tte[0],
++			    (int)L1_TABLE_INDEX(0xfffffe0007000000ULL),
++			    (uint64_t)cpu_tte[L1_TABLE_INDEX(0xfffffe0007000000ULL)]);
++			kprintf("SWEET SMP: cpu=%d data=%p intstack=0x%llx excep=0x%llx active=%p\\n",
++			    cpu, cpu_data_ptr, (uint64_t)cpu_data_ptr->intstack_top,
++			    (uint64_t)cpu_data_ptr->excepstack_top,
++			    cpu_data_ptr->cpu_active_thread);
++			{
++				extern tt_entry_t *cpu_tte;
++				tt_entry_t l1 = cpu_tte[L1_TABLE_INDEX(cpu_data_ptr->intstack_top)];
++				kprintf("SWEET SMP: intstack L1=0x%llx (mapped=%d) topword=0x%llx\\n",
++				    (uint64_t)l1,
++				    (int)((l1 & ARM_TTE_VALID) != 0),
++				    *(volatile uint64_t *)(cpu_data_ptr->intstack_top - 8));
++			}
++		}
+ #endif
+ #if defined(KERNEL_INTEGRITY_CTRR)
+ 
