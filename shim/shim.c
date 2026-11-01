@@ -80,6 +80,10 @@ static inline void wr32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; 
 static inline void wr8(uintptr_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 
 extern char secondary_entry[];
+#if SOC_GS201
+extern void gs201_disp_survey(void);	/* soc/google/gs201/shim/disp.c (built only where the SoC has one) */
+extern int gs201_disp_enable(void);
+#endif
 /* The probe sections (watchdog, FDT, PSCI/CPU report, pstore, USB) are built for
  * the Pixel SoCs this port targets. Anything gs101-specific inside them is
  * guarded by its own SOC_GS101 block (DECON re-arm, PMU CPU prep, reset chain);
@@ -136,9 +140,8 @@ static uint64_t smc(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3)
  * usbprobe.h): sets probe_guard around the load so a data abort or
  * SError from a gated clock/power domain lands in exc_handler's
  * probe_guard skip and the caller prints "unreadable" instead of
- * panicking. That skip is compiled in only for SOC_GS101, so on
- * other boards try_read32 is only as guarded as a raw read (and
- * nothing calls it there).
+ * panicking. The skip is compiled for the probe SoCs (gs101 and gs201);
+ * callers on other boards get an unguarded read.
  */
 int try_read32(uintptr_t address, uint32_t *value)
 {
@@ -561,8 +564,19 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	usb_gadget_start(dtb);
 #endif
 	struct wdt_state wdt_cl0 = {0}, wdt_cl1 = {0};
+#ifdef WDT_ARMED
+	/* Test builds (WDT_ARMED=1) leave the bootloader watchdogs running, so a hung
+	 * payload returns the phone to Android on its own - the expected end state
+	 * while the iOS root is missing and XNU stops at mountroot. The report below
+	 * says so instead of claiming a disable that did not happen. */
+	(void)disable_bluejay_watchdog;
+	wdt_cl0.read_ok = wdt_cl0.write_ok = 0;
+	wdt_cl1.read_ok = wdt_cl1.write_ok = 0;
+	con_str("WDT", "left armed (WDT_ARMED build): a hung payload resets the phone");
+#else
 	disable_bluejay_watchdog(WDT_CL0_BASE, &wdt_cl0);
 	disable_bluejay_watchdog(WDT_CL1_BASE, &wdt_cl1);
+#endif
 
 	struct fdt_video video = { FB_BASE, FB_SIZE, FB_W, FB_H, FB_STRIDE };
 	int live_framebuffer = fdt_framebuffer(dtb, &video);
@@ -574,6 +588,15 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	} else {
 		video = (struct fdt_video){ FB_BASE, FB_SIZE, FB_W, FB_H, FB_STRIDE };
 	}
+#if SOC_GS201 && FB_BASE
+	/* gs201 hands over no video node, but the bootloader's DECON read channel still
+	 * points at its splash buffer (board.json fb_base). Until window 0 is enabled
+	 * nothing scans that RAM out, so arm the pipe first; if the register disagrees
+	 * with the board data, keep the console off rather than paint into RAM nobody
+	 * shows (soc/google/gs201/shim/disp.c). */
+	if (!gs201_disp_enable())
+		video.base = 0;
+#endif
 	con_set_video(video.base, video.width, video.height, video.stride);
 	con_clear(0xff000000U);
 	con_str("FB", live_framebuffer ? "from live FDT" : "board fallback");
@@ -609,6 +632,19 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * probe (and the USB log, if built in), so a failure still yields
 	 * data. The probe sections never run on the success path. */
 	con_str("SECTION", "boot XNU");
+#ifdef HOLD_BEFORE_XNU_SEC
+	/* Dev builds: stay in the shim for N seconds so the panel/USB log can be read
+	 * before the jump (HOLD_BEFORE_XNU_SEC=N). */
+	con_hex("HOLD", HOLD_BEFORE_XNU_SEC);
+	pstore_save();
+	wait_ticks(counter_freq() * HOLD_BEFORE_XNU_SEC);
+#endif
+#if defined(DISP_PROBE) && SOC_GS201
+	/* Survey the display blocks the bootloader left behind (read-only) before
+	 * anything else runs; the log lines are the evidence in 09-gs201-display.md. */
+	gs201_disp_survey();
+	pstore_save();
+#endif
 #ifdef XNU_UFS
 	/* ABL shut the UFS host down; XNU's sweet_ufs driver (patch 0080) expects HCE + link up. */
 	con_hex("UFS cold init rc", (uint32_t)ufs_cold_init());
@@ -1073,7 +1109,7 @@ void exc_handler(uint64_t slot, uint64_t *regs)
 		irq_handler();
 		return;
 	}
-#if SOC_GS101
+#if SHIM_PROBE
 	if (probe_guard) {
 		if (slot == 4) {
 			uint64_t esr = rsr("esr_el1");

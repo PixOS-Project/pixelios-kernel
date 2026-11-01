@@ -224,11 +224,20 @@ fi
 if [ -n "${USB_WINDOW:-}" ]; then
 	CFLAGS="$CFLAGS -DUSB_GADGET_SECONDS=$USB_WINDOW"	# dev: shorter gadget window
 fi
+if [ -n "${HOLD_BEFORE_XNU_SEC:-}" ]; then
+	CFLAGS="$CFLAGS -DHOLD_BEFORE_XNU_SEC=$HOLD_BEFORE_XNU_SEC"	# dev: stay in the shim N s before the XNU jump
+fi
+if [ -n "${WDT_ARMED:-}" ]; then
+	CFLAGS="$CFLAGS -DWDT_ARMED"	# test builds: leave the bootloader watchdog running so a hung payload returns to Android
+fi
 if [ -n "${REBOOT_BL:-}" ]; then
 	CFLAGS="$CFLAGS -DREBOOT_BL"	# end-of-run reset goes to the bootloader (docs/research/10), no button press
 fi
 if [ -n "${XNU_UFS:-}" ]; then
 	CFLAGS="$CFLAGS -DXNU_UFS"	# --boot-xnu: cold-init UFS before handing over (needs an ADT with /sweet-ufs)
+fi
+if [ -n "${DISP_PROBE:-}" ]; then
+	CFLAGS="$CFLAGS -DDISP_PROBE"	# --boot-xnu: survey the display blocks before handing over (gs201: soc/google/gs201/shim/disp.c)
 fi
 if [ -n "${UFS_DMA_HI_BASE:-}" ]; then
 	CFLAGS="$CFLAGS -DUFS_DMA_HI_BASE=$UFS_DMA_HI_BASE"	# dev: UFS buffers at this PA (e.g. 0x880100000ULL)
@@ -262,6 +271,13 @@ socshim=../$("$PYTHON" ../tools/boards.py "$board" --get soc_dir)/shim
 for f in ufsdiag ufsinit; do
 	"$CC" $CFLAGS -I"$socshim" -I. -c "$socshim/$f.c" -o "$O/$f.o"
 done
+# Display code exists only where an SoC has been surveyed (gs201 today): the
+# object is compiled and linked conditionally so gs101 images stay identical.
+disp_objs=
+if [ -f "$socshim/disp.c" ]; then
+	"$CC" $CFLAGS -I"$socshim" -I. -c "$socshim/disp.c" -o "$O/disp.o"
+	disp_objs=$O/disp.o
+fi
 # Gate honesty: usbproto.c and usbgadget.c are
 # cross-compiled with the shim CFLAGS on EVERY build so the object
 # audits in tools/test-bluejay-boot.py always see them; they are only
@@ -378,10 +394,10 @@ fi
 if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ]; then
 	usb_objs="$usb_objs $O/acpm.o"
 fi
-abs=$("$READELF" -r $O/shim.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/gpus2mpu.o $O/gpurails.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs | grep -c ABS64 || true)
+abs=$("$READELF" -r $O/shim.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/gpus2mpu.o $O/gpurails.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs | grep -c ABS64 || true)
 [ "$abs" = 0 ] || { echo "error: $abs absolute relocations in C objects" >&2; exit 1; }
 "$CC" $CFLAGS -static -T shim.ld -Wl,--build-id=none -Wl,--no-warn-rwx-segments -Wl,-N \
-	$O/start.o $O/shim.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $O/usbprobe.o $O/usbpool.o $usb_objs $qr_objs -o $O/shim.elf
+	$O/start.o $O/shim.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbpool.o $usb_objs $qr_objs -o $O/shim.elf
 "$OBJCOPY" -O binary $O/shim.elf $O/Image
 size_hex=$("$NM" $O/shim.elf | awk '$3=="_end"{print $1}')
 size=$((16#$size_hex))
