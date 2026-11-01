@@ -186,7 +186,59 @@ If the mapping works, mark 18 ("console rewired (pmap_map_bd)") appears and the 
 `arm_vm_init.c`) is a debugging aid, not a fix - it also applies to bluejay in this local tree and must not
 be merged as-is.
 
-## 4. Next steps
+## 4. Milestone: XNU boots to SMP bring-up on a live USB console (observed)
+
+The early sink was the wrong thing to keep fighting. Three fixes together unblocked the whole boot:
+
+1. **TRB ring-slot rotation** in the early sink (`sweet_early.c`): reusing ring slot 0 for every
+   transfer left the endpoint busy after the first line, so all later markers were dropped. Rotating
+   slots 0-3 (like `shim/usbgadget.c` does) made the sink reliable end to end.
+2. **Keep bootstrap TTBR0 alive** for SWEET builds (`arm_vm_init.c`, `#if defined(SWEET)` skips
+   `set_mmu_ttb(invalid_ttep)`): the sink's V=P windows stay valid right through the physmap rebind.
+3. **`sweet_gadget_serial_functions.init` was NULL** in `pexpert/arm/pe_serial.c`; `serial_init()`
+   calls every registered entry's `init()`, so the NULL pointer caused a fetch abort at `pc=0`.
+   Replaced with a no-op `sweet_gadget_init()` (the shim already armed the gadget).
+
+With those, the boot (all on hardware, `cheetah`) now reaches:
+
+```
+... arm_vm_init -> pmap_bootstrap -> early I/O tables -> serial_init returned
+kprintf initialized
+initialize_screen: No video - forcing serial mode
+Darwin Kernel Version 22.6.0 ...
+vm_page_bootstrap: 321823 free pages, 3809 wired pages
+VM bootstrap done
+IOKit IOMD ...
+iBoot version: sweet-shim
+SWEET PRNG / pthread / AMFI / trust caches ...
+SWEET: platform expert registered  (AKS / WDT / Surface / HID / battery)
+ml_processor_register: 8 CPUs (cpu_number 0..7)
+SWEET CPU: requested=8 selected=8
+cpu_start() cpu: 0  ->  cpu=0 entered initCPU mpidr=0x0 ... SGI1 OK, ~1185 MHz
+cpu_start() cpu: 1  ->  cpu=1 PSCI CPU_ON rc=0   <-- stalls here
+```
+
+The early console (V=P) hands over cleanly to the real `sweet_gadget` CDC-ACM console in
+`pe_serial.c`, so the **full kprintf log now streams over the shim's enumerated USB gadget** - the
+console problem is solved. The boot now stalls bringing up the first secondary CPU: PSCI CPU_ON
+returns 0 but CPU 1 never reaches `initCPU` (no "cpu=1 entered initCPU" line), and the boot CPU
+waits on it. The secondary re-runs the `start.s` Stage-0c hex marker, which points at the
+secondary-entry/reset-vector routing (`sweet_secondary_entry` -> `LowResetVectorBase` ->
+`reset_vector` CPU-data lookup) as the next thing to instrument.
+
+Note (still true): keeping bootstrap TTBR0 alive also affects bluejay in this local tree and must
+not be merged as-is; the early sink's TRB/data buffers (`0x1400`/`0x2600`) and the `pe_serial.c`
+gadget's (`0x1400..0x1430`/`0x1500`) overlap the same endpoint, so the handover is racy but works.
+
+## 5. Next steps
+
+1. Instrument the secondary-CPU path (`sweet_secondary_entry`, `reset_vector` CPU-data lookup,
+   `start_cpu`) with the same Stage-0 asm markers to find where CPU 1 stops; the boot CPU then
+   times out after 5 s.
+2. Once all 8 CPUs come up, continue past `ml_cpu_init_completed` toward `mountroot` (gs201 UFS
+   cold init) and XNU's ADT/UFS drivers.
+
+
 
 1. Identify the per-CPU access between marks 12 and 14 (add marks between the individual statements, or
    disassemble `arm_init`; `otool -tv` in the local toolchain did not produce output for this Mach-O).
