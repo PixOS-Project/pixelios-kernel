@@ -332,6 +332,66 @@ static int post_link(void)
 	return fails ? 9 : 0;
 }
 
+/*
+ * Switch the link to HS-G4 (rate A) after link startup, the way Linux does right after
+ * it (ufshcd_change_power_mode) and the way the gs101 cold init does for its own SoC:
+ * the PA_xGEAR/lane/termination attributes first, the vendor PHY calibration rows for
+ * this rate (ufs_cal_pre_pmc -> calib_of_hs_rate_a), then the power-mode change and the
+ * post-calibration rows (ufs_cal_post_pmc). Boot-arg free: the caller decides.
+ */
+#ifndef UFS_HS
+#define UFS_HS 1
+#endif
+
+static int power_mode_hs(void)
+{
+	uint32_t peer = 0;
+
+	if (uic(0x03, 0x1587u << 16, 0, &peer))		/* device PA_MaxRxHSGear */
+		return 1;
+	fails = 0;
+	uint32_t rxg = dme_get(0x1587, 0);
+	uint32_t g_rx = rxg < 4 ? rxg : 4, g_tx = peer < 4 ? peer : 4;
+	con_hex2("UFSINIT hs gears", "dev max rx=", peer, "host max rx=", rxg);
+	if (!g_rx || !g_tx || fails)
+		return 2;
+
+	/* ufs_cal_pre_pmc(): PHY/UniPro rows for HS rate A */
+	apply_table(ufsphy_calib_of_hs_rate_a, NELEM(ufsphy_calib_of_hs_rate_a), 2);
+	dme_set(0x1583, 0, g_rx);	/* PA_TxGear */
+	dme_set(0x1580, 0, 2);		/* PA_ActiveTxDataLanes */
+	dme_set(0x1584, 0, 1);		/* PA_TxTermination */
+	dme_set(0x1568, 0, g_tx);	/* PA_RxGear */
+	dme_set(0x1560, 0, 2);		/* PA_ActiveRxDataLanes */
+	dme_set(0x1569, 0, 1);		/* PA_RxTermination */
+	dme_set(0x156A, 0, 1);		/* PA_HsSeries: rate A */
+	if (fails)
+		return 3;
+
+	wr(HCI + 0x20, 0x10);		/* clear UIC_POWER_MODE */
+	dme_set(0x1571, 0, 0x11);	/* PA_PwrMode: as the gs101 cold init sends it */
+	if (fails)
+		return 4;
+	if (poll(HCI + 0x20, 0x10, 0x10, 500000))
+		return 5;
+	wr(HCI + 0x20, 0x10);
+	uint32_t upmcrs = (rd(HCI + 0x30) >> 8) & 7;
+	con_hex2("UFSINIT hs upmcrs", "rx gear=", g_rx, "upmcrs=", upmcrs);
+	if (upmcrs != 1)
+		return 6;
+
+	/* ufs_cal_post_pmc() + the CDR lock the vendor waits for */
+	apply_table(ufsphy_post_calib_of_hs_rate_a, NELEM(ufsphy_post_calib_of_hs_rate_a), 2);
+	for (uint32_t l = 0; l < 2; l++) {
+		if (poll(PMA + 0xCE0 + l * PMA_LANE, 0x8, 0x8, 40000)) {
+			con_hex2("UFSINIT hs", "CDR lock timeout lane=", l, "", 0);
+			return 7;
+		}
+	}
+	con_hex2("UFSINIT hs ok", "gear rx=", g_rx, "tx=", g_tx);
+	return 0;
+}
+
 int ufs_cold_init(void)
 {
 	con_str("UFSINIT", "gs201 cold re-init start");
@@ -377,5 +437,9 @@ int ufs_cold_init(void)
 	int rc = post_link();
 	if (!rc)
 		con_hex2("UFSINIT", "post-link hcs=", rd(HCI + 0x30), "fails=", fails);
+#if UFS_HS
+	if (!rc)
+		con_hex("UFSINIT hs rc", (uint32_t)power_mode_hs());
+#endif
 	return rc;
 }
