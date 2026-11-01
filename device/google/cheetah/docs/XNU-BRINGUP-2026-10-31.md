@@ -230,7 +230,48 @@ Note (still true): keeping bootstrap TTBR0 alive also affects bluejay in this lo
 not be merged as-is; the early sink's TRB/data buffers (`0x1400`/`0x2600`) and the `pe_serial.c`
 gadget's (`0x1400..0x1430`/`0x1500`) overlap the same endpoint, so the handover is racy but works.
 
-## 5. Next steps
+## 5. SMP bring-up: 7 of 8 CPUs up, secondary stalls in arm_init_cpu (observed)
+
+Two cache fixes unblocked the secondary-core path, which previously hung at the MMU enable:
+
+1. **D-cache flush before the MMU enable** (`start.s`, common_start): the secondary comes out of
+   PSCI CPU_ON with Android's stale D-cache lines at the very addresses the first translation walk
+   reads. `bl FlushPoC_Dcache` (clean+invalidate by set/way) before `msr SCTLR_EL1` fixed the first
+   hang. (Google Tensor's PSCI does not invalidate caches; Qualcomm's does, which is why the
+   reference sweet port on Redmi never needed this.)
+2. **Full D-cache clean before PSCI CPU_ON** (`cpu.c`, cpu_start): `CleanPoC_Dcache()` so the final
+   kernel tables (`TTBR1 = cpu_ttep`, L1 at 0x88269c000, `L1[2016] = 0x20000008826a0003`) reach DRAM.
+
+With those, the secondary now runs the whole asm path and reaches the V=P->KVA trampoline:
+
+```
+sweet_secondary_entry -> LowResetVectorBase -> reset_vector (finds CPU 1, MPIDR 0x100)
+-> start_cpu -> common_start -> MMU on -> Ltrampoline -> arm_init_tramp
+-> bl phystokv (leaf, returns) -> ret arm_init_cpu   <- then stalls
+```
+
+Diagnosed with temporary asm USB tags (TTRAMP1/TTRAMP2, since removed): the trampoline's `br x0`
+to the KVA and `bl phystokv` both work, so the kernel pmap (`cpu_ttep`) and the physmap are valid.
+The stall is the FIRST stack-using operation: `arm_init_cpu`'s prologue (`sub sp,sp,#0x40; stp ...`)
+or `cpu_flags &= ~SleepState`. Verified on the boot CPU that cpu 1's `intstack_top`
+(0xfffffe...c04000) is mapped (`L1 valid, topword=0`) and `cpu_ttep`/the kernel-text L1 entry are
+correct, so the next thing to check is the actual SP value and `phystokv`'s return on the secondary
+itself (the kprintf probe at arm_init_cpu's entry never prints, but the boot CPU's kprintf works
+without a thread, so the argument pointer or the secondary's SP is the open question).
+
+Note: the early `SWEET EARLY` marks and `SWEET CPU:` lines now all reach the log cleanly; the
+Stage-0c/0e asm markers were removed because they re-ran on each secondary and corrupted the shared
+USB endpoint.
+
+## 6. Next steps
+
+1. Pin down the secondary stall in `arm_init_cpu`: dump the secondary's SP and the `phystokv`
+   return value (a leaf asm probe that does not touch the stack, or move the kprintf to after
+   `machine_set_current_thread`).
+2. Once all 8 CPUs reach `initCPU`, continue past `ml_cpu_init_completed` toward `mountroot`
+   (gs201 UFS cold init) and XNU's ADT/UFS drivers.
+
+
 
 1. Instrument the secondary-CPU path (`sweet_secondary_entry`, `reset_vector` CPU-data lookup,
    `start_cpu`) with the same Stage-0 asm markers to find where CPU 1 stops; the boot CPU then
