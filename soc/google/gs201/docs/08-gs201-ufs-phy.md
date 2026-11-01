@@ -83,9 +83,12 @@ sense block, so `mountroot` still stops - but at the device response now, not at
 a dead controller.
 
 What is still missing (next step):
-1. The device's TARGET_FAILURE on TUR: try the vendor post-link power-mode setup
-   (ufs_cal_post_link / the HS gear switch with calib_of_hs_rate_a/_b, which the
-   first pass skips) and compare the command UPIU with a working gs101 boot.
+1. The device answers **every** LUN (0-7, 0xB0) the first TEST UNIT READY with the
+   same `response 0x01 status 0x02` (TARGET_FAILURE / CHECK CONDITION, empty
+   sense), so it is not a LUN or slot selection: cheetah's UFS device needs the
+   UFS **device-init** step (fDeviceInit / the device power mode) after the ABL
+   shutdown, which neither the shim nor sweet_ufs does today. The gs101 device is
+   already initialised by ABL, cheetah's is not.
 2. The gs101 pre-HCE PMU probe is gs101-only; gs201's PMU is 0x18060000 (device
    DT "samsung,gs101-pmu"), the UFS-power offset there is not yet read from V.
 
