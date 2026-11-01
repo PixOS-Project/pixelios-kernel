@@ -70,7 +70,34 @@ The rows are filtered by `pmd`: a row runs when `row.pmd & requested_pmd` (e.g. 
 always, `PMD_HS` only for a high-speed gear change). `ufs_cal_init` (ufs-cal-if.c:1226)
 drives the whole thing for the driver.
 
-## Result so far (observed on hardware)
+## Result (observed on hardware): the UFS root is readable
+
+After the cold init + the device-init the boot reads the storage and reaches
+`mountroot`:
+
+```
+UFSINIT linkstartup res=0            (link up)
+SWEET UFS: fDeviceInit set -> 0      (QUERY REQUEST 0x16, slot 0, response 0x36)
+SWEET UFS: fDeviceInit done after 0 ms
+SWEET UFS: "userdata" on LUN 0: first block 0x245de6, 112550 MiB, read-only
+BSD root: ufsroot0, major 1, minor 0
+hfs_ValidateHFSPlusVolumeHeader: unknown Volume Signature : 2b77
+cannot mount root, errno = 19
+```
+
+So the UFS host + device are fully operational: the GPT is read and `userdata`
+is found at LBA 0x245de6. The HFS+ mount then fails only because `userdata`
+still holds Android's filesystem, not an HFS+ root - that is a *file system*
+content step (`fastboot flash userdata` with the iOS root, destructive and
+user-confirmed), not a UFS bug.
+
+Two device details found on the way:
+- Query/device-management UPIUs (fDeviceInit) must go to **slot 0**
+  (`HCI_UTRL_NEXUS_TYPE 0xFFFFFFFE`); SCSI goes to slot 1.
+- The first TEST UNIT READY is refused (response 0x01 / status 0x02) but the
+  READ(10) commands succeed, so the driver proceeds and reads the GPT correctly.
+
+## Earlier result: the cold init links up (observed on hardware)
 
 `soc/google/gs201/shim/ufsinit.c` now implements the cold init from these tables
 (offset conventions: PCS/UniPro are byte offsets in 0x14780000, PMA is a byte
