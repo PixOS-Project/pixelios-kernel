@@ -1,0 +1,192 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index 4d98b4c..5533e77 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -68,6 +68,12 @@ extern void sweet_wlan_init(void);          /* bsd/dev/sweet_wlan.c, read-only s
+ #define REG_UTRLDBR     0x58
+ #define REG_UTRLCLR     0x5c
+ #define REG_UTRLRSR     0x60
++/* UIC error codes (ufshci.h UECPA/UECDL/UECN/UECT): which layer failed and why. */
++#define REG_AHIT        0x18                    /* auto-hibernate idle timer (ufshci.h) */
++#define REG_UECPA       0x38
++#define REG_UECDL       0x3c
++#define REG_UECN        0x40
++#define REG_UECT        0x44
+ 
+ #define HCS_DP          (1u << 0)
+ #define HCS_UTRLRDY     (1u << 1)
+@@ -114,6 +120,8 @@ static struct {
+ 	uint64_t first_block, nblocks;          /* partition, in 4 KiB device blocks */
+ 	uint32_t secsize;                       /* logical sector size for the BSD layer */
+ 	bool writable;                          /* boot-arg ufsrw=1 */
++	bool one_blk;                           /* boot-arg ufs1blk=1: never send more than one 4 KiB block per command */
++	bool dbg;                               /* boot-arg ufsdbg=1: print every transfer and the descriptor on a timeout */
+ 	bool cache;                             /* boot-arg ufscache=1 */
+ 	bool wait;                              /* boot-arg ufswait=1 */
+ 	int bmajor, cmajor;
+@@ -155,15 +163,22 @@ dma_clean(uint32_t off, uint32_t len)
+  * Returns 0 or an errno.
+  */
+ static int
+-ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len, uint8_t expect_rsp)
++ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len, uint8_t expect_rsp,
++    uint32_t cmd_type)
+ {
+ 	const uint32_t slot_bit = 1u << slot;
+ 	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
+ 	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
+ 	uint64_t ucd_pa = su.dma_pa + DMA_UCD, bounce_pa = su.dma_pa + DMA_BOUNCE;
+ 
+-	/* DD: 1 = memory to device, 2 = device to memory. */
+-	utrd->dw0 = (1u << 28) | ((len ? (write ? 1u : 2u) : 0u) << 25) | (1u << 24);
++	/* DW0 (ufshci.h): UTP command type at bit 28 (0 = SCSI, 1 = UFS/query), data
++	 * direction UTP_HOST_TO_DEVICE 0x02000000 / UTP_DEVICE_TO_HOST 0x04000000,
++	 * UTP_REQ_DESC_INT_CMD 0x01000000. The controller here rejects a SCSI command
++	 * sent as type 1 (observed cheetah: reads stop completing, IS later reports
++	 * CONTROLLER_FATAL_ERROR), so the type is per command. */
++	utrd->dw0 = (cmd_type << 28) |
++	    (len ? (write ? 0x02000000u : 0x04000000u) : 0u) |
++	    0x01000000u;
+ 	utrd->dw2 = 0x0f;                       /* OCS invalid until updated */
+ 	utrd->ucdba = (uint32_t)ucd_pa;
+ 	utrd->ucdbau = (uint32_t)(ucd_pa >> 32);
+@@ -202,6 +217,20 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+ 	}
+ 	__builtin_arm_dsb(0xf);
+ 
++	/* Bring-up: anything the controller raised since the last command (UIC power mode
++	 * change 0x10, UIC error 0x4, link lost 0x80, task mgmt 0x200, ...) is cleared
++	 * unheard today; print it before the next submit (cheetah, 2026-11-01). */
++	if (su.dbg) {
++		static int submits;
++		uint32_t prem = ufs_rd(REG_IS);
++
++		if (prem && submits < 40)
++			printf("SWEET UFS: IS before submit #%d = 0x%x (hcs 0x%x)\n", submits,
++			    prem, ufs_rd(REG_HCS));
++		if (submits < 40)
++			submits++;
++	}
++
+ 	ufs_wr(REG_UTRLDBR, slot_bit);
+ 	uint64_t deadline;
+ 	nanoseconds_to_absolutetime(CMD_TIMEOUT_NS, &deadline);
+@@ -224,6 +253,24 @@ ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len,
+ 			    cmd0, slot, ufs_rd(REG_UTRLDBR), ufs_rd(REG_HCE), ufs_rd(REG_HCS),
+ 			    ufs_rd(REG_IS), ufs_rd(REG_CAP), ufs_rd(REG_UTRLBA), ufs_rd(REG_UTRLBAU),
+ 			    ufs_rd(REG_UTRLRSR), utrd->dw2 & 0xff);
++			/* UIC error codes: PA/DL/Network/Transport layer + code (ufshci.h). */
++			if (su.dbg)
++			printf("SWEET UFS: uecpa 0x%x uecdl 0x%x uecn 0x%x uect 0x%x (IS bits: 0x%x)\n",
++			    ufs_rd(REG_UECPA), ufs_rd(REG_UECDL), ufs_rd(REG_UECN), ufs_rd(REG_UECT),
++			    ufs_rd(REG_IS));
++			if (su.dbg)
++			printf("SWEET UFS: response UPIU [%02x %02x %02x %02x | %02x %02x %02x %02x] "
++			    "cmd [%02x %02x %02x %02x %02x %02x %02x %02x]\n",
++			    ucd->resp[0], ucd->resp[1], ucd->resp[2], ucd->resp[3],
++			    ucd->resp[4], ucd->resp[5], ucd->resp[6], ucd->resp[7],
++			    ucd->cmd[0], ucd->cmd[1], ucd->cmd[2], ucd->cmd[3],
++			    ucd->cmd[4], ucd->cmd[5], ucd->cmd[6], ucd->cmd[7]);
++			if (su.dbg)
++			printf("SWEET UFS: utrd dw0 0x%x dw1 0x%x dw2 0x%x dw3 0x%x ucd 0x%x/%x "
++			    "resp 0x%x prdt 0x%x prd0 0x%x/%x dbc 0x%x\n",
++			    utrd->dw0, utrd->dw1, utrd->dw2, utrd->dw3, utrd->ucdba, utrd->ucdbau,
++			    utrd->resp, utrd->prdt, ucd->prdt[0].addr_lo, ucd->prdt[0].addr_hi,
++			    ucd->prdt[0].dbc);
+ 			return ETIMEDOUT;
+ 		}
+ 		if (sleepable && now >= spin_until) {
+@@ -300,7 +347,8 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ 	ucd->cmd[14] = (uint8_t)(len >> 8);
+ 	ucd->cmd[15] = (uint8_t)len;
+ 	memcpy(&ucd->cmd[16], cdb, cdb_len);
+-	return ufs_go(slot, len, write, cdb[0], 16 + cdb_len, 0x21);
++	/* UTP_CMD_TYPE_SCSI = 0 */
++	return ufs_go(slot, len, write, cdb[0], 16 + cdb_len, 0x21, 0);
+ }
+ 
+ /* UFS Query Request (0x16). For SET FLAG: opcode 0x06, idn (e.g. 0x01 fDeviceInit),
+@@ -323,7 +371,8 @@ ufs_query_set_flag(uint8_t idn)
+ 	ucd->cmd[5] = 0x81;                     /* query_func = STANDARD WRITE */
+ 	ucd->cmd[12] = 0x06;                    /* UPIU_QUERY_OPCODE_SET_FLAG */
+ 	ucd->cmd[13] = idn;                     /* QUERY_FLAG_IDN_* */
+-	return ufs_go(slot, 0, false, 0x16, 32, 0x36);
++	/* UTP_CMD_TYPE_UFS = 1 (query UPIUs) */
++	return ufs_go(slot, 0, false, 0x16, 32, 0x36, 1);
+ }
+ 
+ /* READ FLAG (ufshcd.c UPIU_QUERY_OPCODE_READ_FLAG), returns the flag value or -1. */
+@@ -342,7 +391,7 @@ ufs_query_get_flag(uint8_t idn, uint32_t *out)
+ 	ucd->cmd[5] = 0x01;                     /* query_func = STANDARD READ */
+ 	ucd->cmd[12] = 0x05;                    /* UPIU_QUERY_OPCODE_READ_FLAG */
+ 	ucd->cmd[13] = idn;
+-	if (ufs_go(slot, 0, false, 0x16, 32, 0x36))
++	if (ufs_go(slot, 0, false, 0x16, 32, 0x36, 1))
+ 		return -1;
+ 	*out = ((uint32_t)ucd->resp[24] << 24) | ((uint32_t)ucd->resp[25] << 16) |
+ 	    ((uint32_t)ucd->resp[26] << 8) | ucd->resp[27];
+@@ -350,9 +399,17 @@ ufs_query_get_flag(uint8_t idn, uint32_t *out)
+ }
+ 
+ /* READ(10) of count device blocks at lba into the bounce buffer. */
++/* Bring-up: the first reads after mountroot, so a stall inside the HFS+ mount shows
++ * which block it stopped on (cheetah, 2026-11-01). */
++static int ufs_read_dbg;
++
+ static int
+ ufs_read_blocks(uint64_t lba, uint32_t count)
+ {
++	if (su.dbg) {
++		printf("SWEET UFS: read #%d cpu %d lba 0x%llx count %u\n", ufs_read_dbg++,
++		    cpu_number(), (unsigned long long)lba, count);
++	}
+ 	if (lba > UINT32_MAX || count > BOUNCE_SIZE / UFS_BLOCK) {
+ 		return EINVAL;
+ 	}
+@@ -530,6 +587,8 @@ sweet_ufs_strategy(buf_t bp)
+ 		uint64_t lba = pos / UFS_BLOCK;
+ 		uint32_t skip = (uint32_t)(pos % UFS_BLOCK);
+ 		uint32_t want = MIN(count - done, BOUNCE_SIZE - skip);
++		if (su.one_blk)
++			want = MIN(want, UFS_BLOCK - skip);
+ 		uint32_t blocks = (skip + want + UFS_BLOCK - 1) / UFS_BLOCK;
+ 		void *bounce = (void *)(su.dma + DMA_BOUNCE);
+ 		if (rd) {
+@@ -719,6 +778,16 @@ sweet_ufs_init(void)
+ 		if (PE_parse_boot_argn("ufsdword", &dword, sizeof(dword)) && dword) {
+ 			su.byte_gran = false;
+ 		}
++		/* cheetah: a >4 KiB read never completes (doorbell stuck, IS 0x0). Work
++		 * around it with one block per command until the cause is found. */
++		int one = 0;
++		if (PE_parse_boot_argn("ufs1blk", &one, sizeof(one)) && one) {
++			su.one_blk = true;
++		}
++		int dbg = 0;
++		if (PE_parse_boot_argn("ufsdbg", &dbg, sizeof(dbg)) && dbg) {
++			su.dbg = true;
++		}
+ 		/* The ADT says google,gs101-ufs for cheetah, but the real DT is
+ 		 * samsung,exynos-ufs (standard exynos quirks). Override for testing. */
+ 		int gs = 1;
+@@ -752,6 +821,20 @@ sweet_ufs_init(void)
+ 	lck_mtx_lock(&sweet_ufs_lock);
+ 	error = ufs_take_over_host();
+ 	if (!error) {
++		/* Auto-hibernate: the bootloader may leave AHIT (ufshci.h REG_AUTO_HIBERNATE_IDLE_TIMER
++		 * 0x18) enabled. On cheetah the first commands complete and then one sits in the doorbell
++		 * for ever with IS 0x0 / HCS 0xf - the signature of a hibernated link this driver does not
++		 * wake. Linux disables it the same way (ufshcd_auto_hibern8_disable: clear the timer). */
++		{
++			uint32_t ahit = ufs_rd(REG_AHIT);
++			if (ahit) {
++				ufs_wr(REG_AHIT, 0);
++				printf("SWEET UFS: AHIT 0x%x -> 0x%x (auto-hibernate disabled)\n",
++				    ahit, ufs_rd(REG_AHIT));
++			} else {
++				printf("SWEET UFS: AHIT 0x0 (auto-hibernate off)\n");
++			}
++		}
+ 		/* cheetah's device is not left initialised by ABL (unlike gs101): set
+ 		 * fDeviceInit and give it time, as Linux does (FDEVICEINIT_COMPL_TIMEOUT 1500 ms). */
+ 		int init_e = ufs_query_set_flag(0x01);   /* QUERY_FLAG_IDN_FDEVICEINIT */

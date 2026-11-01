@@ -2,7 +2,7 @@
   "name": "Pixel 7 Pro",
   "codename": "cheetah",
   "soc": "google/gs201",
-  "status": "porting: UFS root readable, XNU reaches mountroot (needs an HFS+ root on userdata), panel console live via DECON window 0",
+  "status": "porting: iOS root mounted on userdata, launchd loads; panel console live; multi-block UFS reads still fail (ufs1blk workaround)",
   "dram_banks": [
     [
       "0x80000000",
