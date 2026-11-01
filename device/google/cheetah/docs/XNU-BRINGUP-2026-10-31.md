@@ -263,7 +263,48 @@ Note: the early `SWEET EARLY` marks and `SWEET CPU:` lines now all reach the log
 Stage-0c/0e asm markers were removed because they re-ran on each secondary and corrupted the shared
 USB endpoint.
 
-## 6. Next steps
+## 6. SMP bring-up complete; boot reaches UFS mountroot (observed)
+
+Two more fixes, then all eight CPUs came up and the boot ran into the BSD layer:
+
+- **`pmap_clear_user_ttb()` cleared TTBR0 on the secondaries**, which broke the
+  `pe_serial` gadget console: that console writes its DMA pool through the
+  *physical* V=P address, and the boot CPU keeps TTBR0 alive (the arm_vm_init
+  bring-up aid). Guard `pmap_clear_user_ttb()` with `#if !defined(SWEET)` in
+  `arm_init_cpu` so the secondaries keep TTBR0 too. With that, CPU 1..7 each run
+  `arm_init_cpu -> cpu_machine_idle_init -> cpu_init -> initCPU`, and the boot log
+  ends with:
+  `SWEET CPU: 8/8 CPUs initialized, SGI1 verified`.
+- One of my own diagnostics was also a trap: the trampoline `bl sweet_usb_hex`
+  clobbered `lr` right before `ret`, so `ret` looped back into the trampoline.
+  It is removed; the trampoline is the clean `mov x19,lr / phystokv / mov lr,x19 / ret`.
+
+With `sweetusb=1` (probe only, not `=2`) the boot then passes SMP, IOKit and the
+BSD network stack (`ifnet_attach` lo0/gif0/stf0), and reaches the UFS driver at
+`mountroot`:
+
+```
+SWEET CPU: 8/8 CPUs initialized, SGI1 verified
+... ifnet_attach lo0/gif0/stf0 ...
+SWEET UFS: command 0x00 timed out
+```
+
+So the current wall is **UFS init on gs201**: the controller does not answer the
+first command (0x00), i.e. the cold bring-up (clock/power/PHY/reset) that Linux
+does in `ufs-qcom`/`ufs-mediatek` is missing. `sweetusb=2` (the full USB gadget,
+which creates a network interface at mountroot) is not usable yet either: it
+`zalloc`s before the network stack is up and panics with a NULL zone.
+
+## 7. Next steps
+
+1. Bring up the gs201 UFS controller: GCC clocks, UFS PHY, controller reset and
+   the reference clock, before the first command. Compare with the gs201 Linux
+   UFS driver at the cited commit.
+2. Once the root volume mounts, continue to the iOS userland hand-off.
+3. Capture these bring-up changes (pmap_clear_user_ttb guard, D-cache flush,
+   early console) as patches before anything is merged.
+
+
 
 1. Pin down the secondary stall in `arm_init_cpu`: dump the secondary's SP and the `phystokv`
    return value (a leaf asm probe that does not touch the stack, or move the kprintf to after
