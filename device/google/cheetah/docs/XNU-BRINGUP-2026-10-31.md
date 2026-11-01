@@ -375,4 +375,10 @@ not be copied"). Until those tables exist the controller will not fetch work.
 - No UART cable is worth buying: measured with root + debugfs `pinmux-pins`, no pin is muxed for the
   console UART (`10a00000.serial`, ttySAC0); only `uart18` (`181b0000.serial`) has pins. The DT's
   `uart_virt_states = "0000000000000000"` matches that.
-- The display is alive but DSC-compressed (see the previous report); screen output is its own project.
+- **The display works (observed 2026-11-01).** The bootloader hands over a live pipe (DSIM0, both DPHY
+  windows, the DECON DSC encoder incl. PPS and DPP0's read channel, which still points at the splash
+  buffer 0xFAC00000) and clears only the DECON window. `soc/google/gs201/shim/disp.c` re-enables window 0
+  with DPP0 as its channel and unmasks the HW trigger on every gs201 boot, so the shim console renders on
+  the panel, and XNU's own console follows through the `/sweet-fbcon` node (mkadt.py takes it from
+  board.json `fb_base = 0xFAC00000`; the kernel logs `SWEET EARLY 17: fbcon config read; mapping` and the
+  boot text is on the panel). Details, register values and citations: `soc/google/gs201/docs/09-gs201-display.md`.

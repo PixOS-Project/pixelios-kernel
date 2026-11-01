@@ -75,6 +75,17 @@ It is System RAM inside the DT's first memory bank (`0x80000000` + 2 GiB,
 (`xnu_ram = 0x880000000`, `board.json`). The frame is 1440*3120*4 = 0x1124A00
 bytes, i.e. `0xFAC00000..0xFBE4A00`, inside the same bank.
 
+## XNU's own console follows (observed on hardware 2026-11-01)
+
+The same framebuffer carries the kernel console: `tools/mkadt.py` emits a
+`/sweet-fbcon` node from `board.json`'s `fb_base`/`fb_width`/`fb_height`/`fb_stride`,
+and XNU's `fbcon_probe()` (patch 0003, `pexpert/arm/pe_serial.c`) maps that region
+and registers the framebuffer as a serial device. In the run with the regenerated
+ADT the kernel logged `SWEET EARLY 17: fbcon config read; mapping` and
+`SWEET EARLY 18: fbcon mapping returned`, and the boot text appeared on the panel
+after the jump. Before that (ADT without the node, `fb_base = 0`) the screen froze
+on the shim's last frame - that is the symptom to look for when the node is missing.
+
 ## Limits of this step
 
 - The refresh rate and the panel's own init stay the bootloader's. We do not send
