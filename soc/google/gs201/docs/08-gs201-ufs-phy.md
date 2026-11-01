@@ -1,0 +1,87 @@
+# 08 - gs201 UFS PHY calibration (research note)
+
+Status: **tables extracted, sequence not implemented yet.** This note records where
+the gs201 UFS PHY data comes from, what `tools/gen-ufsphy-tables-gs201.py` emits, and
+what the cold-init sequence must do. Everything here is *read from source*
+(LineageOS `android_kernel_google_gs201`, branch `lineage-21`) unless marked otherwise.
+
+## Source
+
+```
+drivers/scsi/ufs/gs201/ufs-cal.h        enums (lyr, pmd), USE_UFS_REFCLK
+drivers/scsi/ufs/gs201/ufs-cal-if.h     board enum (SMDK/ASB/HSIE/ZEBU/UNIV)
+drivers/scsi/ufs/gs201/ufs-cal-if.c     tables + the apply sequence
+drivers/scsi/ufs/ufs-exynos.c           UFS controller bring-up (HCI/UniPro)
+```
+
+`ufs-cal.h` sets `USE_UFS_REFCLK = USE_38_4_MHZ` (value 2). `ufs-cal-if.c` selects the
+38.4 MHz rows with `#if (USE_UFS_REFCLK == USE_38_4_MHZ)`. The gs101 tables were built
+for 26 MHz and must not be reused.
+
+## What is generated
+
+`tools/gen-ufsphy-tables-gs201.py <ufs-cal-if.c>` writes
+`soc/google/gs201/shim/ufsphy_tables.h` (checked in; regenerated only when re-deriving).
+It:
+
+- resolves the `USE_UFS_REFCLK` `#if` blocks to the 38.4 MHz branch;
+- drops `BRD_ZEBU` (emulation-only) rows;
+- skips the `*_card` tables (`HOST_CARD` test mode, not a phone);
+- keeps `evt0` and `evt1` separate (the chip EVT revision selects one).
+
+Each row is `{ lyr, pmd, off, val }`:
+
+| field | meaning (ufs-cal.h) |
+|---|---|
+| `lyr` | access path: `UFS_L_PCS_*`, `UFS_L_PMA_*`, `UFS_L_UNIPRO_*`, `UFS_L_*_WAIT` |
+| `pmd` | power mode the row applies to (`UFS_PMD_PWM*`, `UFS_PMD_HS*`, `UFS_PMD_ALL`) |
+| `off` | register offset in that block (`ufs_cal_phy_cfg.addr`) |
+| `val` | value to write (`ufs_cal_phy_cfg.val`) |
+
+gs201-specific rows that gs101 does not have and that the generator keeps:
+`0x0A4 = 0x22` and `0x0F0 = 0x14` (both `UFS_L_PMA_COMN`), plus `0x2808 = 0x2`.
+
+## The access mechanism (`__config_uic`, ufs-cal-if.c)
+
+| `lyr` | what to do |
+|---|---|
+| `UFS_L_UNIPRO_STD_MIB` / `_DBG_MIB` / `_DBG_APB` | `unipro_writel(val, addr)` |
+| `UFS_L_PCS_*` | `__set_pcs(lane, addr, val)`: write `__WSTRB | __SEL_IDX(lane)` to `UNIP_COMP_AXI_AUX_FIELD`, then `val` to `offset`, then `__WSTRB` to the AUX field |
+| `UFS_L_PMA_COMN` | `pma_writel(val, addr)` |
+| `UFS_L_PMA_TRSV` | `pma_writel(val, addr + PHY_PMA_LANE_OFFSET*lane)` |
+| `UFS_L_PLL_WAIT` / `_CDR_WAIT` / `_CDR_AFC_WAIT` | poll the PHY lock bits (bounded) |
+| `UFS_L_COMMON_WAIT` | `udelay(val)` |
+
+`__set_pcs` is the only indirect path (PCS is reached through the UniPro AUX field). PMA
+and UniPro are direct register writes.
+
+## The sequence
+
+```
+ufs_cal_pre_link(p):
+    p->mclk_period / _rnd_off / _unipro_18 = __get_mclk_period*()   (from the ref clock)
+    apply init_cfg_evt0 (evt_ver==0) or init_cfg_evt1 (evt_ver==1)
+ufs_cal_post_link(p):      apply post_init_cfg_evtX
+ufs_cal_pre_pmc(p):        apply calib_of_pwm  (PWM) | calib_of_hs_rate_a/_b (HS gears)
+ufs_cal_post_pmc(p):       apply post_calib_of_pwm / post_calib_of_hs_rate_a/_b
+```
+
+The rows are filtered by `pmd`: a row runs when `row.pmd & requested_pmd` (e.g. `PMD_ALL`
+always, `PMD_HS` only for a high-speed gear change). `ufs_cal_init` (ufs-cal-if.c:1226)
+drives the whole thing for the driver.
+
+## What is still missing (next step, needs review)
+
+`soc/google/gs201/shim/ufsinit.c` is still the refusal stub. The cold init needs:
+
+1. the PHY access primitives above (PCS indirect, PMA, UniPro) against
+   `UNIPRO 0x14780000` / `PMA 0x14704000`, plus the UniPro AUX-field strobe;
+2. `__get_mclk_period*()` for the 38.4 MHz ref clock (ufs-cal-if.c);
+3. the row filter (pmd) and the sequence order above;
+4. the controller/link bring-up around the PHY (the gs101 `ufsinit.c` shows the
+   HCI/UniPro link steps and is the structural template, but its PMA/PCS offsets are
+   gs101-specific and must be replaced by these tables).
+
+Hardware-touching, so it must be reviewed by a different model family than the author
+before it is trusted (AGENTS.md rule 6). Until then `ufs_cold_init()` keeps returning -1
+so every caller takes its error path instead of touching the controller.
