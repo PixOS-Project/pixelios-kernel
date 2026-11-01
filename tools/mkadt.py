@@ -224,7 +224,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
     ufs = node('sweet-ufs', [
         ph(),
         ('compatible', cstr('qcom,ufshc' if board == 'sweet' else 'google,gs101-ufs')),
-        ('reg', u64(config['ufs_base'], config['ufs_size'])),
+        ('reg', u64(config['ufs_base'], config.get('ufs_map_size', config['ufs_size']))),
     ])
 
     # pmap_compute_max_asids requires the node even when no overrides are set.
