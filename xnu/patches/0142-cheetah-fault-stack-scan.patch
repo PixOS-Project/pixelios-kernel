@@ -1,0 +1,51 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -470,6 +470,47 @@
+ 
+ 	os_atomic_cmpxchg(&original_faulting_state, NULL, state, seq_cst);
+ 
++#if defined(SWEET)
++	/* BRING-UP (cheetah): panic_trap_to_debugger()'s stack scan starts at the
++	 * handler's own frame and therefore reports its own call chain. Walk the
++	 * *faulting* stack instead: state->fp is the frame pointer of the code that
++	 * faulted and each frame starts with (saved fp, saved lr). This is what found
++	 * the arm_init_cpu() debug print that killed every secondary core. Print through
++	 * PE_kputc, the only sink that gets through here. */
++	{
++		uint64_t fp = state->fp;
++		int hits = 0;
++
++		for (const char *p = "\nSWEET FAULT STACK:"; *p; p++) {
++			PE_kputc(*p);
++		}
++		for (int depth = 0; depth < 32 && fp >= 0xfffffe0000000000ULL && hits < 16; depth++) {
++			uint64_t *frame = (uint64_t *)(uintptr_t)fp;
++			uint64_t lr;
++
++			if (!ml_validate_nofault((vm_offset_t)frame, 16)) {
++				break;
++			}
++			lr = frame[1];
++			if (lr >= 0xfffffe0007000000ULL && lr < 0xfffffe0009000000ULL) {
++				PE_kputc(' ');
++				PE_kputc('0');
++				PE_kputc('x');
++				for (int b = 60; b >= 0; b -= 4) {
++					int d = (int)((lr >> b) & 0xf);
++					PE_kputc((char)(d < 10 ? '0' + d : 'a' + d - 10));
++				}
++				hits++;
++			}
++			if (frame[0] <= fp) {
++				break;
++			}
++			fp = frame[0];
++		}
++		PE_kputc('\n');
++	}
++#endif
++
+ 	// rdar://80659177
+ 	// Read SoCD tracepoints up to twice — once the first time we call panic and
+ 	// another time if we encounter a nested panic after that.
