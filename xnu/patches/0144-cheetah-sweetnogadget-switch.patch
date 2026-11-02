@@ -1,0 +1,23 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1252,8 +1252,18 @@
+ 
+ 	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
+ 
++	int sweet_no_gadget = 0;
++
+ 	fbcon_probe();
+-	sweet_gadget_probe();
++	/* BRING-UP (cheetah): the gadget console is the complex sink and is suspected of
++	 * hanging the boot inside kprintf. sweetnogadget=1 leaves the panel only, so the
++	 * two can be compared. */
++	if (PE_parse_boot_argn("sweetnogadget", &sweet_no_gadget, sizeof(sweet_no_gadget)) &&
++	    sweet_no_gadget) {
++		kprintf("SWEET: gadget console disabled (panel only)\n");
++	} else {
++		sweet_gadget_probe();
++	}
+ 
+ #ifdef PI3_UART
+ 	if (SecureDTFindEntry("name", "gpio", &entryP) == kSuccess) {
