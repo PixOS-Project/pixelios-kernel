@@ -1,0 +1,30 @@
+diff --git a/libkern/os/log.c b/libkern/os/log.c
+--- a/libkern/os/log.c
++++ b/libkern/os/log.c
+@@ -623,6 +623,18 @@
+ 	const size_t __assert_only _firehose_chunk_payload_size = sizeof(((struct firehose_chunk_s *)0)->fc_data);
+ 	assert((ft_size + datalen) <= _firehose_chunk_payload_size);
+ 
++#if defined(SWEET)
++	/* BRING-UP (cheetah): no firehose buffer is backed on this port (the ADT has no
++	 * firehose node), and reserving a tracepoint faults in the kernel static region -
++	 * measured from IOKit statistics inside a timer callout, which turned into
++	 * "Unexpected fault in kernel static region" at countTimerTimeout(). Drop os_log
++	 * messages instead; the kprintf console is what this port reads. */
++	(void)stream;
++	(void)stamp;
++	(void)data;
++	(void)datalen;
++	return ftid.ftid_value;
++#else
+ 	firehose_tracepoint_t ft = __firehose_buffer_tracepoint_reserve(stamp, stream, (uint16_t)datalen, 0, NULL);
+ 
+ 	if (fastpath(ft)) {
+@@ -645,6 +657,7 @@
+ 	}
+ 
+ 	return 0;
++#endif
+ }
+ 
+ static firehose_tracepoint_code_t
