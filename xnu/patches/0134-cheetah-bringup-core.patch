@@ -192,7 +192,7 @@ diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
 index 6928957..1137f94 100644
 --- a/osfmk/arm64/sweet_early.c
 +++ b/osfmk/arm64/sweet_early.c
-@@ -24,6 +24,120 @@ static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
+@@ -24,6 +24,139 @@ static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
  
  extern unsigned char iso_font[256 * 16];
  
@@ -232,6 +232,7 @@ index 6928957..1137f94 100644
 +static char sg_line[SG_LINE_MAX];
 +static unsigned int sg_len;
 +static unsigned int sg_trb;   /* rotating TRB ring slot, like shim/usbgadget.c */
++static unsigned int sg_inflight;
 +
 +static uint32_t
 +sg_rd(unsigned int off)
@@ -273,6 +274,23 @@ index 6928957..1137f94 100644
 +	if (pool == 0 || (pool & 0xfffu) != 0) {
 +		return;
 +	}
++	/* Retire the previous transfer first: the host posts an event when it has
++	 * read the data. Overwriting the buffer/TRB while a transfer is still
++	 * pending wedges the endpoint for the rest of the boot. */
++	if (sg_inflight) {
++		for (spins = 0; spins < 4000000u; spins++) {
++			uint32_t ev = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
++
++			if (ev) {
++				sg_wr(SG_GEVNTCOUNT, ev);
++				sg_inflight = 0;
++				break;
++			}
++		}
++		if (sg_inflight) {
++			return;   /* host is not consuming: drop, never wedge */
++		}
++	}
 +	for (spins = 0; spins < 2000000u &&
 +	    (sg_rd(SG_DEPCMD(SG_EP1IN)) & (1u << 10)) != 0; spins++) {
 +		;
@@ -294,6 +312,7 @@ index 6928957..1137f94 100644
 +	sg_wr(SG_DEPCMDPAR1(SG_EP1IN), (uint32_t)tp);
 +	sg_wr(SG_DEPCMDPAR2(SG_EP1IN), 0);
 +	sg_wr(SG_DEPCMD(SG_EP1IN), 6u | (1u << 10));
++	sg_inflight = 1;
 +	sg_trb++;
 +	sg_len = 0;
 +}
@@ -500,7 +519,7 @@ diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 index 19f27cd..4c3fd06 100644
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -842,6 +842,192 @@ fbcon_probe(void)
+@@ -842,6 +842,224 @@ fbcon_probe(void)
  	}
  }
  
@@ -531,6 +550,7 @@ index 19f27cd..4c3fd06 100644
 +#define SG_DEPCMDPAR2(n) (0xc800u + 0x10u * (n))
 +#define SG_CMDACT       (1u << 10)
 +#define SG_STARTTRANSFER 6u
++#define SG_ENDTRANSFER  8u
 +#define SG_EP1IN        3u
 +#define SG_TRB_OFF      0x1400u
 +#define SG_DATA_OFF     0x1500u
@@ -572,21 +592,51 @@ index 19f27cd..4c3fd06 100644
 +	return (sg_rd(SG_DEPCMD(SG_EP1IN)) & SG_CMDACT) != 0;
 +}
 +
++static int sg_inflight;
++static unsigned int sg_stuck;
++
++/* Never wait here: kprintf runs with locks held (and in panic context), so a
++ * blocking console deadlocks the machine. The host retires a transfer by
++ * posting an event; if it has not done so, drop this line. After a few
++ * consecutive misses the endpoint is force-stopped (ENDTRANSFER|FORCERM) so a
++ * wedged transfer cannot silence the console for the rest of the boot -
++ * measured: without this the USB log stopped after a few KB and never came
++ * back. */
++static int
++sg_retire(void)
++{
++	uint32_t ev;
++
++	if (!sg_inflight) {
++		return 1;
++	}
++	ev = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
++	if (ev) {
++		sg_wr(SG_GEVNTCOUNT, ev);
++		sg_inflight = 0;
++		sg_stuck = 0;
++		return 1;
++	}
++	if (++sg_stuck >= 64) {
++		sg_wr(SG_DEPCMD(SG_EP1IN), SG_ENDTRANSFER | SG_CMDACT | (1u << 11));
++		sg_inflight = 0;
++		sg_stuck = 0;
++		return 1;
++	}
++	return 0;
++}
++
 +static void
 +sg_flush(void)
 +{
 +	volatile uint32_t *t;
 +	uintptr_t tp, dp;
-+	int spins;
 +
 +	if (!sg_ok || sg_len == 0) {
 +		sg_len = 0;
 +		return;
 +	}
-+	for (spins = 0; spins < 20000 && sg_busy(); spins++) {
-+		;
-+	}
-+	if (sg_busy()) {          /* never block the console on a stuck endpoint */
++	if (!sg_retire() || sg_busy()) {
 +		sg_len = 0;
 +		return;
 +	}
@@ -602,6 +652,7 @@ index 19f27cd..4c3fd06 100644
 +	sg_wr(SG_DEPCMDPAR1(SG_EP1IN), (uint32_t)tp);
 +	sg_wr(SG_DEPCMDPAR2(SG_EP1IN), 0);
 +	sg_wr(SG_DEPCMD(SG_EP1IN), SG_STARTTRANSFER | SG_CMDACT);
++	sg_inflight = 1;
 +	sg_trb = (sg_trb + 1u) % SG_TRB_N;
 +	sg_len = 0;
 +}

@@ -2,7 +2,7 @@ diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 index 997a4ab..db26bbe 100644
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,148 @@ register_serial_functions(struct pe_serial_functions *fns)
+@@ -697,6 +697,170 @@ register_serial_functions(struct pe_serial_functions *fns)
  	gPESF = fns;
  }
  
@@ -15,8 +15,8 @@ index 997a4ab..db26bbe 100644
 + *   reg    = <phys size>       absolute physical address, not arm-io relative
 + *   width, height              pixels
 + *   stride                     bytes per line, 32bpp
-+ * Lines wrap back to the top instead of scrolling; the line after the cursor
-+ * is kept blank so the newest output is easy to find.
++ * At the bottom of the screen the panel scrolls one text line up, so the newest
++ * line is always the bottom one and the whole log stays readable in order.
 + */
 +
 +extern unsigned char iso_font[256 * 16];
@@ -40,13 +40,35 @@ index 997a4ab..db26bbe 100644
 +	}
 +}
 +
++/* Move the whole text area up by one line and blank the last one. */
++static void
++fbcon_scroll_one(void)
++{
++	uint32_t lines = 16 * FBCON_SCALE;
++	uint32_t stride = fbcon_stride / 4;
++	uint32_t total = fbcon_rows * lines;
++
++	for (uint32_t y = 0; y + lines < total; y++) {
++		volatile uint32_t *dst = fbcon_base + y * stride;
++		volatile uint32_t *src = fbcon_base + (y + lines) * stride;
++		for (uint32_t x = 0; x < fbcon_width; x++) {
++			dst[x] = src[x];
++		}
++	}
++	fbcon_clear_row(fbcon_rows - 1);
++}
++
 +static void
 +fbcon_newline(void)
 +{
 +	fbcon_col = 0;
-+	fbcon_row = (fbcon_row + 1) % fbcon_rows;
-+	fbcon_clear_row(fbcon_row);
-+	fbcon_clear_row((fbcon_row + 1) % fbcon_rows);
++	fbcon_row++;
++	if (fbcon_row >= fbcon_rows) {
++		fbcon_row = fbcon_rows - 1;
++		fbcon_scroll_one();
++	} else {
++		fbcon_clear_row(fbcon_row);
++	}
 +}
 +
 +static void
