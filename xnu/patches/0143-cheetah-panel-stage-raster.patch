@@ -1,7 +1,7 @@
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -719,6 +719,81 @@
+@@ -719,6 +719,83 @@
  
  static volatile uint32_t *fbcon_base;
  static uint32_t fbcon_width, fbcon_height, fbcon_stride;
@@ -18,27 +18,28 @@ diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 + *   stage 3  core reached SweetCPU::initCPU()       (green)
 + */
 +#define SWEET_STAGE_CPUS 16
-+#define SWEET_STAGE_MAX  4
-+static unsigned char sweet_stages[SWEET_STAGE_CPUS];
++#define SWEET_STAGE_MAX  8
++static unsigned char sweet_stage_max[SWEET_STAGE_CPUS];   /* highest stage reached */
 +
++/* BRING-UP (cheetah): a progress raster that does not go through the console (it drops
++ * bursts). One row per CPU, one bar per row; the bar length is the highest stage that
++ * core reached, so a photo only has to be counted, not colour-matched:
++ *   1 = core released     2 = arm_init entry   3 = after thread_bootstrap
++ *   4 = after PE_init_platform                  5 = before machine_startup
++ *   6 = arm_init_cpu      7 = initCPU */
 +void
 +sweet_fb_redraw(void)
 +{
-+	static const uint32_t colours[SWEET_STAGE_MAX] = { 0xff3f3f3fu, 0xffff8000u, 0xffffff00u, 0xff00ff00u };
-+	const uint32_t block = 40, gap = 8;
++	const uint32_t block = 32, gap = 6;
++	const uint32_t colour = 0xff00ff00u;
 +
 +	if (fbcon_base == NULL) {
 +		return;
 +	}
 +	for (unsigned int cpu = 0; cpu < SWEET_STAGE_CPUS; cpu++) {
-+		unsigned int stage = sweet_stages[cpu];
-+
-+		if (stage == 0) {
-+			continue;
-+		}
-+		for (unsigned int st = 0; st < stage; st++) {
-+			uint32_t x0 = gap + st * (block + gap);
-+			uint32_t y0 = 8 + cpu * (block + gap);
++		for (unsigned int st = 0; st < sweet_stage_max[cpu]; st++) {
++			uint32_t x0 = 6 + st * (block + gap);
++			uint32_t y0 = 6 + cpu * (block + gap);
 +
 +			if (x0 + block > fbcon_width || y0 + block > fbcon_height) {
 +				continue;
@@ -46,7 +47,7 @@ diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 +			for (uint32_t y = y0; y < y0 + block; y++) {
 +				volatile uint32_t *line = fbcon_base + y * (fbcon_stride / 4) + x0;
 +				for (uint32_t x = 0; x < block; x++) {
-+					line[x] = colours[st];
++					line[x] = colour;
 +				}
 +			}
 +		}
@@ -57,20 +58,21 @@ diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 +void
 +sweet_fb_stage(unsigned int cpu, unsigned int stage)
 +{
-+	static const uint32_t colours[4] = { 0xff3f3f3fu, 0xffff8000u, 0xffffff00u, 0xff00ff00u };
-+	const uint32_t block = 40, gap = 8;
-+	uint32_t x0, y0, colour;
++	const uint32_t block = 32, gap = 6;
++	const uint32_t colour = 0xff00ff00u;
++	uint32_t x0, y0;
 +
-+	if (fbcon_base == NULL || stage > 3 || cpu > 15) {
++	if (fbcon_base == NULL || stage >= SWEET_STAGE_MAX || cpu >= SWEET_STAGE_CPUS) {
 +		return;
 +	}
-+	sweet_stages[cpu] = (unsigned char)(stage + 1);
-+	x0 = gap + stage * (block + gap);
-+	y0 = 8 + cpu * (block + gap);
++	if (stage + 1 > sweet_stage_max[cpu]) {
++		sweet_stage_max[cpu] = (unsigned char)(stage + 1);
++	}
++	x0 = 6 + stage * (block + gap);
++	y0 = 6 + cpu * (block + gap);
 +	if (x0 + block > fbcon_width || y0 + block > fbcon_height) {
 +		return;
 +	}
-+	colour = colours[stage];
 +	for (uint32_t y = y0; y < y0 + block; y++) {
 +		volatile uint32_t *line = fbcon_base + y * (fbcon_stride / 4) + x0;
 +		for (uint32_t x = 0; x < block; x++) {
@@ -131,7 +133,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  arm_init_cpu(
  	cpu_data_t      *cpu_data_ptr)
  {
-+	sweet_fb_stage(cpu_data_ptr->cpu_number, 2);
++	sweet_fb_stage(cpu_data_ptr->cpu_number, 5);
  #if __ARM_PAN_AVAILABLE__
  	__builtin_arm_wsr("pan", 1);
  #endif
@@ -163,7 +165,7 @@ diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
  	 * Waiting here with DAIF.I set would deadlock every secondary. */
  	signalCPU(this);
  	setCPUState(kIOCPUStateRunning);
-+	sweet_fb_stage(getCPUNumber(), 3);
++	sweet_fb_stage(getCPUNumber(), 6);
  	kprintf("SWEET CPU: cpu=%u entered initCPU mpidr=0x%llx EL%llu IRQs=%u\n",
  	    getCPUNumber(), __builtin_arm_rsr64("MPIDR_EL1") & 0xffffULL,
  	    __builtin_arm_rsr64("CurrentEL") >> 2, ml_get_interrupts_enabled());
