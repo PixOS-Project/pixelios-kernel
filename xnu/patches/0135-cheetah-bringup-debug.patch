@@ -24,42 +24,6 @@ index 42362c5..5d2b4d6 100644
  #if defined(HAS_APPLE_PAC)
  	/* bootstrap cpu process dependent key for kernel has been loaded by start.s */
  	BootCpuData.rop_key = ml_default_rop_pid();
-diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
-index 42362c5..5d2b4d6 100644
---- a/osfmk/arm/arm_init.c
-+++ b/osfmk/arm/arm_init.c
-@@ -676,6 +704,12 @@ void
- arm_init_cpu(
- 	cpu_data_t      *cpu_data_ptr)
- {
-+	{
-+		uint64_t _sp;
-+		__asm__ volatile("mov %0, sp" : "=r"(_sp));
-+		kprintf("SWEET CPU: arm_init_cpu@0 cpu=%p sp=0x%llx\\n",
-+		    cpu_data_ptr, _sp);
-+	}
- #if __ARM_PAN_AVAILABLE__
- 	__builtin_arm_wsr("pan", 1);
- #endif
-diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
-index 42362c5..5d2b4d6 100644
---- a/osfmk/arm/arm_init.c
-+++ b/osfmk/arm/arm_init.c
-@@ -687,9 +721,13 @@ arm_init_cpu(
- 
- 	cpu_data_ptr->cpu_flags &= ~SleepState;
- 
-+	kprintf("SWEET CPU: arm_init_cpu stage1 cpu_data=%p active=%p\\n",
-+	    cpu_data_ptr, cpu_data_ptr->cpu_active_thread);
- 
- 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
- 
-+	kprintf("SWEET CPU: arm_init_cpu stage2 (thread set)\\n");
-+
- #if APPLE_ARM64_ARCH_FAMILY
- 	configure_late_apple_regs();
- #endif
-
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 index 27709c8..9db7184 100644
 --- a/osfmk/arm/pmap/pmap.c
