@@ -1,0 +1,50 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -934,6 +934,7 @@
+ }
+ 
+ static int sg_inflight;
++static unsigned int sg_inflight_trb;
+ static unsigned int sg_stuck;
+ 
+ /* Never wait here: kprintf runs with locks held (and in panic context), so a
+@@ -946,16 +947,27 @@
+ static int
+ sg_retire(void)
+ {
++	volatile uint32_t *t = (volatile uint32_t *)(sg_pool + SG_TRB_OFF + sg_inflight_trb * 16u);
+ 	uint32_t ev;
+ 
+ 	if (!sg_inflight) {
++		ev = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
++		if (ev) {
++			sg_wr(SG_GEVNTCOUNT, ev);
++		}
+ 		return 1;
+ 	}
+-	ev = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
+-	if (ev) {
+-		sg_wr(SG_GEVNTCOUNT, ev);
++	/* The controller clears HWO in the TRB once the host has taken the data and
++	 * the transfer is retired. That is the only reliable signal here: counting
++	 * events (which also carry ep0 and device events) reuses the DMA buffer while
++	 * a transfer is still pending and shreds the log. */
++	if ((t[3] & 1u) == 0) {
+ 		sg_inflight = 0;
+ 		sg_stuck = 0;
++		ev = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
++		if (ev) {
++			sg_wr(SG_GEVNTCOUNT, ev);
++		}
+ 		return 1;
+ 	}
+ 	if (++sg_stuck >= 64) {
+@@ -984,6 +996,7 @@
+ 	sg_ack_events();
+ 	dp = sg_pool + SG_DATA_OFF;
+ 	tp = sg_pool + SG_TRB_OFF + sg_trb * 16u;
++	sg_inflight_trb = sg_trb;
+ 	t = (volatile uint32_t *)tp;
+ 	t[0] = (uint32_t)dp;
+ 	t[1] = (uint32_t)(dp >> 32);
