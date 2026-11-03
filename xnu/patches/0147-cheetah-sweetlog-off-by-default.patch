@@ -1,0 +1,26 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1086,7 +1086,8 @@
+  *   "SWEETLOG" | u32 version 1 | u32 ring size | u64 total bytes written
+  *   | u64 flush sequence
+  * ring offset of byte n = n % ring size. Read it from a recovery with
+- * tools/sweet-log-pull.sh. Disabled with boot-arg sweetlog=0.
++ * tools/sweet-log-pull.sh. Off unless boot-arg sweetlog=1 is given: on cheetah the
++ * region is inside the HFS volume that holds the iOS root.
+  */
+ #define SWEET_LOG_SIZE          (4u << 20)
+ #define SWEET_LOG_BLOCKS        (1 + SWEET_LOG_SIZE / UFS_BLOCK)
+@@ -1345,7 +1346,11 @@
+ static void
+ sweet_log_start(void)
+ {
+-	uint32_t on = 1;
++	/* OFF unless asked for: the log lives in the last 4 MiB of the partition, which
++	 * on cheetah is *inside* the 16 GiB HFS volume that holds the iOS root, so writing
++	 * it silently destroys the filesystem (measured: hfs_mountfs then fails with EIO
++	 * opening the catalog B-tree). */
++	uint32_t on = 0;
+ 	thread_t thread;
+ 
+ 	PE_parse_boot_argn("sweetlog", &on, sizeof(on));
