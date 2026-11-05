@@ -99,3 +99,8 @@ backboardd) and finally the iOS UI progress bar.
 - A boot that stops right after a log line: check whether the watchdog was armed, and
   whether the gadget console was on.
 - The panel scrolling is slow: keep `sweetfbquiet` at a small number for normal runs.
+- The UI stage stays black while backboardd keeps presenting: that is expected today. The
+  Mali driver (`0105`) is a stub that returns success without rendering, so a GPU-rendered
+  SpringBoard has nothing to show. The boot progress bar still appears because it comes
+  from the CPU path. Use `sweetfbmark=1` (diagnostic, not in the tree by default) if the
+  present activity itself needs to be measured again.
