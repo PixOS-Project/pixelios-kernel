@@ -1,0 +1,53 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -861,11 +861,16 @@
+ 	return 1;
+ }
+ 
+-#define FBCON_RING 24
++#define FBCON_RING 40
+ #define FBCON_LINE 96
+ static char fbcon_ring[FBCON_RING][FBCON_LINE];
+ static char fbcon_cur[FBCON_LINE];
+ static unsigned int fbcon_ring_n, fbcon_cur_len;
++/* Crash lines are pinned: they stay on the panel even after the ring has scrolled past,
++ * so a photo always shows why a process died. */
++#define FBCON_CRASH_MAX 3
++static char fbcon_crash[FBCON_CRASH_MAX][FBCON_LINE];
++static unsigned int fbcon_crash_n;
+ static int fbcon_log_overlay = -1;
+ 
+ static void
+@@ -905,6 +910,18 @@
+ 			    (unsigned char)line[col]);
+ 		}
+ 	}
++	{
++		unsigned int cn = fbcon_crash_n < FBCON_CRASH_MAX ? fbcon_crash_n : FBCON_CRASH_MAX;
++
++		for (unsigned int r = 0; r < cn; r++) {
++			const char *line = fbcon_crash[(fbcon_crash_n - cn + r) % FBCON_CRASH_MAX];
++
++			for (unsigned int col = 0; line[col] != 0 && col < fbcon_cols; col++) {
++				fbcon_glyph_at(col * 8 * FBCON_SCALE,
++				    (FBCON_RING + r) * 16 * FBCON_SCALE, (unsigned char)line[col]);
++			}
++		}
++	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
+@@ -934,6 +951,12 @@
+ 			memcpy(fbcon_ring[fbcon_ring_n % FBCON_RING], fbcon_cur, fbcon_cur_len);
+ 			fbcon_ring[fbcon_ring_n % FBCON_RING][fbcon_cur_len] = 0;
+ 			fbcon_ring_n++;
++			if (fbcon_cur_len >= 5 && __builtin_memcmp(fbcon_cur, "CRASH", 5) == 0) {
++				memcpy(fbcon_crash[fbcon_crash_n % FBCON_CRASH_MAX], fbcon_cur,
++				    fbcon_cur_len);
++				fbcon_crash[fbcon_crash_n % FBCON_CRASH_MAX][fbcon_cur_len] = 0;
++				fbcon_crash_n++;
++			}
+ 			fbcon_cur_len = 0;
+ 		}
+ 	} else if (c != '\r' && fbcon_cur_len + 1 < FBCON_LINE) {
