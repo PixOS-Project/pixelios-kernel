@@ -1,0 +1,51 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -565,10 +565,44 @@
+ 				flush_dcache64((addr64_t)(src + s->offset + (uint64_t)sy * s->bytesPerRow),
+ 				    (unsigned)((uint64_t)(h - 1) * s->bytesPerRow + (uint64_t)(sx + w) * 4), FALSE);
+ 			}
++			/* BRING-UP (cheetah): the UI re-draws only the changed part of its surface and
++			 * expects the rest of the screen to stay, so a straight copy wipes what it did
++			 * not redraw (measured: the boot progress bar loses its track). Blend by alpha
++			 * instead: 0 = keep the screen, 255 = replace, else mix. sweetfb_alpha=0 gets
++			 * the old copy back. */
++			static int alpha = -1;
++			if (alpha < 0) {
++				int v = 1;
++				alpha = (!PE_parse_boot_argn("sweetfb_alpha", &v, sizeof(v)) || v != 0) ? 1 : 0;
++			}
+ 			for (int32_t y = 0; y < h; y++) {
+-				memcpy((void *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
+-				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+-				    (size_t)w * 4);
++				volatile uint32_t *dst = (volatile uint32_t *)(fPixels +
++				    (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4);
++				const uint8_t *srow = (const uint8_t *)(src + s->offset +
++				    (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4);
++
++				if (!alpha) {
++					memcpy((void *)dst, srow, (size_t)w * 4);
++					continue;
++				}
++				for (int32_t x = 0; x < w; x++) {
++					uint32_t sp;
++
++					memcpy(&sp, srow + (uint64_t)x * 4, 4);
++					uint32_t a = sp >> 24;
++					if (a == 0) {
++						continue;
++					}
++					if (a == 255) {
++						dst[x] = sp;
++						continue;
++					}
++					uint32_t dp = dst[x];
++					uint32_t r = (((sp & 0xff) * a) + ((dp & 0xff) * (255 - a))) / 255;
++					uint32_t g = ((((sp >> 8) & 0xff) * a) + (((dp >> 8) & 0xff) * (255 - a))) / 255;
++					uint32_t b = ((((sp >> 16) & 0xff) * a) + (((dp >> 16) & 0xff) * (255 - a))) / 255;
++					dst[x] = (0xffu << 24) | (b << 16) | (g << 8) | r;
++				}
+ 			}
+ 			/*
+ 			 * Diagnostic, read-only: every layer-present, sample a 64x64 grid of the
