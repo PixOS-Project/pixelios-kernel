@@ -1,0 +1,37 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -99,6 +99,15 @@
+ 
+ OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
+ 
++/* Empty service so backboardd's class-name lookup for the display scaler succeeds; without
++ * it backboardd logs "IOServiceMatching failed for: AppleM2ScalerCSCDriver" forever and the
++ * UI never starts. Measured on cheetah 2026-11-06. */
++class AppleM2ScalerCSCDriver : public IOService {
++	OSDeclareDefaultStructors(AppleM2ScalerCSCDriver);
++};
++
++OSDefineMetaClassAndStructors(AppleM2ScalerCSCDriver, IOService);
++
+ class AppleCLCD : public IOMobileFramebuffer {
+ 	OSDeclareDefaultStructors(AppleCLCD);
+ 
+@@ -252,6 +261,17 @@
+ 	setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
+ 	registerService();
+ 
++	{
++		IOService *scaler = new AppleM2ScalerCSCDriver;
++
++		if (scaler != NULL) {
++			if (scaler->init() && scaler->attach(this)) {
++				scaler->registerService();
++			}
++			scaler->release();
++		}
++	}
++
+ 	/* Publish the empty accelerator node unless sweetaccel=0 was given. */
+ 	int wantEmptyAccel = 1;
+ 	PE_parse_boot_argn("sweetaccel", &wantEmptyAccel, sizeof(wantEmptyAccel));
