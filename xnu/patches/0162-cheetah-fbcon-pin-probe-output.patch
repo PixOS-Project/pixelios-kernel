@@ -1,0 +1,70 @@
+cheetah: pin the renderer probe's whole output, not just its last line
+
+Observed on hardware 2026-11-09: the launchd job and the /dev/console channel work - the
+pinned status slot showed "SWEETPROBE: done" - but a status slot only keeps the newest line,
+so the seven lines before it (dlopen results, MTLCreateSystemDefaultDevice, EAGLContext,
+initWithAPI:3) had scrolled out of the ring.
+
+The probe's lines now get their own append-only block of 8 below the crash block: the first
+eight "SWEETPROBE" lines of the boot are kept, so the whole output survives on the panel.
+Layout: 40 ring + 12 selector + 5 status + 15 crash + 8 probe = 80 of 97 rows on cheetah
+(and fbcon_glyph_at() still refuses to draw outside a shorter panel).
+
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -983,7 +983,7 @@
+ /* Status lines are pinned one slot per topic and always show the latest value: on a long
+  * unattended run the ring scrolls away within minutes, and these are the lines that say
+  * whether the UI still swaps frames and whether those frames are empty. */
+-#define FBCON_STAT_MAX 6
++#define FBCON_STAT_MAX 5
+ static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
+ static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
+ static const struct {
+@@ -995,9 +995,16 @@
+ 	{ "SWEET FB: swap", 14 },
+ 	{ "SWEET FB: AppleCLCD", 20 },
+ 	{ "SWEET JETSAM", 12 },
+-	{ "SWEETPROBE", 10 },
+ };
+ 
++/* The renderer probe prints a fixed set of lines once, early in the boot; the ring has
++ * scrolled past them long before anyone looks. Keep the first FBCON_PROBE_MAX of them:
++ * append-only, so the whole output survives, not just the last line. (fbcon_probe is the
++ * console's own probe routine, hence the _lines suffix.) */
++#define FBCON_PROBE_MAX 8
++static char fbcon_probe_lines[FBCON_PROBE_MAX][FBCON_LINE];
++static unsigned int fbcon_probe_lines_n;
++
+ static int
+ fbcon_stat_slot(const char *line, unsigned int len)
+ {
+@@ -1087,6 +1094,15 @@
+ 			    (unsigned char)line[col]);
+ 		}
+ 	}
++	for (unsigned int p = 0; p < fbcon_probe_lines_n; p++) {
++		const char *line = fbcon_probe_lines[p];
++
++		for (unsigned int col = 0; line[col] != 0 && col < fbcon_cols; col++) {
++			fbcon_glyph_at(col * 8 * FBCON_SCALE,
++			    (FBCON_RING + FBCON_SEL_MAX + FBCON_STAT_MAX + FBCON_CRASH_MAX + p) *
++			    16 * FBCON_SCALE, (unsigned char)line[col]);
++		}
++	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
+@@ -1133,6 +1149,12 @@
+ 					fbcon_sel_n++;
+ 				}
+ 			}
++			if (fbcon_cur_len >= 10 && __builtin_memcmp(fbcon_cur, "SWEETPROBE", 10) == 0 &&
++			    fbcon_probe_lines_n < FBCON_PROBE_MAX) {
++				memcpy(fbcon_probe_lines[fbcon_probe_lines_n], fbcon_cur, fbcon_cur_len);
++				fbcon_probe_lines[fbcon_probe_lines_n][fbcon_cur_len] = 0;
++				fbcon_probe_lines_n++;
++			}
+ 			{
+ 				int slot = fbcon_stat_slot(fbcon_cur, fbcon_cur_len);
+ 
