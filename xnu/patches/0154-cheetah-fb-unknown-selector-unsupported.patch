@@ -1,0 +1,24 @@
+cheetah: answer unknown framebuffer selectors with kIOReturnUnsupported
+
+Observed on hardware 2026-11-09: backboardd calls IOMobileFramebufferUserClient
+selectors 27/50/68/84/79 as well as 3/4/5/8, none of which the shim implements. The
+default case used to return kIOReturnSuccess with a zeroed structure, which tells the
+caller "your data is here and it is zero" instead of "not supported". IOKit's own
+convention for a user client method without a handler is kIOReturnUnsupported (read
+from IOUserClient::externalMethod's dispatch path), and a client uses its fallback path
+for that. No selector that the shim implements changes behaviour.
+
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -786,7 +786,11 @@
+ 		}
+ 		break;
+ 	case kSweetFBSwapWait:
++		break;
+ 	default:
++		/* Unknown selector: unsupported, not success. A client that asks for something
++		 * we never answer must be able to tell (backboardd asks 27/50/68/84/79). */
++		ret = kIOReturnUnsupported;
+ 		break;
+ 	}
+ 

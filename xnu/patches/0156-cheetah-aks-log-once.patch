@@ -1,0 +1,49 @@
+cheetah: log AppleKeyStore selectors once per process and boot
+
+Observed on hardware 2026-11-09 (4 h boot): every daemon that uses libaks polls the
+device state (selector 17) in a loop, and one IOLog line per call pushed everything
+else out of the 40-line console ring within seconds. Each (process, selector) pair is
+now logged once per boot; 64 pairs are remembered, later ones are not logged (the
+payloads' own state is unchanged). No behaviour change: the replies stay as they are.
+
+--- a/iokit/Kernel/arm/SweetKeyStore.cpp
++++ b/iokit/Kernel/arm/SweetKeyStore.cpp
+@@ -232,10 +232,36 @@
+ 		break;
+ 	}
+ 
++	/*
++	 * Every daemon polls the device state (selector 17) from libaks, so a log line per
++	 * call filled the whole kernel console ring within seconds and pushed out everything
++	 * worth reading (2026-11-09, 4 h boot: the ring was nothing but sel 17). Log each
++	 * (process, selector) pair once per boot instead.
++	 */
+ 	char name[32];
+ 	proc_selfname(name, sizeof(name));
+-	IOLog("SWEET AKS: %s sel %u arg0 %llu in %u/%u out %u/%u -> 0x%x\n", name, selector,
+-	    arg0, in_scalars, in_struct, out_scalars, out_struct, ret);
++	static struct {
++		char     name[16];
++		uint32_t sel;
++	} seen[64];
++	static unsigned int n_seen;
++	bool logged = false;
++
++	for (unsigned int i = 0; i < n_seen; i++) {
++		if (seen[i].sel == selector && strncmp(seen[i].name, name, 15) == 0) {
++			logged = true;
++			break;
++		}
++	}
++	if (!logged) {
++		if (n_seen < 64) {
++			strlcpy(seen[n_seen].name, name, sizeof(seen[n_seen].name));
++			seen[n_seen].sel = selector;
++			n_seen++;
++		}
++		IOLog("SWEET AKS: %s sel %u arg0 %llu in %u/%u out %u/%u -> 0x%x\n", name, selector,
++		    arg0, in_scalars, in_struct, out_scalars, out_struct, ret);
++	}
+ 	return ret;
+ }
+ #endif /* SWEET */

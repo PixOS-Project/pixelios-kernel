@@ -1,0 +1,27 @@
+cheetah: log the framebuffer selector arguments and results
+
+Observed on hardware 2026-11-09: the selector log printed the argument sizes only, so
+`sel 3 in 2/0 out 1/0 -> 0x0` did not say which surface geometry backboardd asks for.
+With the values it does: `sel 3 ... [49155 0] i[1125 2436]` shows the client asking for
+a 1125x2436 surface while the shim hands out the 1440x3120 panel surface (that
+difference is the next open question, not addressed here). Read-only diagnostic:
+one line per selector per boot (sweet_fb_logged), no behaviour change.
+
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -802,9 +806,13 @@
+ 		}
+ 		char name[32];
+ 		proc_selfname(name, sizeof(name));
+-		IOLog("SWEET FB: %s sel %u in %u/%u out %u/%u -> 0x%x\n", name, selector,
++		IOLog("SWEET FB: %s sel %u in %u/%u out %u/%u -> 0x%x [%llu %llu] i[%llu %llu]\n", name, selector,
+ 		    args->scalarInputCount, args->structureInputSize,
+-		    args->scalarOutputCount, args->structureOutputSize, ret);
++		    args->scalarOutputCount, args->structureOutputSize, ret,
++		    (unsigned long long)(args->scalarOutputCount > 0 ? args->scalarOutput[0] : 0),
++		    (unsigned long long)(args->scalarOutputCount > 1 ? args->scalarOutput[1] : 0),
++		    (unsigned long long)(args->scalarInputCount > 0 ? args->scalarInput[0] : 0),
++		    (unsigned long long)(args->scalarInputCount > 1 ? args->scalarInput[1] : 0));
+ 	}
+ 	return ret;
+ }
