@@ -1,0 +1,113 @@
+cheetah: log every presented layer and whether it holds pixels
+
+Observed on hardware 2026-11-09: the presented layer 0 surface is always all zero
+(`SWEET FB: content #0 ... nonzero 0/4096`) while the window server keeps swapping, and the
+renderer probe measured that neither Metal nor ES3 is available, so CoreAnimation can only
+be on its CPU path. The open question is whether that path draws into a different surface at
+all.
+
+This logs a one-line summary of every presented layer - id, size and a 32x32 non-zero sample
+("unk" when the surface is not in this kernel's table) - every 30th present, only when the
+summary changes, and pins it ("SWEET LAY") so a photo shows it. Read-only.
+
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -468,6 +468,30 @@
+ 	}
+ }
+ 
++static uint32_t
++sweet_fb_layer_nonzero(SweetSurface *s)
++{
++	uint32_t nz = 0;
++
++	if (s == NULL || s->kernelAddress() == 0 || s->memory == NULL ||
++	    s->elementWidth != 1 || s->elementHeight != 1 || s->width < 32 || s->height < 32) {
++		return 0;
++	}
++	if ((uint64_t)s->offset + (uint64_t)s->height * s->bytesPerRow > s->memory->getLength()) {
++		return 0;
++	}
++	for (uint32_t gy = 0; gy < 32; gy++) {
++		const uint8_t *row = (const uint8_t *)(s->kernelAddress() + s->offset +
++		    (uint64_t)((uint64_t)gy * (s->height - 1) / 31) * s->bytesPerRow);
++		for (uint32_t gx = 0; gx < 32; gx++) {
++			uint32_t px;
++			memcpy(&px, row + (uint64_t)((uint64_t)gx * (s->width - 1) / 31) * 4, 4);
++			nz += (px != 0);
++		}
++	}
++	return nz;
++}
++
+ void
+ AppleCLCD::present(const uint8_t *rec)
+ {
+@@ -484,6 +508,18 @@
+ 		}
+ 	}
+ 
++	/*
++	 * Layer summary (0163): every presented layer with its id, size and a non-zero pixel
++	 * count, so a surface that does hold content is visible even when layer 0 is black.
++	 * Sampled every 30th present and logged on change only.
++	 */
++	static uint32_t lay_tick, lay_logged;
++	static char lay_last[192];
++	char lay[192];
++	unsigned int laylen = 0;
++	bool lay_due = ((lay_tick++ % 30) == 0);
++
++	lay[0] = 0;
+ 	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
+ 		uint32_t id = get32(rec, 0x54 + 4 * layer);
+ 		const uint8_t *a = rec + 0x64 + 16 * layer;
+@@ -496,6 +532,16 @@
+ 			continue;
+ 		}
+ 		SweetSurface *s = sweet_surface_copy(id);
++		if (lay_due) {
++			int n = snprintf(lay + laylen, sizeof(lay) - laylen, "%sid%u %s%ux%u nz%u",
++			    laylen != 0 ? " | " : "", id, s != NULL ? "" : "unk ",
++			    s != NULL ? s->width : 0, s != NULL ? s->height : 0,
++			    sweet_fb_layer_nonzero(s));
++
++			if (n > 0 && (unsigned int)n < sizeof(lay) - laylen) {
++				laylen += (unsigned int)n;
++			}
++		}
+ 		if (sweet_fb_swaps_logged < 16) {
+ 			sweet_fb_swaps_logged++;
+ 			IOLog("SWEET FB: swap %u layer %u surface %u %ux%u fmt 0x%x bpr %u a %d,%d %ux%u b %d,%d %dx%d\n",
+@@ -637,6 +683,12 @@
+ 		s->release();
+ 	}
+ 
++	if (lay_due && laylen != 0 && strcmp(lay, lay_last) != 0 && lay_logged < 200) {
++		lay_logged++;
++		strlcpy(lay_last, lay, sizeof(lay_last));
++		IOLog("SWEET LAY: %s\n", lay);
++	}
++
+ 	/* UI as the background, kernel log on top (sweetfblog=1). */
+ 	sweet_fb_overlay();
+ }
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -983,7 +983,7 @@
+ /* Status lines are pinned one slot per topic and always show the latest value: on a long
+  * unattended run the ring scrolls away within minutes, and these are the lines that say
+  * whether the UI still swaps frames and whether those frames are empty. */
+-#define FBCON_STAT_MAX 5
++#define FBCON_STAT_MAX 6
+ static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
+ static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
+ static const struct {
+@@ -995,6 +995,7 @@
+ 	{ "SWEET FB: swap", 14 },
+ 	{ "SWEET FB: AppleCLCD", 20 },
+ 	{ "SWEET JETSAM", 12 },
++	{ "SWEET LAY", 10 },
+ };
+ 
+ /* The renderer probe prints a fixed set of lines once, early in the boot; the ring has
