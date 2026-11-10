@@ -1,0 +1,22 @@
+cheetah: include the layer mask in the SWEET LAY summary
+
+Observed on hardware 2026-11-10: the summary lists one layer (id2/id3, 1125x2436, opaque
+black) but an id list alone cannot tell "the record enables only one layer" from "three more
+layers are disabled". The summary now starts with the record's mask, e.g. "mask0x1 id2 ...",
+which says exactly which of the four layer slots CoreAnimation hands the display. Read-only.
+
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -530,6 +530,12 @@
+ 	bool lay_due = ((lay_tick++ % 30) == 0);
+ 
+ 	lay[0] = 0;
++	if (lay_due) {
++		/* The mask says which of the four layer slots the record enables: an id-only
++		 * summary cannot tell "no second layer" from "disabled second layer". */
++		snprintf(lay, sizeof(lay), "mask0x%x ", mask);
++		laylen = (unsigned int)__builtin_strlen(lay);
++	}
+ 	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
+ 		uint32_t id = get32(rec, 0x54 + 4 * layer);
+ 		const uint8_t *a = rec + 0x64 + 16 * layer;
