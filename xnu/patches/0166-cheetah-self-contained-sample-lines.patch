@@ -1,0 +1,54 @@
+cheetah: make every sample line self-contained (slide inside the line)
+
+Observed on hardware 2026-11-10: the SMP block printed a header line ("SMP <proc> slide ...
+mh ...") followed by per-thread lines, and once the ring/photo lost the header the thread
+addresses could not be resolved (tools/symbolicate-cache.py needs the slide of that process).
+The header line is gone; every thread line now starts
+"SMP <proc> t<N> slide 0x... pc 0x... lr 0x... bt ...", so one pinned line is enough to name
+the function. The backtrace is capped at 6 frames to keep the line in the ring's 96 columns,
+and "SMP " gets its own pinned status slot.
+
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1025,7 +1025,8 @@
+ 		slide = sr->sr_slide;
+ 		vm_shared_region_deallocate(sr);
+ 	}
+-	printf("SMP %s[%d] slide 0x%llx mh 0x%llx\n", name, pid, slide, task->mach_header_vm_address);
++	/* No separate header line: every thread line carries the slide, so a single pinned line
++	 * is self-contained for tools/symbolicate-cache.py (0166). */
+ 
+ 	task_lock(task);
+ 	queue_iterate(&task->threads, thread, thread_t, task_threads) {
+@@ -1038,9 +1039,9 @@
+ 			continue;
+ 		}
+ 		fp = get_saved_state_fp(ss);
+-		n = snprintf(line, sizeof(line), "SMP %s t%d pc 0x%llx lr 0x%llx sp 0x%llx bt", name, tn++,
+-		    get_saved_state_pc(ss), get_saved_state_lr(ss), get_saved_state_sp(ss));
+-		for (int i = 0; i < 16 && fp != 0 && (fp & 7) == 0 && n < (int)sizeof(line) - 20; i++) {
++		n = snprintf(line, sizeof(line), "SMP %s t%d slide 0x%llx pc 0x%llx lr 0x%llx bt",
++		    name, tn++, slide, get_saved_state_pc(ss), get_saved_state_lr(ss));
++		for (int i = 0; i < 6 && fp != 0 && (fp & 7) == 0 && n < (int)sizeof(line) - 20; i++) {
+ 			uint64_t frame[2];
+ 			if (vm_map_read_user(map, fp, frame, sizeof(frame)) != KERN_SUCCESS) {
+ 				break;
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -983,7 +983,7 @@
+ /* Status lines are pinned one slot per topic and always show the latest value: on a long
+  * unattended run the ring scrolls away within minutes, and these are the lines that say
+  * whether the UI still swaps frames and whether those frames are empty. */
+-#define FBCON_STAT_MAX 6
++#define FBCON_STAT_MAX 7
+ static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
+ static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
+ static const struct {
+@@ -996,6 +996,7 @@
+ 	{ "SWEET FB: AppleCLCD", 19 },
+ 	{ "SWEET JETSAM", 12 },
+ 	{ "SWEET LAY", 9 },
++	{ "SMP ", 4 },
+ };
+ 
+ /* The renderer probe prints a fixed set of lines once, early in the boot; the ring has
