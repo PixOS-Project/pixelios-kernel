@@ -1,0 +1,26 @@
+cheetah: pin the sweetlog output
+
+sweetprobe proved the channel works, but sweetlog's lines never showed: either /usr/bin/log is
+missing in the root image (the tool then writes "SWEETLOG: cannot exec /usr/bin/log") or
+log stream produced nothing. Both messages are early in the boot and had scrolled out of the
+40-line ring, so SWEETLOG now has its own pinned status slot.
+
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -983,7 +983,7 @@
+ /* Status lines are pinned one slot per topic and always show the latest value: on a long
+  * unattended run the ring scrolls away within minutes, and these are the lines that say
+  * whether the UI still swaps frames and whether those frames are empty. */
+-#define FBCON_STAT_MAX 8
++#define FBCON_STAT_MAX 9
+ static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
+ static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
+ static const struct {
+@@ -998,6 +998,7 @@
+ 	{ "SWEET LAY", 9 },
+ 	{ "SMP ", 4 },
+ 	{ "SWEET FB: display", 17 },
++	{ "SWEETLOG", 8 },
+ };
+ 
+ /* The renderer probe prints a fixed set of lines once, early in the boot; the ring has
