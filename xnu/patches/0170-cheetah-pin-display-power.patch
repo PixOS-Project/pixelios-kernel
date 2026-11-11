@@ -1,0 +1,27 @@
+cheetah: pin the display power line
+
+Observed on hardware 2026-11-11: after the boot the panel goes black a while later and no new
+lines are drawn. The kernel fades and stops drawing when the window server asks for
+"display off" (selector 12), which is normal idle behaviour - but with the panel dark a photo
+cannot tell that apart from a stall. The "SWEET FB: display off/on" line now has its own pinned
+status slot, so the next boot shows whether and when the UI switches the panel off.
+
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -983,7 +983,7 @@
+ /* Status lines are pinned one slot per topic and always show the latest value: on a long
+  * unattended run the ring scrolls away within minutes, and these are the lines that say
+  * whether the UI still swaps frames and whether those frames are empty. */
+-#define FBCON_STAT_MAX 7
++#define FBCON_STAT_MAX 8
+ static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
+ static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
+ static const struct {
+@@ -997,6 +997,7 @@
+ 	{ "SWEET JETSAM", 12 },
+ 	{ "SWEET LAY", 9 },
+ 	{ "SMP ", 4 },
++	{ "SWEET FB: display", 17 },
+ };
+ 
+ /* The renderer probe prints a fixed set of lines once, early in the boot; the ring has
