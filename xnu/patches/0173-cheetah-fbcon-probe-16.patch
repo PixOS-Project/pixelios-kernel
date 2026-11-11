@@ -1,0 +1,19 @@
+cheetah: sixteen probe lines
+
+Observed on hardware 2026-11-11: the probe prints twelve lines before the new
+"SWEETPROBE: log stream child <pid>" (and any error from the exec), which fell off the end of
+the 12-line block - so the one line that says whether the SpringBoard log mirror started was
+never visible. Sixteen slots fit: 40 ring + 12 selector + 9 status + 15 crash + 16 probe = 92 of
+97 rows on cheetah.
+
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1005,7 +1005,7 @@
+  * scrolled past them long before anyone looks. Keep the first FBCON_PROBE_MAX of them:
+  * append-only, so the whole output survives, not just the last line. (fbcon_probe is the
+  * console's own probe routine, hence the _lines suffix.) */
+-#define FBCON_PROBE_MAX 12
++#define FBCON_PROBE_MAX 16
+ static char fbcon_probe_lines[FBCON_PROBE_MAX][FBCON_LINE];
+ static unsigned int fbcon_probe_lines_n;
+ 
