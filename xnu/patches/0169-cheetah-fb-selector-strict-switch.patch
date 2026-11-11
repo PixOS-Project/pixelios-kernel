@@ -1,0 +1,41 @@
+cheetah: make the unknown-selector answer a boot-arg choice (bluejay parity)
+
+ios-bluejay, which reaches the real lock screen on the Pixel 6a with the same 20H392 userland
+and software rendering, accepts unknown IOMobileFramebuffer selectors (kIOReturnSuccess with
+zeroed outputs; its patch 0046: "Everything else is accepted and logged once"). Patch 0154
+changed ours to kIOReturnUnsupported, and that answer was only ever combined with the old
+(1440x3120) geometry, so the proven combination was never tested here.
+
+Default is now bluejay's behaviour; sweetfb_strict=1 restores 0154's kIOReturnUnsupported.
+
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -855,12 +855,24 @@
+ 		break;
+ 	case kSweetFBSwapWait:
+ 		break;
+-	default:
+-		/* Unknown selector: unsupported, not success. A client that asks for something
+-		 * we never answer must be able to tell (backboardd asks 27/50/68/84/79). */
+-		ret = kIOReturnUnsupported;
++	default: {
++		/*
++		 * Unknown selector (backboardd asks 27/50/68/84/79): accept and zero-fill, which
++		 * is what ios-bluejay does and what its lock-screen image runs with. Patch 0154
++		 * answered kIOReturnUnsupported instead; that combination was never run with the
++		 * iPhone X geometry of 0165, so it stays reachable behind sweetfb_strict=1.
++		 */
++		static int strict = -1;
++
++		if (strict < 0) {
++			int v = 0;
++
++			strict = (PE_parse_boot_argn("sweetfb_strict", &v, sizeof(v)) && v != 0) ? 1 : 0;
++		}
++		ret = strict != 0 ? kIOReturnUnsupported : kIOReturnSuccess;
+ 		break;
+ 	}
++	}
+ 
+ 	for (uint32_t i = 0; i < args->scalarOutputCount; i++) {
+ 		args->scalarOutput[i] = i < outCount ? out[i] : 0;
