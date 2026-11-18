@@ -501,6 +501,7 @@ sweetusblog	patch:0075
 sweetwdt	patch:0175
 sweetwdt_hang	patch:0175
 sweetwdt_ms	patch:0175
+sweetwdt_stop	patch:0177
 syscall_rejection_mode	xnu
 task_exc_guard_default	xnu
 task_iomon_interval_secs	xnu
