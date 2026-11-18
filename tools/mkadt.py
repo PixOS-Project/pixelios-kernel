@@ -362,7 +362,14 @@ if __name__ == '__main__':
     parser.add_argument('--highmem', action='store_true')
     parser.add_argument('--no-ufs', action='store_true', help='omit the /sweet-ufs node (no root device yet: the UFS driver must not probe)')
     parser.add_argument('--board', choices=BOARDS, default='sweet')
+    parser.add_argument('--allow-no-product', action='store_true',
+                        help='build a phone ADT without the /product node (SpringBoard then aborts in a loop, '
+                             'observed on cheetah 2026-11-18); default: refuse when research/ipsw-x/d22ap.adt is missing')
     args = parser.parse_args()
+    if args.board != 'sweet' and not args.qemu and not os.path.exists(D22AP_ADT) and not args.allow_no_product:
+        raise SystemExit(f'{D22AP_ADT} missing: without /product SpringBoard aborts in a loop and the screen stays black '
+                         '(device/google/cheetah/docs/SESSION-2026-11-18.md section 4). Extract it (docs/REQUIREMENTS.md) '
+                         'or pass --allow-no-product.')
     root = build(qemu=args.qemu, highmem=args.highmem, board=args.board, no_ufs=args.no_ufs)
     blob = adt.serialize(root)
     open(args.output, 'wb').write(blob)
