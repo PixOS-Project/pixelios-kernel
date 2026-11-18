@@ -672,6 +672,62 @@ static void key_probe(void)
 }
 #endif
 
+#if defined(PIN_PROBE) && SOC_GS201
+/* Read-only survey of the pin banks the touch controller uses (gs201). Captured cheetah DT
+ * (device/google/cheetah/hardware/kernel-devicetree.dts): touchscreen@0 on spi@10D10000
+ * (synaptics,tcm-spi, l. 16572-16640); ts-irq = gpa7-0 (l. 6504), ts-reset = gpp23-2 (l. 10460),
+ * SPI pins gpp20-0..3 function 3 / CS function 1 (l. 10298-10403), ap2aoc-spi-sel = gph1-0
+ * (l. 14355). Banks: gpa* in pinctrl@180E0000/@180D0000, gpp20..27 in pinctrl@10C40000,
+ * gph0/1 in pinctrl@11840000. Bank offsets are not in the DT, so CON (+0) and DAT (+4) of the
+ * first banks of each controller (0x20 apart, the layout measured for the volume keys) are printed,
+ * then the DAT words are watched for 10 s for any change (the touch IRQ line). Nothing is written
+ * but the watchdog keepalive. A PERIC1/HSI1 block whose clock is off can stall the bus instead of
+ * faulting; the armed watchdog then resets the phone, which is itself the answer. */
+static const struct { uintptr_t base; unsigned banks; } pp_ctl[] = {
+	{ 0x180E0000UL, 8 }, { 0x180D0000UL, 8 }, { 0x10C40000UL, 8 }, { 0x11840000UL, 2 },
+};
+#define PP_N (sizeof pp_ctl / sizeof pp_ctl[0])
+
+static void pin_probe(void)
+{
+	uint32_t base[PP_N][8], chg[PP_N][8];
+	for (unsigned c = 0; c < PP_N; c++) {
+		con_hex("PINPROBE controller", (uint32_t)pp_ctl[c].base);
+		for (unsigned b = 0; b < pp_ctl[c].banks; b++) {
+			uintptr_t pa = pp_ctl[c].base + b * 0x20u;
+			uint32_t con = 0xdeadbeef, dat = 0xdeadbeef;
+			int ok = try_read32(pa, &con) && try_read32(pa + 4u, &dat);
+			base[c][b] = dat;
+			chg[c][b] = 0;
+			con_hex2(ok ? "PINPROBE bank" : "PINPROBE FAULT", "pa=", (uint32_t)pa, "con=", con);
+			con_hex2("PINPROBE      ", "pa=", (uint32_t)pa, "dat=", dat);
+		}
+	}
+	for (unsigned t = 0; t < 500; t++) {		/* 500 x 20 ms = 10 s */
+		for (unsigned c = 0; c < PP_N; c++)
+			for (unsigned b = 0; b < pp_ctl[c].banks; b++) {
+				uint32_t dat = 0;
+				if (try_read32(pp_ctl[c].base + b * 0x20u + 4u, &dat))
+					chg[c][b] |= dat ^ base[c][b];
+			}
+		if ((t % 50) == 0) {
+#if defined(WDT_ARMED) && defined(WDT_CL0_BASE)
+			volatile uint32_t *wdt = (volatile uint32_t *)WDT_CL0_BASE;
+			uint32_t wcon = wdt[0], wdat = wdt[1];
+			if ((wcon & (1u << 5)) && wdat != 0 && wdat != 0xffffffffu)
+				wdt[2] = wdat;
+#endif
+		}
+		wait_ticks(counter_freq() / 50);
+	}
+	for (unsigned c = 0; c < PP_N; c++)
+		for (unsigned b = 0; b < pp_ctl[c].banks; b++)
+			if (chg[c][b])
+				con_hex2("PINPROBE changed", "pa=", (uint32_t)(pp_ctl[c].base + b * 0x20u), "bits=", chg[c][b]);
+	con_str("PINPROBE", "done");
+}
+#endif
+
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
@@ -755,6 +811,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	report_watchdog_measure("WDT CL1", &wdt_cl1);
 #if defined(KEY_PROBE) && SOC_GS201
 	key_probe();
+#endif
+#if defined(PIN_PROBE) && SOC_GS201
+	pin_probe();
 #endif
 #if SOC_GS201
 	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base

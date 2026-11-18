@@ -374,8 +374,8 @@ def c_header(board: str) -> str:
                   "PSTORE_CONSOLE_SIZE": "pstore_console_size"})
     lines = ["/* Generated from tools/boards.py; do not edit. */", "#pragma once"]
     for macro, key in names.items():
-        if key in ("pstore_base", "pstore_size", "pstore_console_size") and key not in values:
-            continue
+        if key in ("pstore_base", "pstore_size", "pstore_console_size", "usb_base") and key not in values:
+            continue        # optional: sweet (sm7150) has no usb_base; shim/usbprobe.h falls back without it
         value = 8 if key == "cpu_count" else values[key]
         lines.append(f"#define {macro} {value}" if key == "cpu_count" else f"#define {macro} {value:#x}UL")
     for i, mpidr in enumerate(values["cpu_mpidrs"]):
