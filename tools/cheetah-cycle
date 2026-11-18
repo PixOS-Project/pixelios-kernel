@@ -1,0 +1,43 @@
+#!/bin/bash
+# One unattended cheetah (Pixel 7 Pro) test cycle, phone in fastboot at start and at the end:
+#   re-flash the root (userdata) -> fastboot boot IMG -> capture the USB console -> the kernel stops
+#   petting the watchdog (boot-arg sweetwdt_stop=N, xnu patch 0177) -> watchdog reset -> recovery ->
+#   read ro.boot.bootreason -> adb reboot bootloader.
+#   tools/cheetah-cycle BOOT_IMG ROOT_IMG [--timeout S]     (S = seconds to wait for recovery, default 900)
+# The boot image must be a WDT_ARMED shim with sweetwdt_stop set, or the phone never comes back by itself.
+# Refuses any device whose product is not cheetah (AGENTS.md rule 2). The userdata flash is the
+# user's standing instruction (re-flash before every boot); it goes through tools/fflash-userdata.sh.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+img=${1:?usage: $0 BOOT_IMG ROOT_IMG [--timeout S]}; root=${2:?usage: $0 BOOT_IMG ROOT_IMG [--timeout S]}; shift 2
+timeout_s=900
+while [ $# -gt 0 ]; do case "$1" in --timeout) shift; timeout_s=${1:?} ;; *) echo "unknown arg $1" >&2; exit 2 ;; esac; shift; done
+[ -f "$img" ] && [ -f "$root" ] || { echo "REFUSED: missing $img or $root" >&2; exit 2; }
+serial=$(fastboot devices | awk 'NR==1 {print $1}')
+[ -n "$serial" ] || { echo "REFUSED: no phone in fastboot" >&2; exit 1; }
+prod=$(timeout 15 fastboot -s "$serial" getvar product 2>&1 | sed -n 's/^product: *//p' | head -1)
+[ "$prod" = cheetah ] || { echo "REFUSED: product='$prod' (wanted cheetah)" >&2; exit 1; }
+mkdir -p logs; stamp=$(date -u +%Y%m%dT%H%M%SZ); log=logs/cycle-$stamp.log
+echo "cycle $stamp: boot $img, root $root, usb log $log"
+tools/phone-lock run --owner cheetah-cycle --wait 60 -- bash -c "
+set -e
+tools/fflash-userdata.sh '$root' --yes-erase-userdata --board cheetah --force 2>&1 | grep -E '^(flash stats|flashed|REFUSED)'
+(timeout $((timeout_s + 120)) python3 tools/usb-log.py --timeout 120 capture --out '$log' >/dev/null 2>&1 &)
+fastboot -s '$serial' boot '$img' 2>&1 | tail -1
+"
+t0=$(date +%s)
+while :; do
+	el=$(( $(date +%s) - t0 ))
+	state=$(adb -s "$serial" get-state 2>/dev/null || true)
+	[ "$state" = recovery ] && break
+	[ $el -ge "$timeout_s" ] && { echo "RESULT: TIMEOUT no recovery after ${el}s (log $log)"; exit 1; }
+	sleep 5
+done
+echo "recovery after ${el}s"
+dev=$(adb -s "$serial" shell getprop ro.product.device 2>/dev/null | tr -d '\r')
+[ "$dev" = cheetah ] || { echo "REFUSED: recovery reports device '$dev'" >&2; exit 1; }
+echo "bootreason: $(adb -s "$serial" shell getprop ro.boot.bootreason 2>/dev/null | tr -d '\r')"
+adb -s "$serial" reboot bootloader
+for _ in $(seq 1 60); do fastboot devices | grep -q "$serial" && break; sleep 2; done
+fastboot devices | grep -q "$serial" || { echo "RESULT: FAIL not back in fastboot (log $log)"; exit 1; }
+echo "RESULT: PASS back in fastboot; $(wc -l < "$log") log lines in $log"
