@@ -526,3 +526,26 @@ The `aoc2ap-irq` pin (gpa8-7) has a pull-down ([DCOM]). The `ap2aoc-spi-sel` pin
 4. The cheetah firmware's actual touch report config: it comes from GET_TOUCH_REPORT_CONFIG at runtime.
 5. Whether ap2aoc drives a hardware mux, and the AOC behaviour when its firmware is not loaded.
 6. The power state left by the bootloader.
+
+---
+
+## Measured pin state as ABL leaves it (*observed on hardware* 2026-11-18, shim f2349fa `PIN_PROBE`, `logs/cycle-20261118T222012Z.log`)
+
+Read-only CON (+0) / DAT (+4) of the first banks (0x20 apart) of the four pin controllers; no read faulted, nothing hung.
+
+**Bank order (*guess*, two measurements support it):** banks sit in *numeric* order inside a controller, not in DT
+order. Both measured keys fit: gpa8 at 0x180E0040 (gpa6, gpa7, gpa8, gpa11) and gpa10 at 0x180D00E0
+(gpa0..gpa5, gpa9, gpa10). Under that assumption:
+
+| Signal (DT) | bank PA | CON | DAT | reading |
+|---|---|---|---|---|
+| ts-irq gpa7-0 | 0x180E0020 | 0x00000010 (pin 0 input) | 0x7 | IRQ high = idle (active low) |
+| ts-reset gpp23-2 | 0x10C40060 | 0x00000101 (pins 0, 2 output) | 0x0 | reset line driven **low**: chip held in reset (reset-on-state = 0) |
+| SPI gpp20-0..3 | 0x10C40000 | 0x00000000 | 0x8 | all inputs: SPI pins not muxed (Linux sets function 3, CS function 1) |
+| ap2aoc-spi-sel gph1-0 | 0x11840020 | 0x00110000 (pin 0 input) | 0x20 | reads low = AP side (*guess*: input, so nobody drives it) |
+
+So ABL leaves the touch IC in reset and the SPI pins unconfigured. Bringing it up needs, in this order (all *writes*,
+not done yet): verify the bank order once more (e.g. toggle-free check: read gpp23 CON after Linux-like config is
+known), make sure LDO25M/LDO26M are on (PMIC state unknown), mux gpp20 to SPI, drive gph1-0 low, release reset
+(gpp23-2 high, wait 200 ms), set up USI/SPI at 0x10D10000, then the 0x07 read to tell protocol v1 from v2 and IDENTIFY.
+Bank 0x180D0020 bit 0 (gpa1-0 under the same assumption) toggles on its own; it is unrelated to the keys.
