@@ -19,6 +19,9 @@ prod=$(timeout 15 fastboot -s "$serial" getvar product 2>&1 | sed -n 's/^product
 [ "$prod" = cheetah ] || { echo "REFUSED: product='$prod' (wanted cheetah)" >&2; exit 1; }
 mkdir -p logs; stamp=$(date -u +%Y%m%dT%H%M%SZ); log=logs/cycle-$stamp.log
 echo "cycle $stamp: boot $img, root $root, usb log $log"
+# A capture left over from an earlier run keeps the tty open and the new one records nothing
+# (seen 2026-11-18: cycle 20261118T205452Z had no log). End our own stale captures first.
+pkill -u "$(id -u)" -f 'tools/usb-log.py .*capture' 2>/dev/null && echo "ended a stale usb-log capture" || true
 tools/phone-lock run --owner cheetah-cycle --wait 60 -- bash -c "
 set -e
 tools/fflash-userdata.sh '$root' --yes-erase-userdata --board cheetah --force 2>&1 | grep -E '^(flash stats|flashed|REFUSED)'
@@ -34,10 +37,11 @@ while :; do
 	sleep 5
 done
 echo "recovery after ${el}s"
+[ -s "$log" ] || echo "WARNING: no USB log was captured ($log missing or empty)"
 dev=$(adb -s "$serial" shell getprop ro.product.device 2>/dev/null | tr -d '\r')
 [ "$dev" = cheetah ] || { echo "REFUSED: recovery reports device '$dev'" >&2; exit 1; }
 echo "bootreason: $(adb -s "$serial" shell getprop ro.boot.bootreason 2>/dev/null | tr -d '\r')"
 adb -s "$serial" reboot bootloader
 for _ in $(seq 1 60); do fastboot devices | grep -q "$serial" && break; sleep 2; done
 fastboot devices | grep -q "$serial" || { echo "RESULT: FAIL not back in fastboot (log $log)"; exit 1; }
-echo "RESULT: PASS back in fastboot; $(wc -l < "$log") log lines in $log"
+echo "RESULT: PASS back in fastboot; $( [ -f "$log" ] && wc -l < "$log" || echo 0) log lines in $log"
