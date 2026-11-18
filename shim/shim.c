@@ -175,7 +175,51 @@ struct wdt_state {
 	uint32_t after;
 	int read_ok;
 	int write_ok;
+	/* measure_watchdog(): read-only, before any write */
+	int meas_ok;
+	uint32_t m_wtcon, m_wtdat, m_cnt0, m_cnt1;
+	uint64_t m_dt;		/* generic-timer ticks between the two WTCNT reads */
 };
+
+/* Read-only: WTCON (+0), WTDAT (+4) and WTCNT (+8) twice, 100 ms apart on the generic timer, so the
+ * report gives the counter's real rate and the timeout the bootloader armed (WTDAT / rate). Offsets are
+ * the s3c2410 layout (torvalds drivers/watchdog/s3c2410_wdt.c, docs/research/05-fact-check.md); a
+ * counter that does not count down steadily shows that the layout does not hold on this SoC. */
+static void measure_watchdog(uintptr_t base, struct wdt_state *s)
+{
+	s->meas_ok = 0;
+	if (!base)
+		return;
+	uint64_t t0, t1;
+	if (!try_read32(base, &s->m_wtcon) || !try_read32(base + 4, &s->m_wtdat))
+		return;
+	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t0));
+	if (!try_read32(base + 8, &s->m_cnt0))
+		return;
+	wait_ticks(counter_freq() / 10);
+	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t1));
+	if (!try_read32(base + 8, &s->m_cnt1))
+		return;
+	s->m_dt = t1 - t0;
+	s->meas_ok = 1;
+}
+
+static void report_watchdog_measure(const char *label, const struct wdt_state *s)
+{
+	if (!s->meas_ok) {
+		con_str(label, "measure: read fault");
+		return;
+	}
+	con_hex2(label, "WTCON=", s->m_wtcon, "WTDAT=", s->m_wtdat);
+	con_hex2(label, "WTCNT0=", s->m_cnt0, "WTCNT1=", s->m_cnt1);
+	uint32_t rate = 0, timeout_s = 0;	/* WDT ticks per second; seconds from WTDAT reload to reset */
+	if (s->m_cnt0 > s->m_cnt1 && s->m_dt)
+		rate = (uint32_t)((uint64_t)(s->m_cnt0 - s->m_cnt1) * counter_freq() / s->m_dt);
+	if (rate)
+		timeout_s = s->m_wtdat / rate;
+	con_hex2(label, "rate/s=", rate, "timeout_s=", timeout_s);
+	con_hex2(label, "dt_ticks=", (uint32_t)s->m_dt, "remain_s=", rate ? s->m_cnt1 / rate : 0);
+}
 
 static void disable_bluejay_watchdog(uintptr_t base, struct wdt_state *s)
 {
@@ -564,6 +608,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	usb_gadget_start(dtb);
 #endif
 	struct wdt_state wdt_cl0 = {0}, wdt_cl1 = {0};
+	measure_watchdog(WDT_CL0_BASE, &wdt_cl0);
+	measure_watchdog(WDT_CL1_BASE, &wdt_cl1);
 #ifdef WDT_ARMED
 	/* Test builds (WDT_ARMED=1) leave the bootloader watchdogs running, so a hung
 	 * payload returns the phone to Android on its own - the expected end state
@@ -621,6 +667,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 	}
 	pstore_save();			/* checkpoint 1: earliest log */
+	report_watchdog_measure("WDT CL0", &wdt_cl0);
+	report_watchdog_measure("WDT CL1", &wdt_cl1);
 	report_bluejay_watchdog("WDT CL0", &wdt_cl0);
 	report_bluejay_watchdog("WDT CL1", &wdt_cl1);
 	decon_rearm_trigger();
