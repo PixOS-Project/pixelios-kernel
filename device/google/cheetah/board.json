@@ -55,5 +55,7 @@
   "xnu_ram": [
     "0x880000000",
     "0x13E000000"
-  ]
+  ],
+  "wdt_pet": 1,
+  "wdt_pet_note": "cluster-0 watchdog kept armed (WDT_ARMED shim) and petted by xnu patch 0175 (bsd/dev/sweet_wdt.c); ABL state measured 2026-11-18, see soc/google/gs201/soc.json watchdogs"
 }

@@ -166,6 +166,20 @@ const char *loader_boot(uintptr_t dtb)
 	}
 #endif
 
+#if defined(WDT_ARMED) && defined(WDT_CL0_BASE)
+	/* The bootloader left cluster-0's watchdog armed (~59 s, observed on cheetah 2026-11-18,
+	 * soc/google/gs201/soc.json): reload it once here so XNU starts with the full budget; from
+	 * then on bsd/dev/sweet_wdt.c pets it. Keepalive = WTCNT := WTDAT, the reload value read
+	 * back from the register itself (s3c2410_wdt.c keepalive). */
+	{
+		volatile uint32_t *wdt = (volatile uint32_t *)WDT_CL0_BASE;
+		uint32_t con = wdt[0], dat = wdt[1];
+		if ((con & (1u << 5)) && dat != 0 && dat != 0xffffffffu) {
+			wdt[2] = dat;
+			con_hex2("WDT CL0 reloaded before jump", "WTDAT=", dat, "WTCNT=", wdt[2]);
+		}
+	}
+#endif
 	/* Everything was written with the MMU and caches off; drop any stale I-cache lines too. */
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
 	((xnu_entry_t)entry_pa)(ba_pa);

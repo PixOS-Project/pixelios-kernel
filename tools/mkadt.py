@@ -271,6 +271,13 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
     # bsd/dev/sweet_keys_gs101.c (patch 0087): the three buttons as GPIO DAT words. 'keys' = (sweet_hid_key index,
     # physical address of the bank's DAT register, pin) per key; board.json key_pins names bank, bank offset, pin,
     # soc.json gpio_alive_dat_off the DAT offset. Only boards that define key_pins get the node.
+    # bsd/dev/sweet_wdt.c (patch 0175): the cluster-0 watchdog the shim leaves armed in WDT_ARMED builds; only boards
+    # whose board.json sets wdt_pet get it. Base from soc.json watchdog_bases (CL0); 0x100-byte window (iomem.txt).
+    wdt = node('sweet-wdt', [
+        ph(),
+        ('compatible', cstr('google,gs201-wdt-keepalive')),
+        ('reg', u64(config['watchdog_bases'][0], 0x100)),
+    ]) if config.get('wdt_pet') and 'watchdog_bases' in config and not qemu else None
     keys = node('sweet-keys', [
         ph(),
         ('compatible', cstr('google,gs101-gpio-keys')),
@@ -344,7 +351,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([keys] if keys else []) + ([touch] if touch else []))
+    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []))
 
 
 if __name__ == '__main__':

@@ -1,0 +1,205 @@
+cheetah: keep the bootloader's cluster-0 watchdog and pet it from a kernel thread
+
+New bsd/dev/sweet_wdt.c, started from SweetPlatformExpert::start next to
+sweet_restart_start. Only active with the ADT node /sweet-wdt (boards with
+board.json wdt_pet, today cheetah) and a shim built with WDT_ARMED, which leaves
+the watchdog armed and reloads it once before the jump.
+
+Facts (observed on hardware 2026-11-18, shim 8db23da, gs201/soc.json): ABL
+arms CL0 at WTCON 0x0001AF39, WTDAT 0xFFAF, 1097 ticks/s = ~59 s; the s3c2410
+layout holds. A pet writes WTCNT := WTDAT read back from the register.
+
+Boot-args: sweetwdt=0 (stop it instead), sweetwdt_ms (period, 1000..20000,
+default 5000), sweetwdt_hang=N (test: interrupts off after N s, a reset must
+follow). Not yet run on hardware.
+
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -108,6 +108,7 @@
+ bsd/dev/sweet_devoverlay.c		standard
+ bsd/dev/sweet_qr.c			standard
+ bsd/dev/sweet_restart.c			standard
++bsd/dev/sweet_wdt.c			standard
+ bsd/dev/sweet_qrcodegen.c		standard
+ bsd/dev/sweet_qrstream.c		standard
+ bsd/dev/sweet_qrz.c		standard
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -11,6 +11,7 @@
+ #include <IOKit/IOLib.h>
+ 
+ extern "C" void sweet_restart_start(void);   /* bsd/dev/sweet_restart.c */
++extern "C" void sweet_wdt_start(void);       /* bsd/dev/sweet_wdt.c */
+ 
+ class SweetPlatformExpert : public IODTPlatformExpert {
+ 	OSDeclareDefaultStructors(SweetPlatformExpert);
+@@ -32,6 +33,7 @@
+ 		return false;
+ 	}
+ 	sweet_restart_start();
++	sweet_wdt_start();
+ 	registerService();
+ 	IOLog("SWEET: platform expert registered\n");
+ 	return true;
+--- /dev/null
++++ b/bsd/dev/sweet_wdt.c
+@@ -0,0 +1,159 @@
++/*
++ * SWEET watchdog keepalive (cheetah): keep the cluster-0 hardware watchdog that the bootloader
++ * armed, and reload it from a kernel thread, so a kernel that stops scheduling (deadlock with
++ * interrupts off, panic, hung CPU) resets the phone by itself while a progressing boot never does.
++ *
++ * Facts this relies on (soc/google/gs201/soc.json, gs201-facts.md):
++ *  - observed on hardware 2026-11-18 (shim 8db23da): ABL leaves CL0 at WTCON 0x0001AF39 (ENABLE
++ *    bit 5, RSTEN bit 0), WTDAT 0xFFAF, counting down at 1097 ticks/s = ~59 s to reset;
++ *  - layout WTCON +0x0, WTDAT +0x4, WTCNT +0x8 (s3c2410_wdt.c, confirmed for CL0 by that run);
++ *  - keepalive is WTCNT := reload value (s3c2410wdt_keepalive); the value written is WTDAT as
++ *    read back from the register, never a constant of ours.
++ * The node /sweet-wdt (tools/mkadt.py) exists only on boards whose board.json sets wdt_pet; the
++ * shim keeps the watchdog armed only in WDT_ARMED builds. Without both this file does nothing.
++ *
++ * Boot-args: sweetwdt=0 stops the watchdog instead (clears ENABLE and RSTEN, as the shim does in
++ * normal builds); sweetwdt_ms=N pet period (default 5000, clamped to 1000..20000 so it stays far
++ * below the measured 59 s); sweetwdt_hang=N test hook: after N s the pet thread disables
++ * interrupts on its CPU and spins, so the hardware reset must follow within ~59 s.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <kern/sched_prim.h>
++#include <kern/clock.h>
++#include <mach/mach_time.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <libkern/libkern.h>
++#include <stdint.h>
++
++extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
++extern void thread_deallocate(thread_t);
++extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   /* osfmk/arm/machine_routines.h, XNU-private (as sweet_gpu_gs101.c) */
++
++#define WDT_WTCON       0x0u
++#define WDT_WTDAT       0x4u
++#define WDT_WTCNT       0x8u
++#define WDT_EN          (1u << 5)
++#define WDT_RSTEN       (1u << 0)
++
++static volatile uint32_t *sweet_wdt;
++static uint32_t sweet_wdt_period_ms = 5000;
++static uint32_t sweet_wdt_hang_s;
++static int sweet_wdt_chan;
++
++static inline uint32_t
++wdt_rd(uint32_t off)
++{
++	return sweet_wdt[off / 4];
++}
++
++static inline void
++wdt_wr(uint32_t off, uint32_t v)
++{
++	sweet_wdt[off / 4] = v;
++}
++
++/* Returns the reload value written, 0 if the watchdog is no longer armed (then nothing is written). */
++static uint32_t
++sweet_wdt_pet(void)
++{
++	uint32_t con = wdt_rd(WDT_WTCON), dat = wdt_rd(WDT_WTDAT);
++
++	if ((con & WDT_EN) == 0 || dat == 0 || dat == 0xffffffffu) {
++		return 0;
++	}
++	wdt_wr(WDT_WTCNT, dat);
++	return dat;
++}
++
++static void
++sweet_wdt_thread(void *arg __unused, wait_result_t wr __unused)
++{
++	uint64_t start = mach_absolute_time(), hang_at = 0;
++	uint32_t n = 0;
++
++	if (sweet_wdt_hang_s) {
++		uint64_t d;
++		nanoseconds_to_absolutetime((uint64_t)sweet_wdt_hang_s * NSEC_PER_SEC, &d);
++		hang_at = start + d;
++	}
++	for (;;) {
++		uint32_t before = wdt_rd(WDT_WTCNT);
++		uint32_t dat = sweet_wdt_pet();
++		if (dat == 0) {
++			printf("SWEET WDT: watchdog no longer armed (WTCON 0x%08x), pet thread stops\n", wdt_rd(WDT_WTCON));
++			return;
++		}
++		if (n < 3 || (n % 60) == 0) {
++			printf("SWEET WDT: pet %u WTCNT 0x%04x -> 0x%04x\n", n, before, dat);
++		}
++		n++;
++		if (hang_at && mach_absolute_time() >= hang_at) {
++			printf("SWEET WDT: sweetwdt_hang: interrupts off and spinning, expect a reset within ~59 s\n");
++			(void)ml_set_interrupts_enabled(FALSE);
++			for (;;) {
++				__asm__ volatile ("" ::: "memory");
++			}
++		}
++		assert_wait_timeout((event_t)&sweet_wdt_chan, THREAD_UNINT, sweet_wdt_period_ms, 1000 * NSEC_PER_USEC);
++		(void)thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
++/* Called once from SweetPlatformExpert::start(). Silent no-op on boards without /sweet-wdt. */
++void
++sweet_wdt_start(void)
++{
++	static int started;
++	DTEntry node;
++	uint64_t const *reg = NULL;
++	unsigned int size = 0;
++	uint32_t on = 1, v;
++	uint32_t con, dat, cnt;
++	thread_t thread;
++
++	if (started) {
++		return;
++	}
++	started = 1;
++	if (SecureDTLookupEntry(NULL, "/sweet-wdt", &node) != kSuccess ||
++	    SecureDTGetProperty(node, "reg", (void const **)&reg, &size) != kSuccess || size < 16) {
++		return;
++	}
++	sweet_wdt = (volatile uint32_t *)ml_io_map((vm_offset_t)reg[0], (vm_size_t)reg[1]);
++	if (sweet_wdt == NULL) {
++		printf("SWEET WDT: ml_io_map(0x%llx) failed\n", reg[0]);
++		return;
++	}
++	(void)PE_parse_boot_argn("sweetwdt", &on, sizeof(on));
++	if (PE_parse_boot_argn("sweetwdt_ms", &v, sizeof(v))) {
++		sweet_wdt_period_ms = v < 1000 ? 1000 : (v > 20000 ? 20000 : v);
++	}
++	(void)PE_parse_boot_argn("sweetwdt_hang", &sweet_wdt_hang_s, sizeof(sweet_wdt_hang_s));
++
++	con = wdt_rd(WDT_WTCON);
++	dat = wdt_rd(WDT_WTDAT);
++	cnt = wdt_rd(WDT_WTCNT);
++	printf("SWEET WDT: CL0 0x%llx WTCON 0x%08x WTDAT 0x%08x WTCNT 0x%08x\n", reg[0], con, dat, cnt);
++	if ((con & WDT_EN) == 0) {
++		printf("SWEET WDT: not armed (shim built without WDT_ARMED), nothing to pet\n");
++		return;
++	}
++	if (!on) {
++		wdt_wr(WDT_WTCON, con & ~(WDT_EN | WDT_RSTEN));
++		printf("SWEET WDT: sweetwdt=0: stopped, WTCON now 0x%08x\n", wdt_rd(WDT_WTCON));
++		return;
++	}
++	if (sweet_wdt_pet() == 0) {
++		printf("SWEET WDT: implausible WTDAT 0x%08x, leaving it alone\n", dat);
++		return;
++	}
++	if (kernel_thread_start(sweet_wdt_thread, NULL, &thread) != KERN_SUCCESS) {
++		printf("SWEET WDT: no pet thread - the watchdog will reset the phone in ~59 s\n");
++		return;
++	}
++	thread_deallocate(thread);
++	printf("SWEET WDT: armed, pet every %u ms%s\n", sweet_wdt_period_ms, sweet_wdt_hang_s ? " (sweetwdt_hang test)" : "");
++}
