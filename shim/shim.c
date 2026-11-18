@@ -589,6 +589,89 @@ static void udump_dump(void)
 #endif
 #endif
 
+#if defined(KEY_PROBE) && SOC_GS201
+/* Read-only key survey (gs201). The captured cheetah DT names the volume keys gpio-keys
+ * button@2 = gpa8 pin 5 (pinctrl@180E0000) and button@1 = gpa10 pin 1 (pinctrl@180D0000),
+ * active low (device/google/cheetah/hardware/kernel-devicetree.dts l. 2715-2735, phandles 0x1e3
+ * and 0x1dd resolved at l. 6399 and 12319). The DT does not give each bank's register offset, so
+ * this samples the DAT word (+0x4, Exynos bank layout CON +0 / DAT +4, 0x20 per bank; the same
+ * layout the gs101 key driver uses, docs/research/16-keys-gs101.md) of the first 16 banks of both
+ * controllers and reports which bits change while the user presses one key. Nothing is written
+ * except the watchdog keepalive (WTCNT := WTDAT, as loader.c) so a WDT_ARMED build survives. */
+#define KP_BANKS 16u
+static const uintptr_t kp_ctl[2] = { 0x180E0000UL, 0x180D0000UL };
+
+static void kp_pet(void)
+{
+#if defined(WDT_ARMED) && defined(WDT_CL0_BASE)
+	volatile uint32_t *wdt = (volatile uint32_t *)WDT_CL0_BASE;
+	uint32_t con = wdt[0], dat = wdt[1];
+	if ((con & (1u << 5)) && dat != 0 && dat != 0xffffffffu)
+		wdt[2] = dat;
+#endif
+}
+
+static void kp_sample(uint32_t v[2][KP_BANKS], uint32_t ok[2])
+{
+	for (unsigned c = 0; c < 2; c++) {
+		ok[c] = 0;
+		for (unsigned b = 0; b < KP_BANKS; b++) {
+			v[c][b] = 0;
+			if (try_read32(kp_ctl[c] + b * 0x20u + 4u, &v[c][b]))
+				ok[c] |= 1u << b;
+		}
+	}
+}
+
+static void kp_window(const char *what)
+{
+	uint32_t base[2][KP_BANKS], now[2][KP_BANKS], ok[2], ok2[2], chg[2][KP_BANKS];
+	kp_sample(base, ok);
+	for (unsigned c = 0; c < 2; c++)
+		for (unsigned b = 0; b < KP_BANKS; b++)
+			chg[c][b] = 0;
+	con_str("KEYPROBE", what);
+	for (unsigned t = 0; t < 600; t++) {		/* 600 x 20 ms = 12 s */
+		kp_sample(now, ok2);
+		for (unsigned c = 0; c < 2; c++)
+			for (unsigned b = 0; b < KP_BANKS; b++)
+				if ((ok[c] & ok2[c] & (1u << b)) != 0)
+					chg[c][b] |= now[c][b] ^ base[c][b];
+		if ((t % 50) == 0)
+			kp_pet();
+		wait_ticks(counter_freq() / 50);
+	}
+	unsigned any = 0;
+	for (unsigned c = 0; c < 2; c++)
+		for (unsigned b = 0; b < KP_BANKS; b++)
+			if (chg[c][b]) {
+				con_hex2("KEYPROBE changed", "bank_pa=", (uint32_t)(kp_ctl[c] + b * 0x20u), "bits=", chg[c][b]);
+				con_hex2("KEYPROBE   idle", "bank_pa=", (uint32_t)(kp_ctl[c] + b * 0x20u), "dat=", base[c][b]);
+				any++;
+			}
+	if (!any)
+		con_str("KEYPROBE", "no bit changed in this window");
+}
+
+static void key_probe(void)
+{
+	uint32_t v[2][KP_BANKS], ok[2];
+	kp_sample(v, ok);
+	con_hex2("KEYPROBE readable banks", "180E=", ok[0], "180D=", ok[1]);
+	for (unsigned c = 0; c < 2; c++)
+		for (unsigned b = 0; b < KP_BANKS; b++)
+			if (ok[c] & (1u << b)) {
+				uint32_t con = 0;
+				(void)try_read32(kp_ctl[c] + b * 0x20u, &con);
+				con_hex2("KEYPROBE bank", "pa=", (uint32_t)(kp_ctl[c] + b * 0x20u), "con=", con);
+			}
+	kp_window("idle: do NOT touch any key (12 s)");
+	kp_window(">>> PRESS AND RELEASE VOLUME UP several times (12 s) <<<");
+	kp_window(">>> PRESS AND RELEASE VOLUME DOWN several times (12 s) <<<");
+	con_str("KEYPROBE", "done");
+}
+#endif
+
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
@@ -670,6 +753,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();			/* checkpoint 1: earliest log */
 	report_watchdog_measure("WDT CL0", &wdt_cl0);
 	report_watchdog_measure("WDT CL1", &wdt_cl1);
+#if defined(KEY_PROBE) && SOC_GS201
+	key_probe();
+#endif
 #if SOC_GS201
 	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base
 	 * 0x18060000 = system-controller@18060000 (samsung,gs101-pmu) and SYSIP_DAT0 = +0x810 =

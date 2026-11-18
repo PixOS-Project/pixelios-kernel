@@ -236,6 +236,9 @@ fi
 if [ -n "${XNU_UFS:-}" ]; then
 	CFLAGS="$CFLAGS -DXNU_UFS"	# --boot-xnu: cold-init UFS before handing over (needs an ADT with /sweet-ufs)
 fi
+if [ -n "${KEY_PROBE:-}" ]; then
+	CFLAGS="$CFLAGS -DKEY_PROBE"	# gs201: read-only survey of the alive GPIO banks while the user presses the volume keys (shim.c key_probe)
+fi
 if [ -n "${DISP_PROBE:-}" ]; then
 	CFLAGS="$CFLAGS -DDISP_PROBE"	# --boot-xnu: survey the display blocks before handing over (gs201: soc/google/gs201/shim/disp.c)
 fi
