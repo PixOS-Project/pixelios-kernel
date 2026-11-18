@@ -22,6 +22,8 @@ If a value is not in this table it is not in `soc.json`. Nothing here has been e
 | `vtimer_intid` | `27` | derived: the `arm,armv8-timer` node lists PPIs 13, 14, 11, 10; virtual = PPI 11 = 16 + 11 | derived |
 | `uart_base` | `0x10a00000` | D bootargs `earlycon=exynos4210,mmio32,0x10A00000`; `iomem.txt` 0x10a00000-0x10a000ff | read from source |
 | `watchdog_bases` | `0x10060000`, `0x10070000` | `iomem.txt` l. 2-3 (`watchdog_cl0`, `watchdog_cl1`) | read from source |
+| watchdog CL0 as ABL leaves it | WTCON `0x0001AF39` (EN, RSTEN, div 128, prescaler 0xAF), WTDAT `0xFFAF`, 1097 ticks/s, **~59 s** to reset | shim 8db23da `measure_watchdog`, `logs/wdtm-20261118T185703Z.log` | observed on hardware 2026-11-18 |
+| watchdog CL1 as ABL leaves it | WTCON `0x00018021` (EN, RSTEN), WTDAT `0x8000`, WTCNT not counting | same run | observed on hardware 2026-11-18 |
 | `decon_base` | `0x1c240000` | D `drmdecon@1C240000` (decon id 0, l. 11380) | read from source |
 | `psci_system_reset` | `0x84000009` | PSCI 1.x SYSTEM_RESET; the CPU nodes use `enable-method = "psci"` (D, V `gs201-cpu.dtsi`) | read from source |
 | `boot_header_version` | `4` | carried over from gs101 (Android boot image v4) | **guess** until a shim image boots |
