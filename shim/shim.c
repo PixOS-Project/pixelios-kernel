@@ -616,6 +616,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * while the iOS root is missing and XNU stops at mountroot. The report below
 	 * says so instead of claiming a disable that did not happen. */
 	(void)disable_bluejay_watchdog;
+	(void)report_bluejay_watchdog;
 	wdt_cl0.read_ok = wdt_cl0.write_ok = 0;
 	wdt_cl1.read_ok = wdt_cl1.write_ok = 0;
 	con_str("WDT", "left armed (WDT_ARMED build): a hung payload resets the phone");
