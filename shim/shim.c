@@ -669,8 +669,10 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();			/* checkpoint 1: earliest log */
 	report_watchdog_measure("WDT CL0", &wdt_cl0);
 	report_watchdog_measure("WDT CL1", &wdt_cl1);
+#ifndef WDT_ARMED	/* armed builds wrote nothing: no disable result to report (it used to print "read fault") */
 	report_bluejay_watchdog("WDT CL0", &wdt_cl0);
 	report_bluejay_watchdog("WDT CL1", &wdt_cl1);
+#endif
 	decon_rearm_trigger();
 	pstore_save();			/* checkpoint 2: watchdog + DECON */
 #ifdef BOOT_XNU
