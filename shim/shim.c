@@ -670,6 +670,23 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();			/* checkpoint 1: earliest log */
 	report_watchdog_measure("WDT CL0", &wdt_cl0);
 	report_watchdog_measure("WDT CL1", &wdt_cl1);
+#if SOC_GS201
+	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base
+	 * 0x18060000 = system-controller@18060000 (samsung,gs101-pmu) and SYSIP_DAT0 = +0x810 =
+	 * pixel-reboot reboot-cmd-offset, both from the captured cheetah DT
+	 * (device/google/cheetah/hardware/kernel-devicetree.dts l. 5032-5035, 12635-12636).
+	 * +0x3a00 (SYSTEM_CONFIGURATION) and +0x3b44 (RST_STAT) are the gs101 offsets
+	 * (exynos-regs-pmu.h, docs/research/10) and UNVERIFIED on gs201: RST_STAT changing after
+	 * a watchdog reset is the check. */
+	{
+		static const uint32_t off[] = { 0x810, 0x814, 0x3a00, 0x3b44 };
+		for (unsigned i = 0; i < sizeof off / sizeof off[0]; i++) {
+			uint32_t v = 0xdeadbeef;
+			int ok = try_read32(0x18060000UL + off[i], &v);
+			con_hex2("PMU gs201 probe", "off=", off[i], ok ? "val=" : "FAULT=", v);
+		}
+	}
+#endif
 #ifndef WDT_ARMED	/* armed builds wrote nothing: no disable result to report (it used to print "read fault") */
 	report_bluejay_watchdog("WDT CL0", &wdt_cl0);
 	report_bluejay_watchdog("WDT CL1", &wdt_cl1);
