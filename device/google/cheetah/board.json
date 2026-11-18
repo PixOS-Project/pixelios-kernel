@@ -57,5 +57,21 @@
     "0x13E000000"
   ],
   "wdt_pet": 1,
-  "wdt_pet_note": "cluster-0 watchdog kept armed (WDT_ARMED shim) and petted by xnu patch 0175 (bsd/dev/sweet_wdt.c); ABL state measured 2026-11-18, see soc/google/gs201/soc.json watchdogs"
+  "wdt_pet_note": "cluster-0 watchdog kept armed (WDT_ARMED shim) and petted by xnu patch 0175 (bsd/dev/sweet_wdt.c); ABL state measured 2026-11-18, see soc/google/gs201/soc.json watchdogs",
+  "key_pins": [
+    [
+      1,
+      "0x180E0000",
+      "0x40",
+      5
+    ],
+    [
+      2,
+      "0x180D0000",
+      "0xE0",
+      1
+    ]
+  ],
+  "key_active_low": 1,
+  "key_pins_note": "OBSERVED ON HARDWARE 2026-11-18 (shim c35752f KEY_PROBE, logs/cycle-20261118T213837Z.log): vol+ = bank 0x180E0040 bit 5, vol- = bank 0x180D00E0 bit 1, both 1 when released (active low); matches the DT gpio-keys gpa8 pin 5 / gpa10 pin 1 (hardware/kernel-devicetree.dts l. 2715-2735). Power is a PMIC key (s2mpg12-keys), not a GPIO: not listed."
 }
