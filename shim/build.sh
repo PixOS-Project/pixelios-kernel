@@ -106,8 +106,8 @@ if [ "$usb_gadget" = 1 ]; then
 	CFLAGS="$CFLAGS -DUSB_GADGET"
 fi
 if [ "$wlan_probe" = 1 ]; then
-	# Read-only BCM4389 Wi-Fi path probe (default OFF); bluejay only.
-	[ "$gs101" = 1 ] || { echo "--wlan-probe needs a gs101 board" >&2; exit 2; }
+	# Read-only BCM4389 Wi-Fi path probe (default OFF); bluejay only. On gs201 only as the carrier of --wlan-link (wlanprobe.c compiles to empty stubs there).
+	[ "$gs101" = 1 ] || { [ "$soc" = google/gs201 ] && [ "$wlan_link" = 1 ]; } || { echo "--wlan-probe needs a gs101 board (gs201: only with --wlan-link)" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DWLAN_PROBE"
 fi
 if [ "$wlan_rails" = 1 ]; then
@@ -119,10 +119,12 @@ if [ "$wlan_smc_read" = 1 ]; then
 	CFLAGS="$CFLAGS -DWLAN_SMC_READ"
 fi
 if [ "$wlan_link" = 1 ]; then
-	[ "$gs101" = 1 ] || { echo "--wlan-link needs a gs101 board" >&2; exit 2; }
+	case "$soc" in google/gs101|google/gs201) ;; *) echo "--wlan-link needs a gs101 or gs201 board (a soc wlan_seq.json)" >&2; exit 2 ;; esac
 	[ "$wlan_en" = 0 ] && [ "$wlan_iso" = 0 ] && [ "$wlan_smc_read" = 0 ] || { echo "--wlan-link cannot be combined with --wlan-en / --wlan-iso / --wlan-smc-read (separate reviewed units; the chain contains their steps)" >&2; exit 2; }
 	case "$wlan_link_n" in ''|[0-9]|[0-9][0-9]) ;; *) echo "--wlan-link=N needs a step number 0..36" >&2; exit 2 ;; esac
 	[ -z "$wlan_link_n" ] || [ "$wlan_link_n" -le 36 ] || { echo "--wlan-link=N: N must be <= 36 (the last step of soc/google/gs101/wlan_seq.json)" >&2; exit 2; }
+	wlan_last=$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["last_step"])' "../$("$PYTHON" ../tools/boards.py "$board" --get soc_dir)/wlan_seq.json") || { echo "--wlan-link: no wlan_seq.json for this SoC" >&2; exit 2; }
+	[ -z "$wlan_link_n" ] || [ "$wlan_link_n" -le "$wlan_last" ] || { echo "--wlan-link=N: N must be <= $wlan_last (the last step of this SoC's wlan_seq.json)" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DWLAN_LINK_RUN"
 	[ -z "$wlan_link_n" ] || CFLAGS="$CFLAGS -DWLAN_LINK_N=$wlan_link_n"
 fi
@@ -303,7 +305,9 @@ if [ "$qrlog" = 1 ]; then
 fi
 mkdir -p "$O"
 "$PYTHON" ../tools/boards.py "$board" $O/board_config.h
-[ "$gs101" = 1 ] && "$PYTHON" ../tools/boards.py "$board" $O/wlan_seq.h --wlan-seq
+[ -f "../$("$PYTHON" ../tools/boards.py "$board" --get soc_dir)/wlan_seq.json" ] && "$PYTHON" ../tools/boards.py "$board" $O/wlan_seq.h --wlan-seq	# gs101, gs201: wlanlink.c is compiled (and audited) every build
+# the gs201 --wlan-link host test (wlanlink_gs201_host_test.c) runs on every board's build: the cheetah board header and the gs201 table, generated apart from this board's
+mkdir -p $O/gs201 && "$PYTHON" ../tools/boards.py cheetah $O/gs201/board_config.h && "$PYTHON" ../tools/boards.py cheetah $O/gs201/wlan_seq.h --wlan-seq
 for f in start.S shim.c console.c ramlog.c mmu.c fdt.c pstore.c loader.c payload.c ufs.c usbprobe.c; do
 	"$CC" $CFLAGS -c "$f" -o "$O/${f%.*}.o"
 done
@@ -498,7 +502,7 @@ chk() { local what="$1" prev="" a; shift; for a; do [ "$prev" = -o ] && case $a 
 	if "$@"; then echo "PASS $what"; else echo "FAIL $what" >&2; exit 1; fi; }
 htdir=${XDG_CACHE_HOME:-$HOME/.cache}/pixelios/host-tests
 # shellcheck disable=SC2046  # intentional word splitting of the file lists (an empty "" argument would break sha256sum)
-htdigest() { { sha256sum *.c *.h $O/board_config.h $([ -f $O/wlan_seq.h ] && echo $O/wlan_seq.h) $(grep -o '\.\./xnu/patches/[0-9][0-9]*-[A-Za-z0-9._-]*\.patch' build.sh | sort -u) build.sh; gcc -v 2>&1; } | sha256sum | cut -c1-32; }
+htdigest() { { sha256sum *.c *.h $O/board_config.h $([ -f $O/wlan_seq.h ] && echo $O/wlan_seq.h) $O/gs201/board_config.h $O/gs201/wlan_seq.h $(grep -o '\.\./xnu/patches/[0-9][0-9]*-[A-Za-z0-9._-]*\.patch' build.sh | sort -u) build.sh; gcc -v 2>&1; } | sha256sum | cut -c1-32; }
 ht=$(htdigest)
 if [ -e "$htdir/$ht.ok" ] && [ "${PIXELIOS_HOST_TESTS:-}" != always ]; then
 	echo "host tests: cached $ht"
@@ -521,6 +525,11 @@ else
 	chk "usbgadget_host_test" $O/usbgadget_host_test
 	chk "usbpool_host_test (compile)" gcc -O1 -Wall -Wextra -I. -DUSB_DMA_HI_BASE=1 -o $O/usbpool_host_test usbpool.c usbpool_host_test.c
 	chk "usbpool_host_test" $O/usbpool_host_test
+	# --wlan-link on gs201 (cheetah): wlanlink.c against a fake gs201 SoC (WLAN_EN gph2-4 in the PERST bank, PMU 0x18063EC4, the gs201 PMA reset-value gates), once per step bound N; independent of this build's board
+	for n in 7 8 10 19 20 23 24 25 26 27; do
+		chk "wlanlink_gs201_host_test$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DGS201_N=$n -I$O/gs201 -I. -include $O/gs201/board_config.h -o $O/wlanlink_gs201_host_test$n wlanlink_gs201_host_test.c
+		chk "wlanlink_gs201_host_test$n" $O/wlanlink_gs201_host_test$n
+	done
 	# The wlan/gpu/touch/ACPM host tests need the gs101 board keys (soc/google/gs101/soc.json: wlan, gpu, acpm,
 	# touch_*). A board on another SoC has none of them, so they are gs101-only - the gate itself builds bluejay,
 	# where every one of them still runs.

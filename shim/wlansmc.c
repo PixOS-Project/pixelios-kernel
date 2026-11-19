@@ -22,7 +22,9 @@
 #include "ramlog.h"
 #include "wlansmc.h"
 
-#if SOC_GS101 && defined(WLAN_SMC_READ) && defined(WLAN_PMU_PCIE1_ISO) && defined(WLAN_PMU_PCIE0_ISO)
+/* gs201 (cheetah): only the --wlan-link variant (wlansmc_link.o: the S05 isolation set + its teardown clear, wlanlink.c) is built for real; WLAN_PMU_PCIE1_ISO / _PCIE0_ISO are the gs201 words 0x18063EC4 /
+ * 0x18063EC0 from soc/google/gs201/soc.json (syscon 0x18060000 + pmu-offset; Linux: rmw_priv_reg() in resumed_phydown, pcie-exynos-rc.c:2686, 393-407). --wlan-smc-read / --wlan-iso stay gs101-only. */
+#if (SOC_GS101 || (SOC_GS201 && defined(WLAN_LINK_RUN))) && defined(WLAN_SMC_READ) && defined(WLAN_PMU_PCIE1_ISO) && defined(WLAN_PMU_PCIE0_ISO)
 
 #define SMC_FID_PRIV_REG	0x82000504UL
 #define PRIV_REG_OPTION_READ	0UL
@@ -404,7 +406,7 @@ int wlan_link_iso_clear(uint32_t *rd)
 #endif	/* WLAN_LINK_RUN */
 #endif	/* WLAN_ISO_RUN */
 
-#else	/* not gs101 / --wlan-smc-read not built: refuse, no SMC */
+#else	/* not gs101 (gs201: only the --wlan-link variant) / --wlan-smc-read not built: refuse, no SMC */
 
 int wlan_smc_read(void)
 {

@@ -1,7 +1,7 @@
 /*
  * wlanlink.c - the table-driven BCM4389 + PCIe1 power-up interpreter (W3a), see wlanlink.h. Freestanding, no static state (the table is const).
  *
- * Every value it uses comes from out/wlan_seq.h = soc/google/gs101/wlan_seq.json (tools/gen_wlan_seq.py, cites per row in the JSON). This file adds an INDEPENDENT allowlist (w32_allowed: blocks, offsets,
+ * Every value it uses comes from out/wlan_seq.h = soc/<vendor>/<soc>/wlan_seq.json (gs101; gs201 = cheetah, S00 to S27 only) (tools/gen_wlan_seq.py [--soc gs201], cites per row in the JSON). This file adds an INDEPENDENT allowlist (w32_allowed: blocks, offsets,
  * pin masks), so a corrupted table or index cannot write anywhere else, and the runtime rules:
  *  - a block (PMA, PCS, ELBI, IA, DBI, ATU, CFG) is touched only after its probe row (a fault-guarded READ) succeeded in this run (docs/research/29 section 14: first unreadable => stop);
  *  - rows are executed in table order, the run stops at the first failing row, the teardown always runs for the steps that were started;
@@ -15,8 +15,18 @@
 #include "wlansmc.h"
 #include "wlanlink.h"
 
-#if SOC_GS101 && defined(WLAN_LINK_RUN) && defined(WLAN_GPP14) && defined(WLAN_GPH2) && defined(WLAN_PMA) && defined(WLAN_PCS) && defined(WLAN_ELBI) && defined(WLAN_IA) && defined(WLAN_DBI) && defined(WLAN_ATU) && defined(WLAN_CFG) && defined(WLAN_MEM) && \
-	defined(WLAN_PMU_ALIVE) && defined(WLAN_GPP14_EN_PIN) && defined(WLAN_GPH2_PERST_PIN)
+/* Where WLAN_EN lives (generated board_config.h, soc.json "wlan"): gs101 has its own bank gpp14 (WLAN_GPP14 / WLAN_GPP14_EN_PIN); gs201 has WLAN_EN in the PERST bank gph2
+ * (WLAN_GPH2_EN_PIN = 4: pcie,wlan-gpio = <&gph2 4 0x1>, gs201-common.dtsi:375), so its WLAN_EN rows are GPH2 rows and the GPH2 pin set of the allowlist grows by that one pin. */
+#if defined(WLAN_GPP14) && defined(WLAN_GPP14_EN_PIN) && !defined(WLAN_GPH2_EN_PIN)
+#define WLAN_EN_OWN_BANK	1
+#define WLAN_GPH2_EN_PINS	0u
+#elif !defined(WLAN_GPP14) && !defined(WLAN_GPP14_EN_PIN) && defined(WLAN_GPH2_EN_PIN)
+#define WLAN_EN_OWN_BANK	0
+#define WLAN_GPH2_EN_PINS	(1u << (unsigned)WLAN_GPH2_EN_PIN)
+#endif
+
+#if (SOC_GS101 || SOC_GS201) && defined(WLAN_LINK_RUN) && defined(WLAN_EN_OWN_BANK) && defined(WLAN_GPH2) && defined(WLAN_PMA) && defined(WLAN_PCS) && defined(WLAN_ELBI) && defined(WLAN_IA) && defined(WLAN_DBI) && \
+	defined(WLAN_ATU) && defined(WLAN_CFG) && defined(WLAN_MEM) && defined(WLAN_PMU_ALIVE) && defined(WLAN_GPH2_PERST_PIN)
 
 #include "wlan_seq.h"
 
@@ -137,8 +147,10 @@ static int get_row(unsigned idx, int tear, struct wlan_row *o)
 /* ---- blocks ---- */
 static uintptr_t base_of(unsigned blk)
 {
+#if WLAN_EN_OWN_BANK
 	if (blk == WLB_GPP14)
 		return WLAN_GPP14;
+#endif
 	if (blk == WLB_GPH2)
 		return WLAN_GPH2;
 	if (blk == WLB_PMA)
@@ -354,10 +366,12 @@ static int w32_allowed(uintptr_t pa, uint32_t mask, uint32_t old, uint32_t v, co
 {
 	if (((old ^ v) & ~mask) != 0u)
 		return 0;
+#if WLAN_EN_OWN_BANK
 	if (pa >= WLAN_GPP14 && pa < WLAN_GPP14 + 0x18u)
 		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPP14), 1u << (unsigned)WLAN_GPP14_EN_PIN)) == 0u && mask != 0u;
-	if (pa >= WLAN_GPH2 && pa < WLAN_GPH2 + 0x18u)
-		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPH2), (1u << (unsigned)WLAN_GPH2_PERST_PIN) | 2u)) == 0u && mask != 0u;
+#endif
+	if (pa >= WLAN_GPH2 && pa < WLAN_GPH2 + 0x18u)	/* PERST, CLKREQ (pin 1) and, on gs201 only, WLAN_EN (WLAN_GPH2_EN_PINS; 0 on gs101) */
+		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPH2), (1u << (unsigned)WLAN_GPH2_PERST_PIN) | 2u | WLAN_GPH2_EN_PINS)) == 0u && mask != 0u;
 	if (pa >= WLAN_PMA && pa < WLAN_PMA + 0x2000u)
 		return !(pa & 3u);
 	if (pa >= WLAN_PCS && pa < WLAN_PCS + 0x1000u)
@@ -616,11 +630,11 @@ int wlan_link_run(void)
 	return (stopped == ST_OK && !tear_bad) ? 0 : 1;
 }
 
-#else	/* not gs101 / --wlan-link not built: refuse, nothing written */
+#else	/* not gs101/gs201 / --wlan-link not built: refuse, nothing written */
 
 int wlan_link_run(void)
 {
-	con_str("WLAN", "LINK refused: --wlan-link not built or not gs101, nothing written");
+	con_str("WLAN", "LINK refused: --wlan-link not built or not gs101/gs201, nothing written");
 	return 2;
 }
 

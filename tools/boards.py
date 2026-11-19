@@ -470,7 +470,8 @@ def wlan_seq_render(doc, path="wlan_seq.json") -> str:
         blk = "WLB_NONE" if r["blk"] is None else "WLB_" + r["blk"]
         return f"\t{{ {step}u, WLK_{r['kind'].upper()}, {blk}, {r['off']:#x}u, {r['mask']:#x}u, {r['value']:#x}u, {a}u, {b}u }},"
 
-    out = ["/* Generated from soc/google/gs101/wlan_seq.json by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
+    src = os.path.relpath(path, ROOT) if os.path.isabs(path) else "soc/google/gs101/wlan_seq.json"	# the gs101 header text is unchanged (byte-identical bluejay output)
+    out = [f"/* Generated from {src} by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
            f'#define WLAN_SEQ_SHA256 "{sha}"', f"#define WLAN_SEQ_NROWS {len(rows)}u", f"#define WLAN_SEQ_NTEAR {len(tear)}u", f"#define WLAN_SEQ_LAST {last}u",
            f"#define WLAN_SEQ_DEFAULT_N {int(doc['default_last_step'])}u", "",
            "enum { " + ", ".join(f"WLK_{k.upper()}" for k in _WLAN_SEQ_KINDS) + " };",

@@ -3753,7 +3753,8 @@ def wlan_seq_selftest() -> int:
 _WLANLINK_KW = dict(base_macro=None, strict=True, guard_funcs=("w32_allowed",))
 _WLANLINK_ALLOWED_UNDEF = {"try_read32", "try_write32", "con_str", "counter_freq", "wait_ticks", "touch_ticks", "pstore_save", "wlan_link_iso_set", "wlan_link_iso_clear"}
 _WLANLINK_PINS = {
-    "w32_allowed": "if(((old^v)&~mask)!=0u)return0;if(pa>=WLAN_GPP14&&pa<WLAN_GPP14+0x18u)return(mask&~gpio_field_mask((uint32_t)(pa-WLAN_GPP14),1u<<(unsigned)WLAN_GPP14_EN_PIN))==0u&&mask!=0u;if(pa>=WLAN_GPH2&&pa<WLAN_GPH2+0x18u)return(mask&~gpio_field_mask((uint32_t)(pa-WLAN_GPH2),(1u<<(unsigned)WLAN_GPH2_PERST_PIN)|2u))==0u&&mask!=0u;"
+    "w32_allowed": "if(((old^v)&~mask)!=0u)return0;#ifWLAN_EN_OWN_BANKif(pa>=WLAN_GPP14&&pa<WLAN_GPP14+0x18u)return(mask&~gpio_field_mask((uint32_t)(pa-WLAN_GPP14),1u<<(unsigned)WLAN_GPP14_EN_PIN))==0u&&mask!=0u;#endif"
+                   "if(pa>=WLAN_GPH2&&pa<WLAN_GPH2+0x18u)return(mask&~gpio_field_mask((uint32_t)(pa-WLAN_GPH2),(1u<<(unsigned)WLAN_GPH2_PERST_PIN)|2u|WLAN_GPH2_EN_PINS))==0u&&mask!=0u;"
                    "if(pa>=WLAN_PMA&&pa<WLAN_PMA+0x2000u)return!(pa&3u);if(pa>=WLAN_PCS&&pa<WLAN_PCS+0x1000u)return!(pa&3u);if(pa>=WLAN_IA&&pa<WLAN_IA+0x180u)return!(pa&3u);"
                    "if(pa>=WLAN_ELBI&&pa<WLAN_ELBI+0x2000u)returnelbi_ok((uint32_t)(pa-WLAN_ELBI));if(pa==WLAN_DBI+0x890u)return1;if(pa>=WLAN_ATU&&pa<WLAN_ATU+0x1000u)returnmask==0xFFFFFFFFu&&atu_ok((uint32_t)(pa-WLAN_ATU),v,c->r1ok);if(pa>=WLAN_CFG&&pa<WLAN_CFG+0x1000u)returnmask==0xFFFFFFFFu&&cfg_ok((uint32_t)(pa-WLAN_CFG),old,v,c);if(pa>=WLAN_MEM&&pa<WLAN_MEM+0x1000u)return!c->tear&&memw_ok(c->win,(uint32_t)(pa-WLAN_MEM),old,v,c->pred);return0;",
     "cfg_ok": "intlo=(off==0x10u||off==0x18u),hi=(off==0x14u||off==0x1cu);if(off==0x04u)returnv==0u||(v==0x2u&&(old&0xFFFFu)==0u&&c->bar0==0x60000004u);if(off==0x80u)return(v==0x18001000u&&(c->tear||(old==0x18126000u&&(c->cmd&0xFFFFu)==0x0002u&&c->bar0==0x60000004u)))||(v==0x18000000u&&(old==0x18001000u||(c->tear&&(old==0x18105000u||old==0x18000000u||old==0x18012000u||old==0x18120000u||old==0x18126000u||old==0x18026000u))))||(v==0x18105000u&&!c->tear&&old==0x18000000u&&(c->cmd&0xFFFFu)==0x0002u&&c->bar0==0x60000004u)||(!c->tear&&(c->cmd&0xFFFFu)==0x0002u&&c->bar0==0x60000004u&&((v==0x18012000u&&old==0x18105000u)||(v==0x18120000u&&old==0x18012000u)||(v==0x18126000u&&old==0x18120000u)||(v==0x18126000u&&old==0x18001000u)||(v==0x18026000u&&old==0x18126000u)||(v==0x18120000u&&old==0x18026000u)));if(!lo&&!hi)return0;if(v==(lo?0x4u:0u))return1;if((c->cmd&0xFFFFu)!=0u)return0;if(v==0xFFFFFFFFu)returnold==(lo?0x4u:0u);returnlo&&old==0x4u&&v==(off==0x10u?0x60000004u:0x60400004u);",
@@ -3775,7 +3776,7 @@ _WLANLINK_BODY_SHA = {
     "get_row": "d73e01074e7c551f652a4322ee7bfde2a53d8f3c0a76087a53c8247c354406c9",
     "r32": "92a4305f153302ec38e0192d309e90064086bd8511c51dcf80656def295ca0be",
     "pa_of": "9d86b866272f0aa42d1adb2ad38ddecf54d9bba0d5e69825d725eb95ec04a2a6",
-    "base_of": "1d9d26d25b5a2af62e1b253d336f131a89e1f98cc80311a38b8477c803292cda",
+    "base_of": "5209ad191bef47230b5ed23a90c3b5217c94b87a1efec7718e8b93e1f67c3f30",	# 2026-11-19: GPP14 branch under #if WLAN_EN_OWN_BANK (gs201 has no WLAN_EN bank); gs101 object unchanged
     "need_probe": "44c0b22ce25cae99db97ca86bcec9e471ebb8fcbfa077005de813f1073652b02",
     "delay_us": "10a70ec802b5fa345f4b514fa73dd3b1a3e383a977aedb6f4f5f1271c386dfcd",
     "poll_row": "2bab73a5704648f41011acc830dfa02985d0a67c197f790eb79765ab0b5a6877",
@@ -3839,7 +3840,9 @@ def check_wlanlink_source_text(src: str, name: str = "wlanlink.c") -> None:
     if "if(r.blk!=WLB_PMU||r.off!=0x3EC4u||r.mask!=1u)returnST_REFUSED;" not in norm:
         raise AssertionError(f"{name}: the SMC row must be PMU 0x3EC4 mask 1")
     # pins: constants, probe rule, refusal before the first write, teardown always, bounded loops
-    for need in ("_Static_assert(WLAN_ATU==WLAN_DBI+0x300000u,", "_Static_assert(WLAN_CFG==0x60FFE000UL,", "_Static_assert(WLAN_MEM==0x60000000UL,", "#defineDELAY_MAX_US250000u", "#definePOLL_CAP20000u", "#defineWLAN_LINK_NWLAN_SEQ_DEFAULT_N", "if(r.a>DELAY_MAX_US)returnST_REFUSED;",
+    # where WLAN_EN lives: gs101 = its own bank (GPH2 pin set unchanged: EN_PINS 0u), gs201 = gph2 (EN pin added to the GPH2 set, no GPP14 bank); exactly these two forms
+    for need in ("#ifdefined(WLAN_GPP14)&&defined(WLAN_GPP14_EN_PIN)&&!defined(WLAN_GPH2_EN_PIN)#defineWLAN_EN_OWN_BANK1#defineWLAN_GPH2_EN_PINS0u#elif!defined(WLAN_GPP14)&&!defined(WLAN_GPP14_EN_PIN)&&defined(WLAN_GPH2_EN_PIN)#defineWLAN_EN_OWN_BANK0#defineWLAN_GPH2_EN_PINS(1u<<(unsigned)WLAN_GPH2_EN_PIN)#endif",
+                 "_Static_assert(WLAN_ATU==WLAN_DBI+0x300000u,", "_Static_assert(WLAN_CFG==0x60FFE000UL,", "_Static_assert(WLAN_MEM==0x60000000UL,", "#defineDELAY_MAX_US250000u", "#definePOLL_CAP20000u", "#defineWLAN_LINK_NWLAN_SEQ_DEFAULT_N", "if(r.a>DELAY_MAX_US)returnST_REFUSED;",
                  "if(r.blk!=WLB_NONE&&(need_probe(r.blk)&~*probed)&&!(r.kind==WLK_READ_ONLY&&r.a==1u))returnST_REFUSED;",
                  "if(r.a==1u)*probed|=need_probe(r.blk);",
                  "if(r.a&2u)step_line('R',r.step,\"\",1,idx,1,v,0,0);if(r.a&4u){if(v==0xFu)*probed|=EOT_SEEN;elseif(r.a&8u)returnST_REFUSED;}returnST_OK;",
@@ -3877,6 +3880,9 @@ def wlanlink_source_selftest() -> int:
         ("w32 takes the row from the caller", good.replace("static int w32(unsigned idx, int tear)", "static int w32(unsigned idx, int tear, uint32_t extra)", 1)),
         ("allowlist: GPP14 any pin", good.replace("1u << (unsigned)WLAN_GPP14_EN_PIN)) == 0u && mask != 0u;", "0xffu)) == 0u && mask != 0u;", 1)),
         ("allowlist: GPH2 pin 2", good.replace("(1u << (unsigned)WLAN_GPH2_PERST_PIN) | 2u", "(1u << (unsigned)WLAN_GPH2_PERST_PIN) | 6u", 1)),
+        ("allowlist: gs101 GPH2 gains a pin", good.replace("#define WLAN_GPH2_EN_PINS\t0u", "#define WLAN_GPH2_EN_PINS\t4u", 1)),
+        ("allowlist: gs201 GPH2 gains a pin", good.replace("#define WLAN_GPH2_EN_PINS\t(1u << (unsigned)WLAN_GPH2_EN_PIN)", "#define WLAN_GPH2_EN_PINS\t(3u << (unsigned)WLAN_GPH2_EN_PIN)", 1)),
+        ("allowlist: GPP14 branch always off", good.replace("#if WLAN_EN_OWN_BANK\n\tif (pa >= WLAN_GPP14", "#if 0\n\tif (pa >= WLAN_GPP14", 1)),
         ("allowlist: DBI +0x8bc", good.replace("pa == WLAN_DBI + 0x890u", "pa == WLAN_DBI + 0x8bcu", 1)),
         ("allowlist: ELBI +0x2c8", good.replace("off == 0x054u ||", "off == 0x054u || off == 0x2c8u ||", 1)),
         ("allowlist: PMA window wider", good.replace("pa < WLAN_PMA + 0x2000u", "pa < WLAN_PMA + 0x4000u", 1)),
