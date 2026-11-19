@@ -245,6 +245,9 @@ fi
 if [ -n "${ACPM_RAILS_READ:-}" ]; then
 	CFLAGS="$CFLAGS -DACPM_RAILS_READ"	# gs201: ACPM FUNC_READ of S2MPG12 L25M/L26M_CTRL (shim.c acpm_rails_read via acpm.c); links acpm.o
 fi
+if [ -n "${PWRKEY_READ:-}" ]; then
+	CFLAGS="$CFLAGS -DPWRKEY_READ"	# gs201: 30 s ACPM FUNC_READ poll of S2MPG12 PM STATUS1 (power key level; shim.c pwrkey_read via acpm.c); links acpm.o
+fi
 if [ -n "${TOUCH_PINS:-}" ]; then
 	CFLAGS="$CFLAGS -DTOUCH_PINS"	# gs201 WRITES: touch pins to the Linux state + reset release, ATTN watch (shim.c touch_pins)
 fi
@@ -417,7 +420,7 @@ fi
 if [ "$touch_probe" != 0 ]; then
 	usb_objs="$usb_objs $O/touchprobe.o"
 fi
-if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ] || [ -n "${ACPM_RAILS_READ:-}" ]; then
+if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ] || [ -n "${ACPM_RAILS_READ:-}" ] || [ -n "${PWRKEY_READ:-}" ]; then
 	usb_objs="$usb_objs $O/acpm.o"
 fi
 abs=$("$READELF" -r $O/shim.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/gpus2mpu.o $O/gpurails.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs | grep -c ABS64 || true)
@@ -617,6 +620,10 @@ else
 	awk '$0=="+++ b/iokit/Kernel/arm/sweet_display_scale.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0181-cheetah-fb-scale-to-panel.patch > $O/sweet_display_scale.h
 	chk "display_scale_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/display_scale_host_test display_scale_host_test.c
 	chk "display_scale_host_test" $O/display_scale_host_test
+	# pure ACPM PMIC read of the XNU power-key driver, against a simulated APM: extracted from xnu patch 0182
+	awk '$0=="+++ b/bsd/dev/sweet_acpm.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0182-cheetah-pwrkey-acpm.patch > $O/sweet_acpm.h
+	chk "acpm_xnu_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/acpm_xnu_host_test acpm_xnu_host_test.c
+	chk "acpm_xnu_host_test" $O/acpm_xnu_host_test
 	awk '$0=="+++ b/bsd/dev/sweet_mali_pt.h"{on=1;next} on&&/^--- /{exit} on&&/^diff /{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0104-sweet-mali-driver-core.patch > $O/sweet_mali_pt.h
 	chk "mali_pt_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/mali_pt_host_test mali_pt_host_test.c
 	chk "mali_pt_host_test" $O/mali_pt_host_test

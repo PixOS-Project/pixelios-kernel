@@ -854,6 +854,49 @@ static void acpm_rails_read(void)
 }
 #endif
 
+#if defined(PWRKEY_READ) && SOC_GS201
+/* Power key, step 1 (READ only): poll S2MPG12 PM STATUS1 (soc.json gs201 acpm.pwrkey, 0x0A bit 0) over ACPM for 30 s and log every
+ * change of the register, so a press/release by hand shows which value means pressed. Each poll is one FUNC_READ through
+ * acpm.c acpm_pwrkey_read (the transaction the touch-rail reads use, observed working 2026-11-19); nothing is written to the PMIC.
+ * Never touches the read-to-clear INT registers. Stops at the first failed read. Source: s2mpg12-regulator.c:184-198. */
+static void pwrkey_read(void)
+{
+	struct acpm_cfg c;
+	struct acpm_trace t;
+	uint32_t v = 0, last = 0xffffffffu, n = 0, changes = 0, presses = 0;
+	uint64_t f = counter_freq(), t0 = now();
+
+	acpm_cfg_init(&c);
+	t.seq = 1;
+	con_str("PWRKEY", "polling STATUS1 for 30 s: press the power key a few times now (short presses)");
+	while (f && now() - t0 < 30u * f) {
+		int e;
+
+		acpm_xfer_zero(&t.a);
+		acpm_xfer_zero(&t.b);
+		e = acpm_pwrkey_read(&c, &v, &t);
+		n++;
+		if (e) {
+			con_hex2("PWRKEY read failed", "err=", (uint32_t)e, "n=", n);
+			con_str("PWRKEY reason", acpm_why(t.a.why));
+			break;
+		}
+		if (v != last) {
+			con_hex2("PWRKEY status1", "ms=", (uint32_t)((now() - t0) * 1000u / f), "val=", v);
+			if (last != 0xffffffffu) {
+				changes++;
+				if (((v >> ACPM_PWRKEY_BIT) & 1u) && !((last >> ACPM_PWRKEY_BIT) & 1u))
+					presses++;
+			}
+			last = v;
+		}
+		wait_ticks(f / 50);	/* 20 ms */
+	}
+	con_hex2("PWRKEY done", "reads=", n, "changes=", changes);
+	con_hex2("PWRKEY bit set->", "rises=", presses, "last=", last);
+}
+#endif
+
 #if defined(TOUCH_PINS) && SOC_GS201
 /* Touch steps 2+3 (gs201, WRITES): put the touch pins into the state Linux uses, then release the IC's reset and watch ATTN.
  * Bank offsets: google-modules/soc/gs 057ab18a drivers/pinctrl/gs/pinctrl-gs201.c:85-90,130-143 (CON +0, DAT +4, PUD +8, DRV +0xC;
@@ -1549,6 +1592,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #if defined(ACPM_RAILS_READ) && SOC_GS201
 	acpm_rails_read();
 #endif
+#if defined(PWRKEY_READ) && SOC_GS201
+	pwrkey_read();
+#endif
 #if defined(TOUCH_PINS) && SOC_GS201
 	touch_pins();
 #endif
@@ -1992,7 +2038,7 @@ static void delay_ms(unsigned ms)
 	wait_ticks((counter_freq() / 1000) * ms);
 }
 
-#if defined(TOUCH_PROBE) || defined(GPU_POWER) || defined(GPU_CLK) || defined(GPU_RAILS) || defined(GPU_RAIL_ON) || defined(GPU_JOB) || defined(WLAN_RAILS) || defined(WLAN_LINK_RUN) || defined(ACPM_RAILS_READ)
+#if defined(TOUCH_PROBE) || defined(GPU_POWER) || defined(GPU_CLK) || defined(GPU_RAILS) || defined(GPU_RAIL_ON) || defined(GPU_JOB) || defined(WLAN_RAILS) || defined(WLAN_LINK_RUN) || defined(ACPM_RAILS_READ) || defined(PWRKEY_READ)
 uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) */
 {
 	return now();

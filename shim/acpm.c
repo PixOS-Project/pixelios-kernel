@@ -523,6 +523,26 @@ int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct
 	return read1(c, reg, val, t, &t->a);
 }
 
+/* S2MPG12 PM STATUS1 (soc.json gs201 acpm.pwrkey, ACPM_PWRKEY_REG) READ for PWRKEY_READ: the same FUNC_READ transaction as acpm_pmic_read
+ * above (same channel, PM block pmic_addr), for this one status register only. Never the INT registers 0x00-0x04 (read-to-clear,
+ * s2mpg12-irq.c). Without the macro every call refuses. */
+int acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
+{
+#ifdef ACPM_PWRKEY_REG
+	int e;
+
+	t->n = 1;
+	e = xfer(c, XM_PMIC, pmic_w0(c, ACPM_PWRKEY_REG), FUNC_READ, 0, 0, t, &t->a);
+	if (!e)
+		*val = t->a.value;
+	return e;
+#else
+	(void)c; (void)val;
+	t->n = 1;
+	return refuse(&t->a, ACPM_E_UNSURE, ACPM_W_ARG);
+#endif
+}
+
 /* S2MPG11 (sub PMIC, speedy channel 1, GPU rails) READ for --gpu-rails (docs/research/27): the same transaction as the S2MPG10 read above
  * (same IPC channel, same xfer(), FUNC_READ only, no PMIC write is expressible here), with CHANNEL = soc.json acpm.s2mpg11.speedy_ch and
  * TYPE = pmic_addr, and only for the registers listed there. Unknown (null) config: the macros are absent and every call refuses. */
@@ -894,6 +914,12 @@ int acpm_pmic_update(const struct acpm_cfg *c, uint32_t reg, uint32_t val, uint3
 int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
 	(void)c; (void)reg; (void)val; (void)t;
+	return ACPM_E_UNSURE;
+}
+
+int acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
+{
+	(void)c; (void)val; (void)t;
 	return ACPM_E_UNSURE;
 }
 

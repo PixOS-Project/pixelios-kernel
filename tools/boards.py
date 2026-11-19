@@ -327,6 +327,9 @@ def _acpm_macros(v, soc="GS101"):
     n("LAYOUT_VERIFIED", a["layout_verified"])
     n("ELEM_UNIT", a["elem_unit"])
     n("ELEM_UNIT_VERIFIED", a["elem_unit_verified"])
+    if "pwrkey" in a:	# gs201: S2MPG12 PM STATUS1 power-key level (READ only, shim PWRKEY_READ / acpm_pwrkey_read)
+        n("PWRKEY_REG", a["pwrkey"]["reg"])
+        n("PWRKEY_BIT", a["pwrkey"]["bit"])
     for i, r in enumerate(a["rails"]):
         n(f"RAIL{i}_REG", r["reg"])
         known = r["vsel_min"] is not None and r["vsel_max"] is not None

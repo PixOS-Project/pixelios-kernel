@@ -471,6 +471,8 @@ sweetlog	patch:0047
 sweetlogts	patch:0115
 sweetmali	patch:0104
 sweetnull	patch:0048
+sweetpwrkey	patch:0182
+sweetpwrkeylog	patch:0182
 sweetqr	patch:0081
 sweetqr_chunk	patch:0081
 sweetqr_ecc	patch:0094

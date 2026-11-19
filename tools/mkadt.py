@@ -302,6 +302,17 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         ('pin-irq', u64(*config['tcm_pin_irq'])),
         ('pin-sel', u64(*config['tcm_pin_sel'])),
     ]) if 'tcm_spi' in config and not qemu else None
+    # bsd/dev/sweet_pwrkey_acpm.c (patch 0182): power key polled from a PMIC status register over ACPM (gs201: S2MPG12 PM STATUS1
+    # bit 0, OBSERVED 0x12 up / 0x13 down). Only SoCs whose soc.json acpm has a pwrkey block (and an mbox_size) get the node.
+    acpm = config.get('acpm') if isinstance(config.get('acpm'), dict) else None
+    pwrkey = node('sweet-pwrkey', [
+        ph(),
+        ('compatible', cstr('samsung,s2mpg12-acpm-pwrkey')),
+        ('acpm-mbox', u64(boards._num(acpm['mbox_base']), boards._num(acpm['mbox_size']))),
+        ('acpm-sram', u64(boards._num(acpm['sram_base']), boards._num(acpm['sram_size']))),
+        ('acpm-chan', u64(*[boards._num(acpm[k]) for k in ('initdata_off', 'ch_id', 'speedy_ch', 'pmic_addr', 'intgr1', 'intcr0', 'desc_stride')])),
+        ('status', u64(boards._num(acpm['pwrkey']['reg']), boards._num(acpm['pwrkey']['bit']))),
+    ]) if acpm and 'pwrkey' in acpm and 'mbox_size' in acpm and acpm.get('layout_verified') == 1 and not qemu else None
     # bsd/dev/sweet_touch_gs101.c (patch 0088): the FTM5 touchscreen. Only boards whose board.json names a touch IC
     # (touch_chip_id) get the node; sweet keeps an unchanged tree. Pins are (bank register base, pin) u64 pairs; the
     # bank bases and the USI/SPI engine come from soc.json (sources cited there).
@@ -369,7 +380,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []) + ([tcm] if tcm else []))
+    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []) + ([tcm] if tcm else []) + ([pwrkey] if pwrkey else []))
 
 
 if __name__ == '__main__':

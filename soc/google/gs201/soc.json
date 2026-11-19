@@ -44,7 +44,13 @@
   "boot_header_version": 4,
   "decon_base": "0x1c240000",
   "acpm": {
+    "pwrkey": {
+      "reg": "0xA",
+      "bit": 0,
+      "note": "S2MPG12 PM STATUS1 (PM block = pmic_addr 1), bit 0 PWRON = power key level, 1 = pressed. Read from source: google-modules/soc/gs 057ab18a include/linux/mfd/samsung/s2mpg12-register.h:54,606; drivers/regulator/s2mpg12-regulator.c:184-198 pmic_read_pwrkey_status() polls exactly this; s2mpg12-irq.c:201-238 uses it to order PWRONR/PWRONF. STATUS1 is a status register, not read-to-clear (the INT1..5 at 0x00-0x04 are; never read them). Level polarity OBSERVED on cheetah 2026-11-19 (shim PWRKEY_READ, logs/cycle-20261119T135234Z.log): STATUS1 0x12 released, 0x13 pressed, 19 presses. Used by xnu patch 0182 (ADT /sweet-pwrkey). mbox_size 0x1000 = acpm_ipc reg size, device/google/cheetah/hardware/kernel-devicetree.dts l. 6186."
+    },
     "mbox_base": "0x18210000",
+    "mbox_size": "0x1000",
     "sram_base": "0x18500000",
     "sram_size": "0x48000",
     "initdata_off": "0xA000",
