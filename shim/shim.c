@@ -875,7 +875,7 @@ static int tp_ok(uintptr_t pa, uint32_t mask)
 	    || (pa == TP_GPP20 && mask == 0xFFFFu)		/* gpp20-0..3 functions 3,3,3,1 */
 	    || (pa == TP_GPH1 + 4u && mask == 1u)		/* ap2aoc gph1-0 level low */
 	    || (pa == TP_GPH1 && mask == 0xFu)			/* gph1-0 output */
-	    || (pa == TP_GPP23 + 4u && mask == (1u << 2));	/* reset gpp23-2 level high = released */
+	    || (pa == TP_GPP23 + 4u && mask == (1u << 2));	/* reset gpp23-2 level: high = released, low = ABL's state (restore) */
 }
 
 static int tp_w(uintptr_t pa, uint32_t mask, uint32_t val)
@@ -957,9 +957,33 @@ static void touch_pins(void)
 	tp_dump("after step 2");
 	wait_ticks(counter_freq() / 50);		/* 20 ms more in reset (syna_spi_hw_reset reset_active_ms) */
 	/* step 3: release reset, then sample ATTN: 1 ms steps for 300 ms, then 10 ms steps up to 10 s */
-	uint64_t f = counter_freq(), t0 = now();
-	if (!tp_w(TP_GPP23 + 4u, 1u << 2, 1u << 2)) {
-		con_str("TOUCHPINS", "reset release failed");
+	uint64_t f = counter_freq(), t0;
+	/* DAT of an output reads the pad: the first run (logs/cycle-20261119T075048Z.log) read 0 right after writing 1, so the level
+	 * is watched for 100 ms (an RC on the reset line would rise within that, guess). If it never reads high, something holds the
+	 * line low: put the reset back to low (ABL's state) at once rather than drive against it, and stop. */
+	tp_w(TP_GPP23 + 4u, 1u << 2, 1u << 2);
+	t0 = now();
+	uint32_t hi_ms = 0xffffffffu, rs = 0, rsamples = 0;
+	for (;;) {
+		uint64_t ms = (now() - t0) * 1000u / f;
+		uint32_t d = 0;
+		if (ms >= 100u)
+			break;
+		if (try_read32(TP_GPP23 + 4u, &d)) {
+			rsamples++;
+			if ((d & (1u << 2)) && hi_ms == 0xffffffffu)
+				hi_ms = (uint32_t)ms;
+			rs = d;
+		}
+		wait_ticks(f / 1000u);
+	}
+	con_hex2("TOUCHPINS reset", "first_high_ms=", hi_ms, "samples=", rsamples);
+	con_hex2("TOUCHPINS reset", "last_dat=", rs, "bit2=", (rs >> 2) & 1u);
+	if (hi_ms == 0xffffffffu) {
+		tp_w(TP_GPP23 + 4u, 1u << 2, 0u);
+		con_str("TOUCHPINS", "reset line never read high: put back to low, stop");
+		tp_dump("after reset restore");
+		con_str("TOUCHPINS", "done (reset held low)");
 		return;
 	}
 	uint32_t prev = 1, edges = 0, lows = 0, samples = 0, first_low_ms = 0xffffffffu, last_ms = 0;
