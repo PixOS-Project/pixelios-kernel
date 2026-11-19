@@ -496,6 +496,8 @@ sweettouchlog	patch:0179
 sweettouchmux	patch:0088
 sweettouchpoke	patch:0093
 sweettouchvar	patch:0090
+sweetufsverify	patch:0180
+sweetufswlog	patch:0180
 sweetusb	patch:0070
 sweetusbdma	patch:0082
 sweetusblog	patch:0075

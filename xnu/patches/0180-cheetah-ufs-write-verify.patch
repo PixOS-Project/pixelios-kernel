@@ -1,0 +1,78 @@
+cheetah: optional read-back verification and log of UFS writes (diagnosis of the catalog damage)
+
+After a first iOS boot the HFS catalog on userdata is invalid on the next mount (BTOpenPath EIO), also after a clean
+shutdown with an empty journal (observed 2026-11-19, logs/cycle-20261119T095151Z.log): the damage comes from writes in
+normal operation. sweetufsverify=1 reads every WRITE(10) back and compares it with the data handed to the controller
+(reads only, nothing else changes); mismatches are logged with the block and byte. sweetufswlog=N logs the first N
+writes (device LBA, offset in the partition, blocks, the buf's blkno and the current sector size).
+
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -152,6 +152,10 @@
+ 	bool dbg;                               /* boot-arg ufsdbg=1: print every transfer and the descriptor on a timeout */
+ 	bool cache;                             /* boot-arg ufscache=1 */
+ 	bool wait;                              /* boot-arg ufswait=1 */
++	bool verify;                            /* boot-arg sweetufsverify=1: read every write back and compare */
++	uint8_t *vbuf;                          /* sweetufsverify: copy of the data handed to WRITE(10) */
++	uint32_t wlog;                          /* boot-arg sweetufswlog=N: log the first N writes */
++	uint32_t writes, vfails;
+ 	int bmajor, cmajor;
+ 	dev_t bdev;
+ 	bool ready;
+@@ -793,7 +797,38 @@
+ 			}
+ 			if (!error) {
+ 				memcpy((char *)bounce + skip, vaddr + done, want);
++				uint32_t nb = blocks * UFS_BLOCK;
++				if (su.verify && nb <= UFS_IO_MAX) {
++					memcpy(su.vbuf, bounce, nb);
++				}
+ 				error = ufs_write_blocks(su.first_block + lba, blocks);
++				su.writes++;
++				if (su.writes <= su.wlog) {
++					printf("SWEET UFS W #%u lba 0x%llx (+0x%llx) blocks %u skip %u want %u blkno %lld secsize %u\n",
++					    su.writes, (unsigned long long)(su.first_block + lba), (unsigned long long)lba, blocks,
++					    skip, want, (long long)buf_blkno(bp), su.secsize);
++				}
++				if (!error && su.verify && nb <= UFS_IO_MAX) {
++					int rerr = ufs_read_blocks(su.first_block + lba, blocks);
++					uint32_t i = 0;
++					if (!rerr) {
++						while (i < nb && ((const uint8_t *)bounce)[i] == su.vbuf[i]) {
++							i++;
++						}
++					}
++					if (rerr || i < nb) {
++						su.vfails++;
++						if (su.vfails <= 50) {
++							printf("SWEET UFS VERIFY FAIL #%u: write #%u lba +0x%llx blocks %u: %s at byte %u "
++							    "(wrote %02x got %02x)\n", su.vfails, su.writes, (unsigned long long)lba, blocks,
++							    rerr ? "read-back error" : "mismatch", i,
++							    i < nb ? su.vbuf[i] : 0, i < nb ? ((const uint8_t *)bounce)[i] : 0);
++						}
++					}
++					if ((su.writes % 500) == 0) {
++						printf("SWEET UFS VERIFY: %u writes, %u mismatches\n", su.writes, su.vfails);
++					}
++				}
+ 			}
+ 		}
+ 		if (error) {
+@@ -992,6 +1027,17 @@
+ 	PE_parse_boot_argn("ufswait", &wait, sizeof(wait));
+ 	su.cache = (cache == 1);
+ 	su.wait = (wait == 1);
++	{
++		/* Diagnosis of the catalog damage seen after a first iOS boot (cheetah 2026-11-19, logs/cycle-20261119T095151Z.log:
++		 * BTOpenPath EIO after a CLEAN shutdown, no journal replay): read each write back and compare (reads only). */
++		uint32_t v = 0;
++		PE_parse_boot_argn("sweetufsverify", &v, sizeof(v));
++		PE_parse_boot_argn("sweetufswlog", &su.wlog, sizeof(su.wlog));
++		if (v) {
++			su.vbuf = kalloc_data(UFS_IO_MAX, Z_WAITOK);
++			su.verify = su.vbuf != NULL;
++		}
++	}
+ 
+ 	su.regs = ml_io_map(reg[0], reg[1]);
+ 	if (kmem_alloc_contig(kernel_map, &su.dma, DMA_SIZE, PAGE_MASK, 0, 0,
