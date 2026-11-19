@@ -255,6 +255,10 @@ if [ -n "${TOUCH_SPI:-}" ]; then
 	[ -n "${TOUCH_PINS:-}" ] && [ -n "${SPI_STATE:-}" ] || { echo "TOUCH_SPI needs TOUCH_PINS=1 SPI_STATE=1" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DTOUCH_SPI"	# gs201 WRITES: touch SPI clock/USI/engine init, loopback, read of the pending report (shim.c touch_spi)
 fi
+if [ -n "${TOUCH_REPORTS:-}" ]; then
+	[ -n "${TOUCH_SPI:-}" ] || { echo "TOUCH_REPORTS needs TOUCH_SPI=1" >&2; exit 2; }
+	CFLAGS="$CFLAGS -DTOUCH_REPORTS"	# gs201: TouchComm GET_APPLICATION_INFO/GET_TOUCH_REPORT_CONFIG + 30 s report watch (shim.c touch_reports)
+fi
 if [ -n "${KEY_PROBE:-}" ]; then
 	CFLAGS="$CFLAGS -DKEY_PROBE"	# gs201: read-only survey of the alive GPIO banks while the user presses the volume keys (shim.c key_probe)
 fi

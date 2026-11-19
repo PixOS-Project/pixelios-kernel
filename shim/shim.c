@@ -1307,6 +1307,148 @@ static void touch_spi(void)
 }
 #endif
 
+#if defined(TOUCH_REPORTS) && defined(TOUCH_SPI) && SOC_GS201
+/* Touch step 5 (gs201): after touch_spi() (engine up, identify read): two READ-ONLY TouchComm v1 queries and a 30 s watch of the
+ * reports while the user touches the screen. Command packet [cmd][len_lo][len_hi] with no payload (syna_tcm_v1_write,
+ * TOUCH-RESEARCH 1.3). ONLY GET_APPLICATION_INFO 0x20 and GET_TOUCH_REPORT_CONFIG 0x25 can be sent (tr_cmd refuses anything else:
+ * no reset, no config write, no firmware/flash command). Messages: header [A5][code][len16] read with TX 0xFF, then a continued
+ * read of len + 3 bytes ([A5][03] + payload + 0x5A), in 64-byte bursts with CS held (the FIFO is 64 bytes). */
+#define TR_MAX	320u
+
+static int tr_read(uint8_t *buf, unsigned *code, unsigned *len)
+{
+	uint8_t tx[64], h[64];
+	unsigned n, got = 0;
+
+	for (unsigned i = 0; i < 64; i++)
+		tx[i] = 0xFF;
+	ts_cs(1);
+	int e = ts_burst(tx, h, 4);
+	ts_cs(0);
+	if (e)
+		return -1;
+	*code = h[1];
+	*len = (unsigned)h[2] | ((unsigned)h[3] << 8);
+	if (h[0] != 0xA5)
+		return -2;
+	if (*len == 0)
+		return 0;
+	n = *len + 3u;
+	if (n > TR_MAX)
+		n = TR_MAX;
+	ts_cs(1);
+	while (got < n) {
+		unsigned c = n - got > 64u ? 64u : n - got;
+		if (ts_burst(tx, buf + got, c)) {
+			ts_cs(0);
+			return -3;
+		}
+		got += c;
+	}
+	ts_cs(0);
+	return 0;
+}
+
+static int tr_cmd(uint8_t cmd)
+{
+	uint8_t tx[3] = { cmd, 0, 0 }, rx[3];
+
+	if (cmd != 0x20u && cmd != 0x25u) {
+		con_hex2("TOUCHREP REFUSED cmd", "cmd=", cmd, "", 0);
+		return -1;
+	}
+	ts_cs(1);
+	int e = ts_burst(tx, rx, 3);
+	ts_cs(0);
+	return e;
+}
+
+static int tr_attn(void)
+{
+	uint32_t d = 1;
+	(void)try_read32(TP_GPA7 + 4u, &d);
+	return !(d & 1u);
+}
+
+static void tr_pet(void)
+{
+	tp_pet();
+}
+
+static void tr_query(uint8_t cmd, const char *name)
+{
+	uint8_t buf[TR_MAX];
+	unsigned code = 0, len = 0;
+	uint64_t f = counter_freq(), t0;
+
+	if (tr_cmd(cmd)) {
+		con_str("TOUCHREP cmd write failed", name);
+		return;
+	}
+	t0 = now();
+	while (!tr_attn() && (now() - t0) * 1000u / f < 500u)
+		;
+	for (unsigned tries = 0; tries < 4; tries++) {		/* skip a pending non-response report, take the response */
+		int e = tr_read(buf, &code, &len);
+		con_hex2("TOUCHREP resp", "code=", code, "len=", len);
+		if (e) {
+			con_hex2("TOUCHREP read error", "e=", (uint32_t)e, "", 0);
+			return;
+		}
+		if (code < 0x10u) {					/* status codes are < 0x10 (TOUCH-RESEARCH status table) */
+			ts_print(name, buf + 2, len > 96u ? 96u : len);
+			return;
+		}
+		t0 = now();
+		while (!tr_attn() && (now() - t0) * 1000u / f < 200u)
+			;
+	}
+}
+
+static void touch_reports(void)
+{
+	uint8_t buf[TR_MAX];
+	unsigned code, len, n11 = 0, nother = 0, printed = 0, errs = 0;
+	uint64_t f = counter_freq(), t0, last_pet;
+
+	tr_query(0x20u, "TOUCHREP appinfo");
+	tr_query(0x25u, "TOUCHREP reportcfg");
+	con_str("TOUCHREP", ">>> TOUCH THE SCREEN NOW (30 s) <<<");
+	t0 = last_pet = now();
+	while ((now() - t0) * 1000u / f < 30000u) {
+		if (now() - last_pet > f) {
+			tr_pet();
+			last_pet = now();
+		}
+		if (!tr_attn()) {
+			wait_ticks(f / 2000u + 1u);
+			continue;
+		}
+		code = len = 0;
+		if (tr_read(buf, &code, &len)) {
+			if (++errs < 5)
+				con_hex2("TOUCHREP read error", "code=", code, "len=", len);
+			continue;
+		}
+		if (code == 0x11u) {
+			n11++;
+			if (printed < 40u) {
+				printed++;
+				con_hex2("TOUCHREP 0x11", "ms=", (uint32_t)((now() - t0) * 1000u / f), "len=", len);
+				ts_print("TOUCHREP  ", buf + 2, len > 24u ? 24u : len);
+			}
+		} else {
+			nother++;
+			if (nother < 8u)
+				con_hex2("TOUCHREP other", "code=", code, "len=", len);
+		}
+	}
+	con_hex2("TOUCHREP total", "touch=", n11, "other=", nother);
+	con_hex2("TOUCHREP total", "errors=", errs, "", 0);
+	con_str("TOUCHREP", "done");
+}
+#endif
+
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
@@ -1408,6 +1550,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(TOUCH_SPI) && SOC_GS201 && defined(TOUCH_PINS) && defined(SPI_STATE)
 	touch_spi();
+#endif
+#if defined(TOUCH_REPORTS) && defined(TOUCH_SPI) && SOC_GS201
+	touch_reports();
 #endif
 #if SOC_GS201
 	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base
