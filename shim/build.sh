@@ -242,6 +242,9 @@ fi
 if [ -n "${ACPM_PROBE:-}" ]; then
 	CFLAGS="$CFLAGS -DACPM_PROBE"	# gs201: read-only dump of the ACPM IPC table + touch pin PUD (shim.c acpm_probe); writes nothing
 fi
+if [ -n "${ACPM_RAILS_READ:-}" ]; then
+	CFLAGS="$CFLAGS -DACPM_RAILS_READ"	# gs201: ACPM FUNC_READ of S2MPG12 L25M/L26M_CTRL (shim.c acpm_rails_read via acpm.c); links acpm.o
+fi
 if [ -n "${KEY_PROBE:-}" ]; then
 	CFLAGS="$CFLAGS -DKEY_PROBE"	# gs201: read-only survey of the alive GPIO banks while the user presses the volume keys (shim.c key_probe)
 fi
@@ -400,7 +403,7 @@ fi
 if [ "$touch_probe" != 0 ]; then
 	usb_objs="$usb_objs $O/touchprobe.o"
 fi
-if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ]; then
+if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ] || [ -n "${ACPM_RAILS_READ:-}" ]; then
 	usb_objs="$usb_objs $O/acpm.o"
 fi
 abs=$("$READELF" -r $O/shim.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/gpus2mpu.o $O/gpurails.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs | grep -c ABS64 || true)

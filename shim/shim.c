@@ -26,6 +26,7 @@
 #include "gpurails.h"
 #include "gpurailon.h"
 #include "gpus2mpu.h"
+#include "acpm.h"
 #include "gpujob.h"
 #include "touchprobe.h"
 #ifdef BOOT_XNU
@@ -815,6 +816,44 @@ static void acpm_probe(void)
 }
 #endif
 
+#if defined(ACPM_RAILS_READ) && SOC_GS201
+/* Ask the APM to READ the two S2MPG12 touch rail registers (L25M_CTRL 0x44, L26M_CTRL 0x45; soc.json gs201 acpm). Goes through
+ * shim/acpm.c acpm_pmic_read: describe + validate the channel, refuse unless both queues are empty, then ONE FUNC_READ request per
+ * register (writes: one SRAM request slot, the request queue front, the mailbox doorbell; after the reply the reply rear and INTCR0).
+ * Nothing is written to the PMIC: acpm.c cannot build an UPDATE in a gs201 image (#error). Decode: s2mpg12-regulator.c:282-285. */
+static void acpm_rails_read(void)
+{
+	struct acpm_cfg c;
+	static const uint32_t regs[2] = { 0x44u, 0x45u };
+
+	acpm_cfg_init(&c);
+	for (unsigned i = 0; i < 2; i++) {
+		struct acpm_trace t;
+		uint32_t v = 0xdeadbeefu;
+		int e;
+
+		acpm_xfer_zero(&t.a);
+		acpm_xfer_zero(&t.b);
+		t.seq = 1u + i;
+		e = acpm_pmic_read(&c, regs[i], &v, &t);
+		con_hex2("ACPMREAD reg", "reg=", regs[i], "err=", (uint32_t)e);
+		con_hex2("ACPMREAD    ", "why=", t.a.why, "ret=", t.a.ret);
+		con_hex2("ACPMREAD    ", "published=", t.a.published, "writes=", t.a.n);
+		con_hex2("ACPMREAD    ", "req1=", t.a.req[1], "rep1=", t.a.rep[1]);
+		if (e) {
+			con_str("ACPMREAD reason", acpm_why(t.a.why));
+			con_hex2("ACPMREAD state", "rr/rf=", (t.a.state[0] << 16) | (t.a.state[1] & 0xffffu), "sr/sf=", (t.a.state[2] << 16) | (t.a.state[3] & 0xffffu));
+			break;		/* no further request after any failure */
+		}
+		if (i == 0)
+			con_hex2("ACPMREAD LDO25M", "value=", v, "mV=", (v & 0x80u) ? 700u + 25u * (v & 0x3fu) : 0u);
+		else
+			con_hex2("ACPMREAD LDO26M", "mode(7:6)=", (v >> 6) & 3u, "mV=", 1800u + 25u * (v & 0x3fu));
+	}
+	con_str("ACPMREAD", "done");
+}
+#endif
+
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
@@ -904,6 +943,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(ACPM_PROBE) && SOC_GS201
 	acpm_probe();
+#endif
+#if defined(ACPM_RAILS_READ) && SOC_GS201
+	acpm_rails_read();
 #endif
 #if SOC_GS201
 	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base
@@ -1336,7 +1378,7 @@ static void delay_ms(unsigned ms)
 	wait_ticks((counter_freq() / 1000) * ms);
 }
 
-#if defined(TOUCH_PROBE) || defined(GPU_POWER) || defined(GPU_CLK) || defined(GPU_RAILS) || defined(GPU_RAIL_ON) || defined(GPU_JOB) || defined(WLAN_RAILS) || defined(WLAN_LINK_RUN)
+#if defined(TOUCH_PROBE) || defined(GPU_POWER) || defined(GPU_CLK) || defined(GPU_RAILS) || defined(GPU_RAIL_ON) || defined(GPU_JOB) || defined(WLAN_RAILS) || defined(WLAN_LINK_RUN) || defined(ACPM_RAILS_READ)
 uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) */
 {
 	return now();

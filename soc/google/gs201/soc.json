@@ -43,6 +43,44 @@
   "psci_system_reset": "0x84000009",
   "boot_header_version": 4,
   "decon_base": "0x1c240000",
+  "acpm": {
+    "mbox_base": "0x18210000",
+    "sram_base": "0x18500000",
+    "sram_size": "0x48000",
+    "initdata_off": "0xA000",
+    "ch_id": 2,
+    "speedy_ch": 0,
+    "pmic_addr": 1,
+    "intgr1": "0x40",
+    "intcr0": "0x24",
+    "intsr0": "0x2c",
+    "desc_stride": "0x48",
+    "layout_verified": 1,
+    "elem_unit": 1,
+    "elem_unit_verified": 1,
+    "rails": [
+      {
+        "name": "LDO25M TSP_DVDD",
+        "reg": "0x44",
+        "group_min_uv": 700000,
+        "step_uv": 25000,
+        "dt_min_uv": 1600000,
+        "dt_max_uv": 1950000,
+        "vsel_min": 36,
+        "vsel_max": 50
+      },
+      {
+        "name": "LDO26M TS_AVDD",
+        "reg": "0x45",
+        "group_min_uv": 1800000,
+        "step_uv": 25000,
+        "dt_min_uv": 2500000,
+        "dt_max_uv": 3300000,
+        "vsel_min": 28,
+        "vsel_max": 60
+      }
+    ]
+  },
   "notes": {
     "source": "Every value below is READ FROM SOURCE, not measured on a cheetah. Primary capture: device/google/cheetah/hardware/kernel-devicetree.dts (the DT the bootloader hands the kernel, extracted from the phone) and device/google/cheetah/hardware/iomem.txt. Vendor kernel reference: LineageOS/android_kernel_google_gs201, branch lineage-21 (mirror of Google's android-gs gs201 tree). Details and line-level citations: soc/google/gs201/docs/gs201-facts.md.",
     "gic": "READ FROM SOURCE: /interrupt-controller@10400000 reg = <0 0x10400000 0x10000 0 0x10440000 0x100000> (kernel-devicetree.dts). gicr_stride 0x20000 is DERIVED: 8 CPUs x 0x20000 = the 0x100000 GICR window (GICv3 redistributor stride, same layout as gs101). Not yet observed on hardware.",
@@ -54,7 +92,8 @@
     "cpu": "READ FROM SOURCE (layout): gs201-cpu.dtsi defines cpu0..cpu3 at reg 0x0000..0x0300 (one cluster, capacity 250 / dynamic-power-coefficient 89), cpu4..cpu5 at 0x0400..0x0500 (927 / 513), cpu6..cpu7 at 0x0600..0x0700 (1024 / 757) (LineageOS/android_kernel_google_gs201 lineage-21, arch/arm64/boot/dts/google/gs201-cpu.dtsi); the same MPIDRs appear in the device DT (kernel-devicetree.dts /cpus/cpu@0..700). The core names (4x Cortex-A55, 2x Cortex-A78, 2x Cortex-X1) come from Google's Tensor G2 platform specification, not from the DT (which only says arm,armv8). They feed the ADT CPU nodes, never a register write; mark unverified until an XNU boot prints them.",
     "decon": "READ FROM SOURCE: /drmdecon@1C240000 (decon,id = 0) reg starts at 0x1c240000, window 0x6000 (kernel-devicetree.dts). gs101's 0x1c300000 does not apply. A gs201 build does not touch it: shim.c's decon_rearm_trigger() writes DECON+0x30 with the gs101 word 0x3061 and is compiled for SOC_GS101 only. Reading the scanout registers to find the splash framebuffer is the first planned use, and needs the gs201 register offsets read from the vendor display driver first.",
     "boot_header_version": "GUESS carried over from gs101: Android boot image header v4 (the format the Pixel 6a's ABL accepts). Unverified on cheetah until a shim image boots.",
-    "not_derived": "Deliberately absent until measured or read from the gs201 tree: acpm (the DT's acpm_ipc is at 0x18210000 / SRAM 0x18500000 size 0x48000, channel 0x0c, initdata-base 0xa000 - different from gs101, so nothing may be copied), wlan (gs201 PCIe/PMU/pinctrl addresses differ), gpu (gs201-gpu.dtsi), touch (gs201-cheetah-touch.dtsi), and the S2MPG12/13 PMIC rails. Adding any of these needs its own citation and an independent review.",
-    "gpio_alive_dat_off": "OBSERVED ON HARDWARE 2026-11-18 (cheetah, shim c35752f KEY_PROBE, logs/cycle-20261118T213837Z.log): the DAT word at bank +0x4 of pinctrl@180E0000 / @180D0000 follows the volume keys (CON +0x0, DAT +0x4, 0x20 per bank, as gs101's exynos850_bank_type_alive)."
+    "not_derived": "Deliberately absent until measured or read from the gs201 tree: wlan (gs201 PCIe/PMU/pinctrl addresses differ), gpu (gs201-gpu.dtsi), touch (gs201-cheetah-touch.dtsi), and the S2MPG12/13 PMIC rails. Adding any of these needs its own citation and an independent review.",
+    "gpio_alive_dat_off": "OBSERVED ON HARDWARE 2026-11-18 (cheetah, shim c35752f KEY_PROBE, logs/cycle-20261118T213837Z.log): the DAT word at bank +0x4 of pinctrl@180E0000 / @180D0000 follows the volume keys (CON +0x0, DAT +0x4, 0x20 per bank, as gs101's exynos850_bank_type_alive).",
+    "acpm": "ACPM (APM firmware) client constants for shim/acpm.c on gs201, READ-ONLY use (ACPM_RAILS_READ: FUNC_READ of the two touch rails; shim/acpm.c refuses to build an UPDATE on gs201). Read from source: mbox 0x18210000 / SRAM 0x18500000 size 0x48000 / initdata-base 0xA000 = acpm_ipc reg + initdata-base of the captured cheetah DT (device/google/cheetah/hardware/kernel-devicetree.dts l. 6180-6195; the node's own acpm-ipc-channel 0x0c is not the PMIC's); ch_id 2 = s2mpg12mfd acpm-ipc-channel (l. 11510); speedy_ch 0 / pmic_addr 1 = google-modules/soc/gs 057ab18a drivers/mfd/s2mpg12-core.c:30,63; intgr1/intcr0/intsr0 = acpm_ipc.h:105-117 (same as gs101); framework layout fw_header/framework.h:36-82,125-134. OBSERVED on cheetah 2026-11-19 (shim 6cff535+ACPM_PROBE, logs/cycle-20261119T061342Z.log, device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md): ipc_ap_max 15, table 0x9270, every descriptor id = index at stride 0x48, PMIC channel q_len 5, q_elem_size 0x10, both queues empty 3/3 - the same observations gs101 set layout_verified/elem_unit_verified on, hence 1 here. rails: S2MPG12 L25M_CTRL 0x44 (enable bit 7) / L26M_CTRL 0x45 (enable bits 7:6!), s2mpg12-register.h:112-113, s2mpg12-regulator.c:282-285; groups 4/5 = 700 mV / 1800 mV + 25 mV * code (register.h:561-565); DT limits L25M 1.60-1.95 V, L26M 2.5-3.3 V (gs201-pmic.dtsi via TOUCH-RESEARCH [DPMIC])."
   }
 }

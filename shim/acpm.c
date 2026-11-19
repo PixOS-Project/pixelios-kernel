@@ -28,7 +28,15 @@
 #include <stdint.h>
 #include "acpm.h"
 
-#if SOC_GS101 && defined(ACPM_MBOX_BASE)
+/* gs201 (S2MPG12) is READ-ONLY: its LDO26M enable is bits 7:6 (google-modules/soc/gs 057ab18a s2mpg12-regulator.c:284-285), not the bit 7
+ * acpm_pmic_update builds, and no gs201 writer has been reviewed. An image that could build any UPDATE / FREQ_REQ must not exist for it.
+ * (GPU_RAIL_ON is compiled on every build for the audit copy acpm_railon.o; on gs201 its writer is absent because soc.json has no
+ * acpm.s2mpg11 block, so ACPM_S11_ON_KNOWN is undefined.) */
+#if SOC_GS201 && (defined(TOUCH_RAILS_WRITE) || defined(TOUCH_DVFS_WRITE) || defined(GPU_CLK))
+#error "shim/acpm.c: gs201 is read-only (FUNC_READ of the two touch rails only)"
+#endif
+
+#if (SOC_GS101 || SOC_GS201) && defined(ACPM_MBOX_BASE)
 
 /* Layout of struct acpm_framework at SRAM + initdata_off: GK fw_header/framework.h:36-133 [src]; offsets hand-derived from the
  * struct (doc 23 section 2: "verify against a SRAM dump before trusting them") = [guess] until layout_verified. */
@@ -204,7 +212,7 @@ int acpm_unsure(uint32_t why)
 	return why == ACPM_W_LAYOUT || why == ACPM_W_UNIT || why == ACPM_W_VSEL;
 }
 
-#if SOC_GS101 && defined(ACPM_MBOX_BASE)
+#if (SOC_GS101 || SOC_GS201) && defined(ACPM_MBOX_BASE)
 
 static int overlap(uintptr_t a, uintptr_t an, uintptr_t b, uintptr_t bn)
 {
