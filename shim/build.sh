@@ -239,6 +239,9 @@ fi
 if [ -n "${PIN_PROBE:-}" ]; then
 	CFLAGS="$CFLAGS -DPIN_PROBE"	# gs201: read-only dump of the touch-related pin banks (shim.c pin_probe)
 fi
+if [ -n "${ACPM_PROBE:-}" ]; then
+	CFLAGS="$CFLAGS -DACPM_PROBE"	# gs201: read-only dump of the ACPM IPC table + touch pin PUD (shim.c acpm_probe); writes nothing
+fi
 if [ -n "${KEY_PROBE:-}" ]; then
 	CFLAGS="$CFLAGS -DKEY_PROBE"	# gs201: read-only survey of the alive GPIO banks while the user presses the volume keys (shim.c key_probe)
 fi

@@ -549,3 +549,33 @@ not done yet): verify the bank order once more (e.g. toggle-free check: read gpp
 known), make sure LDO25M/LDO26M are on (PMIC state unknown), mux gpp20 to SPI, drive gph1-0 low, release reset
 (gpp23-2 high, wait 200 ms), set up USI/SPI at 0x10D10000, then the 0x07 read to tell protocol v1 from v2 and IDENTIFY.
 Bank 0x180D0020 bit 0 (gpa1-0 under the same assumption) toggles on its own; it is unrelated to the keys.
+
+---
+
+## ACPM IPC table and touch-IRQ pull, read-only (*observed on hardware* 2026-11-19, shim 6cff535+`ACPM_PROBE`, `logs/cycle-20261119T061342Z.log`)
+
+`shim.c acpm_probe` (build flag `ACPM_PROBE=1`) only reads: APM SRAM 0x18500000 + initdata 0xA000 and the mailbox INTSR0,
+addresses from the captured DT (`acpm_ipc` reg, l. 6180-6195), layout from google-modules/soc/gs `057ab18a`
+`drivers/soc/google/acpm/fw_header/framework.h:36-82,125-134` and `acpm_ipc.h:105-117` (same offsets as gs101).
+
+- init: `ipc_channels` (+0x08) = 0x9270, `ipc_ap_max` (+0x18) = 15. All 15 descriptors at 0x9270 + i*0x48 carry id = i,
+  so the hand-derived stride 0x48 holds on gs201 too.
+- PMIC channel id 2 (desc 0x9300): type 1 (queue), `q_len` 5, `q_elem_size` 0x10; AP->APM queue rear/front words at
+  0x3A368/0x3A36C, buffer 0x3A370; APM->AP rear/front 0x3A308/0x3A30C, buffer 0x3A310; `ap_poll` 1. Both queues empty
+  (rear = front = 3). Mailbox INTSR0 = 0. **Identical in shape to bluejay run acpm3** (gs101 `layout_verified`/
+  `elem_unit_verified` were set on exactly these observations).
+- Touch IRQ bank gpa7 (0x180E0020): CON 0x10, DAT 0x7, **PUD 0x1300** -> pin 0 has no internal pull, yet reads high while
+  the IC is held in reset: an external pull-up is powered (*guess*: to VIO = LDO25M). gpp23 (0x10C40060) PUD 0x1010
+  (pin 2 = reset: none), gph1 (0x11840020) PUD 0x01001111. PUD at +8 = exynos850 bank layout (*guess* on gs201).
+
+S2MPG12 touch rails, *read from source* (google-modules/soc/gs `057ab18a`, `drivers/regulator/s2mpg12-regulator.c:282-285`,
+`include/linux/mfd/samsung/s2mpg12-register.h:112-113,552-578`, `drivers/mfd/s2mpg12-core.c:30` I2C_ADDR_PMIC = 1, channel 0):
+
+| Rail | reg | enable | vsel [5:0] | expected when on |
+|---|---|---|---|---|
+| LDO25M (VIO) | 0x44 | bit 7 | group 4: 700 mV + 25 mV * code | 0xAC (1.8 V, code 44) |
+| LDO26M (AVDD) | 0x45 | **bits 7:6** (mode: 3 on, 2 PWREN_MIF, 1 standby, 0 off) | group 5: 1800 mV + 25 mV * code | 0xFC (3.3 V, code 60) |
+
+LDO26M's two-bit enable differs from S2MPG10 (bit 7 only): the bluejay `rails` writer must NOT be reused on gs201 as is.
+Reading the two registers needs one ACPM request per register (SRAM slot + queue front + mailbox doorbell: writes to the
+IPC area, none to the PMIC); not done yet, needs the user's go-ahead.

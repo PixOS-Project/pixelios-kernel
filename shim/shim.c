@@ -728,6 +728,93 @@ static void pin_probe(void)
 }
 #endif
 
+#if defined(ACPM_PROBE) && SOC_GS201
+/* READ-ONLY look at the gs201 ACPM IPC area, before anything may ask the APM to read the PMIC.
+ * Nothing is written (no SRAM slot, no queue pointer, no doorbell): only try_read32.
+ * Addresses, captured cheetah DT (device/google/cheetah/hardware/kernel-devicetree.dts, acpm_ipc
+ * l. 6180-6195): mailbox 0x18210000 (size 0x1000), APM SRAM 0x18500000 (size 0x48000),
+ * initdata-base 0xA000; s2mpg12mfd acpm-ipc-channel = 2 (l. 11510).
+ * Layout, google-modules/soc/gs 057ab18a drivers/soc/google/acpm/fw_header/framework.h:36-82, 125-134
+ * (u32 pointers, CONFIG_GS_ACPM_MODULE): acpm_framework.ipc_channels @+0x08, ipc_ap_max @+0x18;
+ * struct ipc_channel stride 0x48 as hand-derived for gs101 (docs/research/23, verified there on a
+ * dump) = guess on gs201 until this dump is compared. Mailbox INTSR0 = +0x2c (acpm_ipc.h:108).
+ * Also the PUD (+8, exynos850 bank layout, guess on gs201) next to CON/DAT of the touch IRQ bank
+ * gpa7 (0x180E0020), the reset bank gpp23 (0x10C40060) and gph1 (0x11840020): with PUD = 0
+ * (no internal pull, as Linux sets ts-irq: DT l. 6503-6508) a high IRQ line while the IC is held
+ * in reset means an external pull-up has power (guess: to the touch VIO rail, LDO25M). */
+#define AP_MBOX		0x18210000UL
+#define AP_SRAM		0x18500000UL
+#define AP_SRAM_SIZE	0x48000u
+#define AP_INIT		0xA000u
+#define AP_STRIDE	0x48u
+#define AP_PMIC_CH	2u
+
+static int ap_rd(uint32_t off, uint32_t *v)
+{
+	*v = 0xdeadbeefu;
+	if (off > AP_SRAM_SIZE - 4u || (off & 3u))
+		return 0;
+	return try_read32(AP_SRAM + off, v);
+}
+
+static void acpm_probe(void)
+{
+	uint32_t w[8], v;
+	static const uintptr_t pins[] = { 0x180E0020UL, 0x10C40060UL, 0x11840020UL };
+
+	for (unsigned i = 0; i < sizeof pins / sizeof pins[0]; i++) {
+		uint32_t con = 0xdeadbeefu, dat = 0xdeadbeefu, pud = 0xdeadbeefu;
+		int ok = try_read32(pins[i], &con) && try_read32(pins[i] + 4u, &dat) && try_read32(pins[i] + 8u, &pud);
+		con_hex2(ok ? "ACPMPROBE pin" : "ACPMPROBE pin FAULT", "pa=", (uint32_t)pins[i], "con=", con);
+		con_hex2("ACPMPROBE pin", "dat=", dat, "pud=", pud);
+	}
+	v = 0xdeadbeefu;
+	con_hex2(try_read32(AP_MBOX + 0x2cu, &v) ? "ACPMPROBE mbox" : "ACPMPROBE mbox FAULT", "INTSR0@", (uint32_t)(AP_MBOX + 0x2cu), "=", v);
+	for (unsigned i = 0; i < 8; i++)
+		if (!ap_rd(AP_INIT + 4u * i, &w[i])) {
+			con_hex2("ACPMPROBE FAULT", "init+", 4u * i, "pa=", (uint32_t)(AP_SRAM + AP_INIT + 4u * i));
+			con_str("ACPMPROBE", "done (fault)");
+			return;
+		}
+	for (unsigned i = 0; i < 8; i += 2)
+		con_hex2("ACPMPROBE init", "w", w[i], "w+1", w[i + 1]);
+	uint32_t tab = w[2], n = w[6];
+	con_hex2("ACPMPROBE table", "ipc_channels=", tab, "ipc_ap_max=", n);
+	if (n == 0 || n > 32u || tab >= AP_SRAM_SIZE || n * AP_STRIDE > AP_SRAM_SIZE - tab) {
+		con_str("ACPMPROBE", "done (table implausible, stop)");
+		return;
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		uint32_t id = 0xdeadbeefu, type = 0xdeadbeefu, qlen = 0xdeadbeefu, esz = 0xdeadbeefu;
+		uint32_t d = tab + i * AP_STRIDE;
+		ap_rd(d, &id);
+		ap_rd(d + 0x0cu, &type);
+		ap_rd(d + 0x34u, &qlen);
+		ap_rd(d + 0x38u, &esz);
+		con_hex2("ACPMPROBE ch", "idx=", i, "id=", id);
+		con_hex2("ACPMPROBE   ", "type=", type, "qlen=", qlen);
+		con_hex2("ACPMPROBE   ", "esz=", esz, "desc@", d);
+		if (id != AP_PMIC_CH)
+			continue;
+		for (unsigned k = 0; k < 18; k += 2) {
+			uint32_t a = 0, b = 0;
+			ap_rd(d + 4u * k, &a);
+			ap_rd(d + 4u * (k + 1u), &b);
+			con_hex2("ACPMPROBE pmic desc", "w", a, "w+1", b);
+		}
+		/* rx_* (AP->APM) at words 4..6, tx_* (APM->AP) at 10..12: SRAM offsets of the index words / buffers */
+		static const unsigned ix[] = { 4, 5, 10, 11 };
+		for (unsigned k = 0; k < 4; k++) {
+			uint32_t p = 0, q = 0xdeadbeefu;
+			ap_rd(d + 4u * ix[k], &p);
+			ap_rd(p, &q);
+			con_hex2("ACPMPROBE pmic idx", "ptr=", p, "val=", q);
+		}
+	}
+	con_str("ACPMPROBE", "done");
+}
+#endif
+
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
@@ -814,6 +901,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(PIN_PROBE) && SOC_GS201
 	pin_probe();
+#endif
+#if defined(ACPM_PROBE) && SOC_GS201
+	acpm_probe();
 #endif
 #if SOC_GS201
 	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base
