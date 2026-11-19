@@ -96,3 +96,35 @@ mode, GPIO power, clocks).
 
 So the UART clock is PLL_ALV 787 MHz (RS: FIXEDRATE, cmucal-node.c:3557) / 2 / 2 = **196.75 MHz**. The arithmetic is
 read from source plus the measured selects; the PLL rate itself is not measured.
+
+**Correction.** The UART18 IP clock is DOUT_CLK_APM_USI**1**_UART: DT id 0x0e = CLK_APM_BASE 10 + 4, gs201.h:20. Its
+divider is at 0x1814. The 0x180c value read above belongs to USI0.
+
+## Observed: Bluetooth HCI over UART18 (BT_HCI step)
+*Observed on hardware* 2026-11-19, shim `BT_HCI=1` (commit d814306), `logs/cycle-20261119T200032Z.log`.
+
+**Clock.** CMU_APM: mux 1, funcsrc 0, div1814 = 1, all gates on. That gives a UART clock of 197,000,000 Hz (ALV/2 394
+MHz / 2, cal FIXEDRATE). Divisor for 115200 baud: UBRDIV 0x69, UFRACVAL 0xE.
+
+**Writes, all read back as written:**
+1. USI18 mode 0 → 1.
+2. gpa3 PUD 0x1111 → 0, CON 0 → 0x2222.
+3. UART set up (UCON 0xF3C5, RTS/CTS on).
+4. gpp16 pins 2/3 set to output low (CON 0x33 → 0x1133, PUD 0x1100 → 0).
+5. 30 ms later REG_ON high, then DEV_WAKE high, then a 200 ms wait.
+
+**Result:**
+- HCI_Reset: Command Complete, status 0.
+- Read_Local_Version: status 0, HCI version 0x0A (5.1), HCI revision 0x2000, LMP version 0x0A, LMP subversion 0x6209,
+  manufacturer 0x000F (Broadcom).
+- So the BCM4389 Bluetooth core is alive and talks H4 at 115200 8N1 with flow control, with no firmware download.
+- No byte arrived before the first command. UMSTAT was 0x11 after power-on (bit 0 CTS set: the chip asserts RTS).
+  BT host-wake (gpa6) stayed 0.
+
+**Restore.** REG_ON and DEV_WAKE low, gpp16, gpa3 and the USI mode back to their recorded values, UART back into USI
+reset. All read back as recorded.
+
+**Next for BT (not started):**
+1. Patchram download of `BTFW_*.hcd` from the user's own vendor image, kept outside git.
+2. Baud change (0xFC18).
+3. The XNU side: UART driver, ADT node, bluetoothd transport. Long road; see the iOS notes above.
