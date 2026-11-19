@@ -579,3 +579,17 @@ S2MPG12 touch rails, *read from source* (google-modules/soc/gs `057ab18a`, `driv
 LDO26M's two-bit enable differs from S2MPG10 (bit 7 only): the bluejay `rails` writer must NOT be reused on gs201 as is.
 Reading the two registers needs one ACPM request per register (SRAM slot + queue front + mailbox doorbell: writes to the
 IPC area, none to the PMIC); not done yet, needs the user's go-ahead.
+
+## Touch rails read through ACPM (*observed on hardware* 2026-11-19, shim d5fdc78 `ACPM_PROBE=1 ACPM_RAILS_READ=1`, `logs/cycle-20261119T064903Z.log`)
+
+One FUNC_READ request per register through `shim/acpm.c` (gs201 image cannot build an UPDATE); both returned RETURN 0, 8 IPC
+writes each (4-word slot, front, doorbell, reply rear, INTCR0), queues empty before (3/3).
+
+| Rail | raw | decoded |
+|---|---|---|
+| LDO25M (VIO) 0x44 | `0xAC` | enable bit 7 set, code 44 = **1800 mV, on** |
+| LDO26M (AVDD) 0x45 | `0xBC` | mode bits 7:6 = **2 (ON in PWREN_MIF mode)**, code 60 = **3300 mV** |
+
+So ABL leaves both touch supplies at the cheetah voltages. LDO26M is in mode 2, not Linux's initial mode 3 (ON); with the
+SoC running PWREN_MIF is asserted, so the rail should be on (*guess*: not measured at the rail). Touch bring-up needs no PMIC
+write; if the IC stays silent after reset, LDO26M mode 2 is the first suspect.
