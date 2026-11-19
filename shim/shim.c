@@ -1201,6 +1201,180 @@ static void wlbt_state(void)
 }
 #endif
 
+#if defined(BT_HCI) && SOC_GS201
+/* Bluetooth step 2 (gs201, WRITES pins, the USI18 mode, UART18 and the BT power GPIOs): power the BCM4389 BT core and ask it
+ * "HCI_Reset" + "Read_Local_Version" over UART18 at 115200 8N1 with RTS/CTS, no firmware download. Every write is recorded and
+ * restored at the end (BT_REG_ON low first). Facts (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md):
+ *   state before (observed 2026-11-19, WLBT_STATE): gpa3 CON 0, gpp16 CON 0x33 (pins 2/3 input), USI18 sysreg 0, UART18 in USI reset
+ *   UART18 clock = MUX_APM_FUNC (DT <0x74 0x0b>) -> DOUT_CLK_APM_USI1_UART (<0x74 0x0e>, gs201.h:15-20): CMU_APM 0x18000000 MUX
+ *     0x1000 [1:0] (OSCCLK_APM, FUNCSRC, PAD, OSCCLK_APM; cmucal-node.c:145-150), FUNCSRC 0x1004 [1:0] (ALV/2, /4, /16, /8;
+ *     :151-156), DIV 0x1814 [6:0] (cmucal-sfr.c:644, :5847), gates IPCLK 0x20ac PCLK 0x20b0 RSTNSYNC 0x2100 (:1104-1111). Rates
+ *     cmucal-node.c:3531-3536 (OSCCLK_APM 26 MHz, ALV/2 394, /4 197, /16 50, /8 99 MHz).
+ *   USI mode: sysreg 0x180204E0 + usi-offset 4, [2:0] := USI_UART_SW_CONF 1 (exynos_tty.c:299-300, :2655-2656; DT l.14660)
+ *   pins: uart18-bus gpa3-0..3 function 2, pud 0 (DT l.12377-12380); gpa3 = 0x180D0060 (pinctrl-gs201.c:77)
+ *   bt-reg-on gpp16-2 / bt-dev-wake gpp16-3: function 1 (output), pud 0 (DT l.17075-17080, 17206-17211); gpp16 = 0x10840200 (:122)
+ *   power-up: REG_ON low, 30 ms, REG_ON high, DEV_WAKE high, 10-20 ms (bluetooth/broadcom 07ab6e37 nitrous.c:615-646); we wait 200 ms
+ *   HCI: btbcm.c:274-332 (v6.12) via shim/btuart.h (host-tested). */
+#include "btuart.h"
+#define BT_UART	0x181B0000UL
+#define BT_CMU	0x18000000UL
+#define BT_SYSREG 0x180204E4UL
+#define BT_GPA3	0x180D0060UL
+#define BT_GPP16 0x10840200UL
+
+static int bt_rd(void *ctx, uint32_t off, uint32_t *v)
+{
+	(void)ctx;
+	if (off & 3u || off > 0xFCu)
+		return 0;
+	return try_read32(BT_UART + off, v);
+}
+
+static int bt_wr(void *ctx, uint32_t off, uint32_t v)
+{
+	(void)ctx;
+	if (!btuart_wr_ok(off))
+		return 0;
+	return try_write32(BT_UART + off, v);
+}
+
+static uint64_t bt_ticks(void *ctx)
+{
+	(void)ctx;
+	return now();
+}
+
+static void bt_ms(uint32_t ms)
+{
+	wait_ticks(counter_freq() / 1000u * ms);
+}
+
+/* read-modify-write of one field, logged; 1 = ok and read back as written */
+static int bt_rmw(const char *tag, uintptr_t pa, uint32_t mask, uint32_t val, uint32_t *old)
+{
+	uint32_t v = 0, r = 0;
+
+	if (!try_read32(pa, &v))
+		goto bad;
+	if (old)
+		*old = v;
+	if (!try_write32(pa, (v & ~mask) | (val & mask)) || !try_read32(pa, &r))
+		goto bad;
+	con_hex2(tag, "was=", v, "now=", r);
+	return (r & mask) == (val & mask);
+bad:
+	con_hex2(tag, "FAULT pa=", (uint32_t)pa, "val=", v);
+	return 0;
+}
+
+static void bt_hci(void)
+{
+	static const uint32_t osc_or_src[4] = { 26000000u, 0u, 100000000u, 26000000u };
+	static const uint32_t src[4] = { 394000000u, 197000000u, 50000000u, 99000000u };
+	struct btuart_io io = { NULL, bt_rd, bt_wr, bt_ticks, counter_freq() };
+	struct btuart_diag d;
+	struct hci_local_version ver = { 0, 0, 0, 0, 0, 0 };
+	uint32_t mux = 0, fsrc = 0, div = 0, gi = 0, gp = 0, gr = 0, clk;
+	uint32_t old_sys = 0, old_a3con = 0, old_a3pud = 0, old_p16con = 0, old_p16dat = 0, old_p16pud = 0;
+	int e, powered = 0;
+	uint8_t junk[64];
+
+	if (!io.tick_hz) {
+		con_str("BTHCI", "no counter: not run");
+		return;
+	}
+	if (!try_read32(BT_CMU + 0x1000, &mux) || !try_read32(BT_CMU + 0x1004, &fsrc) || !try_read32(BT_CMU + 0x1814, &div) ||
+	    !try_read32(BT_CMU + 0x20ac, &gi) || !try_read32(BT_CMU + 0x20b0, &gp) || !try_read32(BT_CMU + 0x2100, &gr)) {
+		con_str("BTHCI", "CMU_APM read fault: not run");
+		return;
+	}
+	con_hex2("BTHCI cmu", "mux=", mux, "funcsrc=", fsrc);
+	con_hex2("BTHCI cmu", "div1814=", div, "ipclk=", gi);
+	con_hex2("BTHCI cmu", "pclk=", gp, "rstnsync=", gr);
+	clk = (mux & 3u) == 1u ? src[fsrc & 3u] : osc_or_src[mux & 3u];
+	if ((mux & 3u) == 2u || !(gi & (1u << 21)) || !(gp & (1u << 21))) {
+		con_str("BTHCI", "UART18 clock source PAD or gates off: not run (no clock writes in this step)");
+		return;
+	}
+	clk /= (div & 0x7fu) + 1u;
+	con_hex2("BTHCI", "uart_clk_hz=", clk, "baud=", 115200u);
+
+	/* 1 USI mode, 2 pins, 3 UART */
+	if (!bt_rmw("BTHCI usi18 mode", BT_SYSREG, 0x7u, 0x1u, &old_sys) ||
+	    !bt_rmw("BTHCI gpa3 pud", BT_GPA3 + 0x8, 0xFFFFu, 0x0000u, &old_a3pud) ||
+	    !bt_rmw("BTHCI gpa3 con", BT_GPA3 + 0x0, 0xFFFFu, 0x2222u, &old_a3con)) {
+		con_str("BTHCI", "setup write failed");
+		goto restore;
+	}
+	e = btuart_setup(&io, clk, 115200u, 1, &d);
+	con_hex2("BTHCI uart setup", "err=", (uint32_t)e, "ucon=", d.ucon);
+	con_hex2("BTHCI uart div", "ubrdiv=", d.ubrdiv, "ufracval=", d.ufracval);
+	if (e)
+		goto restore;
+
+	/* 4 BT power: gpp16-2 REG_ON, gpp16-3 DEV_WAKE outputs, low; 30 ms; REG_ON high; DEV_WAKE high */
+	if (!bt_rmw("BTHCI gpp16 dat low", BT_GPP16 + 0x4, 0xCu, 0x0u, &old_p16dat) ||
+	    !bt_rmw("BTHCI gpp16 pud", BT_GPP16 + 0x8, 0xFF00u, 0x0000u, &old_p16pud) ||
+	    !bt_rmw("BTHCI gpp16 con", BT_GPP16 + 0x0, 0xFF00u, 0x1100u, &old_p16con)) {
+		con_str("BTHCI", "gpio setup failed");
+		goto restore;
+	}
+	powered = 1;
+	bt_ms(30);
+	if (!bt_rmw("BTHCI REG_ON high", BT_GPP16 + 0x4, 0x4u, 0x4u, NULL) ||
+	    !bt_rmw("BTHCI DEV_WAKE high", BT_GPP16 + 0x4, 0x8u, 0x8u, NULL))
+		goto restore;
+	bt_ms(200);
+	{
+		uint32_t hw = 0, ms = 0, fs = 0;
+		(void)try_read32(0x180E0004UL, &hw);
+		(void)bt_rd(NULL, BTUART_UMSTAT, &ms);
+		(void)bt_rd(NULL, BTUART_UFSTAT, &fs);
+		con_hex2("BTHCI after power", "gpa6dat=", hw, "umstat=", ms);
+		con_hex2("BTHCI after power", "ufstat=", fs, "-", 0);
+	}
+	/* drain whatever arrived on power-up (bounded) */
+	for (unsigned k = 0; k < 4; k++) {
+		e = btuart_read(&io, junk, 1, 20000u, &d);
+		if (e)
+			break;
+		con_hex2("BTHCI rx before cmd", "byte=", junk[0], "-", 0);
+	}
+
+	/* 5 HCI */
+	e = hci_reset(&io, 1000000u, &d);
+	con_hex2("BTHCI HCI_Reset", "err=", (uint32_t)e, "evt=", d.evt);
+	con_hex2("BTHCI HCI_Reset", "status=", d.status, "ufstat=", d.ufstat);
+	if (e) {
+		con_hex2("BTHCI HCI_Reset diag", "got=", d.got, "uerstat=", d.uerstat);
+		goto restore;
+	}
+	bt_ms(100);	/* btbcm.c:288 */
+	e = hci_read_local_version(&io, &ver, 1000000u, &d);
+	con_hex2("BTHCI Read_Local_Version", "err=", (uint32_t)e, "status=", ver.status);
+	if (!e) {
+		con_hex2("BTHCI version", "hci_ver=", ver.hci_ver, "hci_rev=", ver.hci_rev);
+		con_hex2("BTHCI version", "lmp_ver=", ver.lmp_ver, "lmp_subver=", ver.lmp_subver);
+		con_hex2("BTHCI version", "manufacturer=", ver.manufacturer, "-", 0);
+	}
+
+restore:
+	/* BT power off first, then UART, pins and USI mode back to what they were */
+	if (powered) {
+		(void)bt_rmw("BTHCI restore gpp16 dat", BT_GPP16 + 0x4, 0xCu, old_p16dat & 0xCu, NULL);
+		bt_ms(5);
+		(void)bt_rmw("BTHCI restore gpp16 con", BT_GPP16 + 0x0, 0xFF00u, old_p16con & 0xFF00u, NULL);
+		(void)bt_rmw("BTHCI restore gpp16 pud", BT_GPP16 + 0x8, 0xFF00u, old_p16pud & 0xFF00u, NULL);
+	}
+	(void)btuart_teardown(&io);
+	(void)try_write32(BT_UART + BTUART_USI_CON, 1u);	/* back into USI reset, as observed before */
+	(void)bt_rmw("BTHCI restore gpa3 con", BT_GPA3 + 0x0, 0xFFFFu, old_a3con & 0xFFFFu, NULL);
+	(void)bt_rmw("BTHCI restore gpa3 pud", BT_GPA3 + 0x8, 0xFFFFu, old_a3pud & 0xFFFFu, NULL);
+	(void)bt_rmw("BTHCI restore usi18 mode", BT_SYSREG, 0x7u, old_sys & 0x7u, NULL);
+	con_str("BTHCI", "done");
+}
+#endif
+
 #if defined(BATT_READ) && SOC_GS201
 /* Battery step 3 (gs201, WRITES the HSI2C controller only): register READS from the MAX77759 on hsi2c@10D60000 through shim/hsi2c.h
  * (the exynos5 polled sequence, host-tested). The controller is used in the state ABL leaves (I2C_STATE, observed 2026-11-19) and
@@ -1805,6 +1979,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(WLBT_STATE) && SOC_GS201
 	wlbt_state();
+#endif
+#if defined(BT_HCI) && SOC_GS201
+	bt_hci();
 #endif
 #if defined(BATT_READ) && SOC_GS201
 	batt_read();
