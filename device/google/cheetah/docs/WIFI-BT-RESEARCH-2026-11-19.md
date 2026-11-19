@@ -1,0 +1,60 @@
+# Cheetah: Wi-Fi / Bluetooth research, 2026-11-19
+
+Desk research only. No device access and no code yet. Tags: *read from source* (RS), *from DTS*, *from repo doc*, *guess*.
+
+## Sources
+- google-modules/soc/gs pantah `057ab18a9cc0` (SG) and bluejay `2040787`
+- devices/google/pantah `f72c062f` and devices/google/gs201 `606d4345`
+- bluetooth/broadcom `07ab6e37`
+- Linux v6.12 `btbcm.c` / `hci_bcm.c`
+- Strings from the cheetah factory `vendor.img`; not extracted to the repo
+- The D22AP ADT
+
+## Chip
+- **BCM4389 for Wi-Fi and BT.** pantah `BUILD.bazel:116` (bcmdhd4389), DTS l.12625 (wlan, ch-num 1), DTS l.5827 (BT
+  "goog,nitrous"). (RS / DTS)
+- **Firmware names:** Wi-Fi `fw_bcmdhd.bin`; BT `BTFW_B.hcd` / `BTFW_D.hcd` (vendor.img strings). The firmware pin in
+  0128 is bluejay's and must be re-pinned for cheetah (guess: the bytes differ).
+
+## Wi-Fi: PCIe
+- **Same instance as bluejay** (DTS l.12585-12632, iomem.txt:41-56):
+  - `pcie@14520000`, ch 1, 1 lane, Gen2.
+  - Unchanged: DBI 0x14800000, CFG 0x60FFE000, MEM 0x60000000, PMA 0x14550000, PCS 0x14540000, SYSREG 0x14420000.
+  - New: UDBG 0x14560000.
+- **Differences** (DTS; pinctrl-gs201.c SG):
+  - PMU is the syscon 0x18060000, so the PHY isolation word is 0x18063EC4.
+  - WLAN_EN gph2-4 (pinctrl@14440000). PERST gph2-0, CLKREQ gph2-1, DEV_WAKE gph2-5.
+  - HOST_WAKE gpa6-1 (0x180E0000).
+  - PHY rails are S2MPG13 LDO3S/LDO18S, both always-on.
+  - `use-sysmmu` is true.
+- **Driver code** (RS): rc.c, rc.h and common.h are byte-identical to bluejay. `pcie-exynos-gs201-rc-cal.c` has the
+  same structure as the gs101 cal, but different values: 151 vs 133 writes, extra PCS rows, about 30 UDBG debug writes,
+  and a check of 6 PMA reset values.
+- **Porting:** the shim `wlanlink.c` table can be ported with a new `soc/google/gs201/wlan_seq.json`, plus allowlist /
+  PMU / GPIO changes and widening the SOC_GS101 gates (guess for the exact effort).
+
+## Bluetooth: UART
+- **UART** (vendor HAL `UartPort=/dev/ttySAC18`; DTS l.7273-7298):
+  - `serial@181B0000` (USI18), sysreg 0x180204E4.
+  - Pins gpa3-0..3 function 2.
+- **GPIOs** (DTS l.5827-5837; pinctrl-gs201.c:122):
+  - BT_REG_ON gpp16-2, DEV_WAKE gpp16-3 (pinctrl@10840000 + 0x200).
+  - HOST_WAKE gpa6-6.
+- **Power-up** (nitrous.c:615-646, RS): REG_ON low, 30 ms, REG_ON high, DEV_WAKE high, then 10-20 ms.
+- **HCI** (Linux btbcm.c:278,318 and hci_bcm.c:1311, RS):
+  1. 115200 baud.
+  2. HCI_Reset `01 03 0C 00`, expect `04 0E 04 01 03 0C 00`.
+  3. Read_Local_Version `01 01 10 00`.
+  4. Patchram: 0xFC2E, then records.
+  5. Baud change: 0xFC18.
+  - That BCM4389 follows this flow is a guess.
+- **iOS D22AP ADT** (parsed, RS): `arm-io/uart1/bluetooth`, compatible `bluetooth,n88`, 3,000,000 baud, Broadcom-class
+  chip. This is the same transport family (guess).
+
+## Plan (shortest visible results)
+1. **[read-only] Shim probe:**
+   - BT: UART18 registers, sysreg USI mode, gpa3 / gpp16 / gpa6 pin state.
+   - Wi-Fi: PMU 0x18063EC4, gph2 pin state, CMU_HSI2 0x14400800.
+2. **[write, review + user confirmation] BT HCI:** HCI reset and version read from the shim. Teardown: REG_ON low.
+3. **[write, review + user confirmation] Wi-Fi:** gs201 `wlan_seq.json`, link up to L0, then read endpoint config
+   (expect 14E4:4441), as bluejay A1-A5.
