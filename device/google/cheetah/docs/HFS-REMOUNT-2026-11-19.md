@@ -30,5 +30,15 @@ every later mount opens the journal first and fails the contiguity check.
 
 pixelios-userland: `mkfs.hfsplus -n c=4096,a=4096` (catalog and attributes nodes = block size, so the check always passes,
 however the Linux hfsplus build guest grows the files) in `tools/build-ios-root-rootless.sh` and `tools/mkiosroot.sh`;
-`tools/check-ios-root.py` now fails an image whose B-tree extents are not whole nodes (it flags cheetah-19). Device result of the
-rebuilt image: see below once run.
+`tools/check-ios-root.py` now fails an image whose B-tree extents are not whole nodes (it flags cheetah-19). 
+
+## Device result (*observed on hardware* 2026-11-19, kernel 8d3d94c stack incl. 0179/0180, `ios-root-cheetah-20.img`
+sha256 1e714f7a..., built by pixelios-userland 4e8bed5)
+
+- `logs/cycle-20261119T113110Z.log`: cheetah-20 freshly flashed, `hfs: Initializing the journal`, `hfs: mounted iOSRoot`,
+  SpringBoard up; the watchdog stop (`sweetwdt_stop=600`) reset it hard.
+- `logs/cycle-20261119T115317Z.log`: **no re-flash**, right after that hard reset: `jnl: replay_journal: from 166400 to
+  2361856 ... journal replay done`, `hfs: mounted iOSRoot`, SpringBoard up again.
+
+So the root survives reboots, including an unclean one; a re-flash is only needed for a deliberately clean state.
+`check-ios-root.py` on cheetah-20: catalog / attributes / extents node size 4096 = block size.
