@@ -621,3 +621,26 @@ Run 2 (`logs/cycle-20261119T081008Z.log`, shim 52603ab, same writes, then the re
   report yet.
 
 Next: step 4, the SPI controller (spi@10D10000, USI, clocks), then read the 4 bytes after writing 0x07 (v1 vs v2), IDENTIFY.
+
+## Step 4: SPI works, the IC identifies itself (*observed on hardware* 2026-11-19, shim b06f935 `TOUCH_PINS=1 SPI_STATE=1 TOUCH_SPI=1`, `logs/cycle-20261119T084134Z.log`, no userdata re-flash)
+
+Read-only state first (shim d32ded2 `SPI_STATE=1`, `logs/cycle-20261119T082953Z.log`): CMU_PERIC1 USI0 user mux +0x620 = 0x10 (source
+CLKCMU_PERIC1_IP, rate unknown), PLL_CON1 +0x624 = 0, divider +0x1808 = 0, gates IPCLK/PCLK/RSTNSYNC = 0x00200000 (CG_VAL on), QCH
++0x3038 = 0x003F0002; USI mode 0x10C21000 = 0 (no mode); SPI regs all 0, USI_CON +0xC4 = 1 (USI reset held), USI_OPTION +0xC8 = 1,
++0xDC = 0x00400040 (64-byte FIFOs, matches samsung,spi-fifosize 0x40).
+
+Step 4 (sources in the `touch_spi()` comment: cal-if/gs201 + Google `drivers/spi/spi-s3c64xx.c` at google-modules/soc/gs 057ab18a):
+- Clock: mux bit 4 := 0 (OSCCLK_PERIC1 26 MHz), divider := 5 -> ipclk 4.33 MHz, SCK = ipclk / 4 = **1.08 MHz**. Read back mux 0,
+  div 5.
+- USI mode := 2 (SPI), USI_CON := 0; hwinit as Google's driver (CS_REG 1, MODE_CFG = TRAILCNT 0x1FF80000, CH_CFG 0, FB_CLK 0).
+- **Self-loopback PASS**: TX `5A A5 3C C3` -> RX `5A A5 3C C3` (chip not selected).
+- Read with CS (GPIO gpp20-3 low + CS_REG 0), TX 0xFF, no command: header **`A5 10 18 00`** = TouchComm **v1**, REPORT_IDENTIFY,
+  length 24. Continued read (27 bytes): `A5 03` + payload + `5A`:
+  `01 01 53 33 39 30 38 47 41 31 42 30 2D 31 35 2E 30 00 00 A3 3E 00 00 04` = version 1, **mode 1 (application firmware)**,
+  part number **"S3908GA1B0-15.0"**, build_id 0x003EA300, max_write_size 1024 (struct tcm_identification_info, section 2.1;
+  the 24-byte v1 length is now verified).
+- ATTN (gpa7-0) low before the read, **high after it**: the IC handed over its report.
+
+So the whole AP-side path works: rails (as ABL leaves them), pins, reset, USI0 clock from OSCCLK, SPI engine, TouchComm v1.
+Open: commands (GET_TOUCH_REPORT_CONFIG 0x25, then touch reports 0x11 while the screen is touched), the TOP clock source at the
+production 10 MHz, and the kernel driver that feeds SweetHIDTouch.
