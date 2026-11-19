@@ -605,3 +605,19 @@ pin survey and ACPM_PROBE were right.
 Linux pin states for touch (captured DT): `spi0-bus` gpp20-0..2 function 3, pud 0 (l. 10085-10090); `ts_spi_cs_active` gpp20-3
 function 1 (GPIO output, CS active low), pud 0 (l. 10325-10331); `ap2aoc-spi-sel` gph1-0 pud 0, no function (driven as GPIO,
 l. 14355-14361); `ts-reset` gpp23-2 pud 0 (l. 10460).
+
+## Steps 2+3: pins set, reset released, the IC answers (*observed on hardware* 2026-11-19, shim 52603ab `TOUCH_PINS=1`)
+
+Run 1 (`logs/cycle-20261119T075048Z.log`, shim 77fac41): step 2 wrote and read back exactly: gpp20 CON 0x0 -> **0x1333**
+(gpp20-0..2 SPI function 3, gpp20-3 GPIO output, DAT bit 3 high = CS inactive), gph1 CON 0x00110000 -> **0x00110001** with DAT bit 0
+low (ap2aoc = AP). The reset release (gpp23 DAT bit 2 := 1) read back 0 *immediately* after the write and the probe stopped there.
+
+Run 2 (`logs/cycle-20261119T081008Z.log`, shim 52603ab, same writes, then the reset level watched for 100 ms):
+- gpp23 DAT bit 2 read **high from the first poll (< 1 ms)**: the immediate read-back in run 1 was just too early (DAT reads the
+  pad; *guess*: a small RC on the line). End state gpp23 DAT 0x4.
+- **ATTN (gpa7-0) went low 121 ms after the reset release and stayed low for the rest of the 10 s window** (980 samples after the
+  edge, all low; one edge). That is the TouchComm behaviour after reset: the IC raises ATTN with its startup/identify report
+  and holds it until the host reads it (TOUCH-RESEARCH protocol section). So power, pins and the IC work; nothing reads the
+  report yet.
+
+Next: step 4, the SPI controller (spi@10D10000, USI, clocks), then read the 4 bytes after writing 0x07 (v1 vs v2), IDENTIFY.
