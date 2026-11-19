@@ -4,7 +4,8 @@ After a first iOS boot the HFS catalog on userdata is invalid on the next mount 
 shutdown with an empty journal (observed 2026-11-19, logs/cycle-20261119T095151Z.log): the damage comes from writes in
 normal operation. sweetufsverify=1 reads every WRITE(10) back and compares it with the data handed to the controller
 (reads only, nothing else changes); mismatches are logged with the block and byte. sweetufswlog=N logs the first N
-writes (device LBA, offset in the partition, blocks, the buf's blkno and the current sector size).
+writes (device LBA, offset in the partition, blocks, the buf's blkno and the current sector size) and the
+DKIOCSYNCHRONIZE requests; sweetufssync=1 issues SYNCHRONIZE CACHE after every write (test of the device write cache).
 
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
