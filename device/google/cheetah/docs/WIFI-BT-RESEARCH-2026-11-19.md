@@ -371,3 +371,25 @@ Code: `tools/gen_wlan_seq.py --soc gs201` (`g_chip_rows`, `g_chip_teardown`), `s
    `tools/test-bluejay-boot.py`. Those changes are: new pins, the hold/srp needles, and the gs201 `wlan_link_run` site.
    That site had broken the bluejay build audit since bb2e7e4 and is now accepted only in its exact form. All of this
    stays on wip (AGENTS rule 8).
+
+## Observed: S28-S36 on cheetah (2026-11-19)
+
+**Run 1: watchdog reset.** The first `--wlan-link=36` run (`logs/cycle-20261119T231036Z.log`) went through S32 and then the
+phone reset.
+- A `WLAN_LINK_SLOWLOG` run (200 ms per line, `-231533Z`) reset earlier, mid-S28. So the cause is time, not a step: ABL's
+  CL0 watchdog stays armed in WDT_ARMED builds and the long table outlasts its period.
+- Fix (6e408d3): `ramlog_line` pets the watchdog on every logged line, gs201 WDT_ARMED builds only (WTCNT := WTDAT, the
+  kp_pet write). A hang still stops the lines and resets.
+
+**Run 2, with the fix** (`logs/cycle-20261119T232745Z.log`): `reached=S36 stopped=none restore=ok`.
+
+| Step | Result |
+|---|---|
+| S28 | BAR sizing: BAR0 0xFFFF0004 (64 KiB), BAR2 0xFFC00004 (4 MiB) |
+| S30 | Chip id word **0x10034389** (BCM4389 rev 3) |
+| S31 | Window 0x18105000; clk_ctl_st 0x02010240 (same as bluejay) |
+| S32 | EROM walked to EOT (0x0000000F) |
+| S33 | PMU / ARM CA7 wrapper / SYS_MEM wrapper reads ok |
+| S34 | `skip: SRPWR request, domain 1 already up (no write)` (powerctl 0x00030300) |
+| S35 | SYS_MEM reset + sizing; ROM banks present, so bankidx write skipped (coreinfo 0x00000115, bankinfo 0x0F00039F) |
+| S36 | ARM CA7 halt ok |
