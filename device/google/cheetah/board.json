@@ -73,5 +73,49 @@
     ]
   ],
   "key_active_low": 1,
-  "key_pins_note": "OBSERVED ON HARDWARE 2026-11-18 (shim c35752f KEY_PROBE, logs/cycle-20261118T213837Z.log): vol+ = bank 0x180E0040 bit 5, vol- = bank 0x180D00E0 bit 1, both 1 when released (active low); matches the DT gpio-keys gpa8 pin 5 / gpa10 pin 1 (hardware/kernel-devicetree.dts l. 2715-2735). Power is a PMIC key (s2mpg12-keys), not a GPIO: not listed."
+  "key_pins_note": "OBSERVED ON HARDWARE 2026-11-18 (shim c35752f KEY_PROBE, logs/cycle-20261118T213837Z.log): vol+ = bank 0x180E0040 bit 5, vol- = bank 0x180D00E0 bit 1, both 1 when released (active low); matches the DT gpio-keys gpa8 pin 5 / gpa10 pin 1 (hardware/kernel-devicetree.dts l. 2715-2735). Power is a PMIC key (s2mpg12-keys), not a GPIO: not listed.",
+  "tcm_spi": [
+    "0x10D10000",
+    "0x100"
+  ],
+  "tcm_usi_mode": [
+    "0x10C21000",
+    "0x2",
+    "0x7"
+  ],
+  "tcm_clk_mux": [
+    "0x10C00620",
+    4
+  ],
+  "tcm_clk_div": [
+    "0x10C01808",
+    "0x5",
+    "0xF"
+  ],
+  "tcm_spi_pins": [
+    "0x10C40000",
+    "0xFFFF",
+    "0x1333"
+  ],
+  "tcm_misc": [
+    0,
+    2
+  ],
+  "tcm_pin_cs": [
+    "0x10C40000",
+    3
+  ],
+  "tcm_pin_reset": [
+    "0x10C40060",
+    2
+  ],
+  "tcm_pin_irq": [
+    "0x180E0020",
+    0
+  ],
+  "tcm_pin_sel": [
+    "0x11840020",
+    0
+  ],
+  "tcm_note": "ADT /sweet-tcm for bsd/dev/sweet_touch_tcm.c (xnu patch 0179), Synaptics S3908 TouchComm v1 on spi@10D10000 (captured DT l. 16572-16640). All values OBSERVED working on the device 2026-11-19 with the shim (device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md steps 2-5, shim b06f935/2dd8fe6). tcm_spi = SPI engine base, size; tcm_usi_mode = USI mode register (syscon 0x10C21000 + samsung,usi-offset 0), value USI_SPI_SW_CONF 2, mask 7 (Google spi-s3c64xx.c:150-152); tcm_clk_mux = CMU_PERIC1 PLL_CON0_MUX_CLKCMU_PERIC1_USI0_USI_USER and its select bit (cleared = OSCCLK_PERIC1 26 MHz; cal-if/gs201 cmucal-sfr.c:595,5744); tcm_clk_div = DIV_CLK_PERIC1_USI0_USI, value 5, mask 0xF (cmucal-sfr.c:980,6687) -> SCK 26/6/4 = 1.08 MHz; tcm_spi_pins = gpp20 bank (pinctrl-gs201.c:130), CON mask, value 0x1333 (pins 0-2 function 3 spi0-bus, pin 3 GPIO output ts_spi_cs_active: DT l. 10085-10090, 10325-10331); tcm_misc = FB_CLK feedback delay 0 (samsung,spi-feedback-delay), cs-clock-delay 2 us (DT controller-data); pins (bank base, pin): cs gpp20-3, reset gpp23-2 (bank +0x60, pinctrl-gs201.c:133; DT synaptics,reset-gpio), irq gpa7-0 (FAR_ALIVE 0x180E0000 + 0x20, pinctrl-gs201.c:87; DT ts-irq), sel = ap2aoc-spi-sel gph1-0 (0x11840000 + 0x20, pinctrl-gs201.c:143), driven low = AP. Bank layout CON +0, DAT +4 (pinctrl-gs201.c bank_type_6/7). The touch rails LDO25M/LDO26M are on as ABL leaves them (read through ACPM 2026-11-19); the driver does not touch the PMIC."
 }

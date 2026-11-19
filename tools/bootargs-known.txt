@@ -488,10 +488,11 @@ sweetremote	patch:0100
 sweetrestart	patch:0083
 sweetsample	patch:0054
 sweetscan	patch:0051
-sweettouch	patch:0088
+sweettouch	patch:0088,0179
 sweettouchclk	patch:0089
 sweettouchcs	patch:0095
 sweettouchdelay	patch:0088
+sweettouchlog	patch:0179
 sweettouchmux	patch:0088
 sweettouchpoke	patch:0093
 sweettouchvar	patch:0090

@@ -609,6 +609,10 @@ else
 	awk '$0=="+++ b/bsd/dev/sweet_ftm5.h"{on=1;next} on&&/^--- /{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0088-sweet-gs101-touch.patch > $O/sweet_ftm5.h
 	chk "ftm5_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/ftm5_host_test ftm5_host_test.c
 	chk "ftm5_host_test" $O/ftm5_host_test
+	# pure TouchComm v1 parser of the cheetah touch driver: extracted from xnu patch 0179, tested against bytes the S3908 sent
+	awk '$0=="+++ b/bsd/dev/sweet_tcm.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0179-cheetah-touch-tcm.patch > $O/sweet_tcm.h
+	chk "tcm_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/tcm_host_test tcm_host_test.c
+	chk "tcm_host_test" $O/tcm_host_test
 	awk '$0=="+++ b/bsd/dev/sweet_mali_pt.h"{on=1;next} on&&/^--- /{exit} on&&/^diff /{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0104-sweet-mali-driver-core.patch > $O/sweet_mali_pt.h
 	chk "mali_pt_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/mali_pt_host_test mali_pt_host_test.c
 	chk "mali_pt_host_test" $O/mali_pt_host_test

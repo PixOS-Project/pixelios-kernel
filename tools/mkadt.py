@@ -285,6 +285,22 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
                        for v in (k, base + off + config['gpio_alive_dat_off'], pin)])),
         ('active-low', u32(config['key_active_low'])),
     ]) if 'key_pins' in config and not qemu else None
+    # bsd/dev/sweet_touch_tcm.c (patch 0179): the Synaptics TouchComm touchscreen (cheetah). Only boards whose board.json
+    # has tcm_spi get the node; every value and its source is in board.json tcm_note. Pins are (bank base, pin) u64 pairs.
+    tcm = node('sweet-tcm', [
+        ph(),
+        ('compatible', cstr('synaptics,tcm-spi')),
+        ('spi', u64(*config['tcm_spi'])),
+        ('usi-mode', u64(*config['tcm_usi_mode'])),
+        ('clk-mux', u64(*config['tcm_clk_mux'])),
+        ('clk-div', u64(*config['tcm_clk_div'])),
+        ('spi-pins', u64(*config['tcm_spi_pins'])),
+        ('misc', u64(*config['tcm_misc'])),
+        ('pin-cs', u64(*config['tcm_pin_cs'])),
+        ('pin-reset', u64(*config['tcm_pin_reset'])),
+        ('pin-irq', u64(*config['tcm_pin_irq'])),
+        ('pin-sel', u64(*config['tcm_pin_sel'])),
+    ]) if 'tcm_spi' in config and not qemu else None
     # bsd/dev/sweet_touch_gs101.c (patch 0088): the FTM5 touchscreen. Only boards whose board.json names a touch IC
     # (touch_chip_id) get the node; sweet keeps an unchanged tree. Pins are (bank register base, pin) u64 pairs; the
     # bank bases and the USI/SPI engine come from soc.json (sources cited there).
@@ -351,7 +367,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []))
+    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []) + ([tcm] if tcm else []))
 
 
 if __name__ == '__main__':
