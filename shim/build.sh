@@ -245,6 +245,12 @@ fi
 if [ -n "${ACPM_RAILS_READ:-}" ]; then
 	CFLAGS="$CFLAGS -DACPM_RAILS_READ"	# gs201: ACPM FUNC_READ of S2MPG12 L25M/L26M_CTRL (shim.c acpm_rails_read via acpm.c); links acpm.o
 fi
+if [ -n "${BATT_READ:-}" ]; then
+	CFLAGS="$CFLAGS -DBATT_READ"	# gs201 WRITES the HSI2C controller: MAX77759 register reads (PMIC id, fuel gauge, charger status; shim.c batt_read)
+fi
+if [ -n "${I2C_STATE:-}" ]; then
+	CFLAGS="$CFLAGS -DI2C_STATE"	# gs201: read-only dump of the fuel-gauge HSI2C (USI13) clocks, USI mode, pins, controller (shim.c i2c_state)
+fi
 if [ -n "${PWRKEY_READ:-}" ]; then
 	CFLAGS="$CFLAGS -DPWRKEY_READ"	# gs201: 30 s ACPM FUNC_READ poll of S2MPG12 PM STATUS1 (power key level; shim.c pwrkey_read via acpm.c); links acpm.o
 fi
@@ -624,6 +630,8 @@ else
 	awk '$0=="+++ b/bsd/dev/sweet_acpm.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0182-cheetah-pwrkey-acpm.patch > $O/sweet_acpm.h
 	chk "acpm_xnu_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/acpm_xnu_host_test acpm_xnu_host_test.c
 	chk "acpm_xnu_host_test" $O/acpm_xnu_host_test
+	chk "hsi2c_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/hsi2c_host_test hsi2c_host_test.c
+	chk "hsi2c_host_test" $O/hsi2c_host_test
 	awk '$0=="+++ b/bsd/dev/sweet_mali_pt.h"{on=1;next} on&&/^--- /{exit} on&&/^diff /{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0104-sweet-mali-driver-core.patch > $O/sweet_mali_pt.h
 	chk "mali_pt_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/mali_pt_host_test mali_pt_host_test.c
 	chk "mali_pt_host_test" $O/mali_pt_host_test

@@ -1103,6 +1103,160 @@ static void spi_state(void)
 }
 #endif
 
+#if defined(I2C_STATE) && SOC_GS201
+/* Battery step 2, READ-ONLY: state of the fuel-gauge / charger bus hsi2c@10D60000 (= USI13 of PERIC1) as ABL leaves it, to learn
+ * whether the bus is already set up. Sources, google-modules/soc/gs 057ab18a: controller register map
+ * drivers/i2c/busses/i2c-exynos5.c:46-228; USI mode = syscon 0x10C21000 + samsung,usi-offset 0x14 bits 2:0 (4 = I2C,
+ * i2c-exynos5.c:225-226,1175-1186; captured DT l. 5366-5370, 5569-5590); CMU_PERIC1 0x10C00000 (cal-if/gs201/cmucal-sfr.c:46):
+ * USI13 user mux +0x660, DIV +0x1818, IPCLK gate +0x2050, PCLK gate +0x2054, RSTNSYNC +0x2094, QCH +0x3048 (sfr.c:607,986,
+ * 2750,2761-2762,4070); pins hsi2c13-bus = gpp25-0/1 function 2, bank gpp25 at pinctrl@10C40000 + 0xA0 (pinctrl-gs201.c:135,
+ * captured DT l. 10289-10294, 10411-10419). Controller registers are read only when the PCLK gate is on or automatic; RX_DATA
+ * (+0x38, pops the FIFO) and MANUAL_CMD (+0x4C) are never read. Nothing is written. */
+#define IS_CMU	0x10C00000UL
+#define IS_I2C	0x10D60000UL
+#define IS_USIM	0x10C21014UL
+#define IS_GPP25 0x10C400A0UL
+
+static void i2c_state(void)
+{
+	static const uint32_t cmu[] = { 0x660, 0x664, 0x1818, 0x2050, 0x2054, 0x2094, 0x3048 };
+	static const uint32_t pins[] = { 0x0, 0x4, 0x8, 0xC, 0x10, 0x14 };
+	uint32_t v, pclk = 0;
+
+	for (unsigned i = 0; i < sizeof cmu / sizeof cmu[0]; i++) {
+		v = 0xdeadbeefu;
+		con_hex2(try_read32(IS_CMU + cmu[i], &v) ? "I2CSTATE cmu" : "I2CSTATE cmu FAULT", "off=", cmu[i], "val=", v);
+		if (cmu[i] == 0x2054)
+			pclk = v;
+	}
+	v = 0xdeadbeefu;
+	con_hex2(try_read32(IS_USIM, &v) ? "I2CSTATE usi" : "I2CSTATE usi FAULT", "mode@", (uint32_t)IS_USIM, "=", v);
+	for (unsigned i = 0; i < sizeof pins / sizeof pins[0]; i++) {
+		v = 0xdeadbeefu;
+		con_hex2(try_read32(IS_GPP25 + pins[i], &v) ? "I2CSTATE gpp25" : "I2CSTATE gpp25 FAULT", "off=", pins[i], "val=", v);
+	}
+	if (!(pclk & ((1u << 21) | (1u << 28))) || pclk == 0xdeadbeefu) {
+		con_str("I2CSTATE", "PCLK gate off and not automatic: controller registers not read");
+		con_str("I2CSTATE", "done");
+		return;
+	}
+	static const uint32_t reg[] = { 0x00, 0x04, 0x08, 0x0C, 0x10, 0x20, 0x24, 0x2C, 0x30, 0x40, 0x44, 0x48, 0x50, 0x54, 0x58, 0x5C,
+					0x60, 0x64, 0x68, 0x6C, 0x70, 0xC4, 0xC8 };
+	for (unsigned i = 0; i < sizeof reg / sizeof reg[0]; i++) {
+		v = 0xdeadbeefu;
+		con_hex2(try_read32(IS_I2C + reg[i], &v) ? "I2CSTATE i2c" : "I2CSTATE i2c FAULT", "off=", reg[i], "val=", v);
+	}
+	con_str("I2CSTATE", "done");
+}
+#endif
+
+#if defined(BATT_READ) && SOC_GS201
+/* Battery step 3 (gs201, WRITES the HSI2C controller only): register READS from the MAX77759 on hsi2c@10D60000 through shim/hsi2c.h
+ * (the exynos5 polled sequence, host-tested). The controller is used in the state ABL leaves (I2C_STATE, observed 2026-11-19) and
+ * never initialised or reset; the only byte sent to a device is a register number. Devices and registers (read from source, bms
+ * 0dc346205b6b / gs 057ab18a; see device/google/cheetah/docs/BATTERY-2026-11-19.md): PMIC 0x66 reg 0x00 ID (0x3B = MAX77759,
+ * max77759.h:30); fuel gauge 0x36 16-bit LSB-first words: DevName 0x21 (0x62xx/0x63xx = M5), Status 0x00, RepCap 0x05 (mAh),
+ * RepSOC 0x06 (1/256 %), Temp 0x08 (1/256 C), VCell 0x09 (78.125 uV), Current 0x0A (s16, 312.5 uA at 5 mOhm), AvgCurrent 0x0B,
+ * TTE 0x11 / TTF 0x20 (5.625 s), FullCapRep 0x35 (mAh), TaskPeriod 0x3C (0x1680 = lsb x1); charger 0x69 bytes 0xB4..0xB8
+ * (CHG_INT_OK, CHG_DETAILS_00..03). Never the read-to-clear candidates CHG_INT 0xB0/0xB1. 10 rounds, 2 s apart. */
+#include "hsi2c.h"
+#define BR_I2C	0x10D60000UL
+
+static int br_rd(void *ctx, uint32_t off, uint32_t *v)
+{
+	(void)ctx;
+	if (off & 3u || off > 0xFCu)
+		return 0;
+	return try_read32(BR_I2C + off, v);
+}
+
+static int br_wr(void *ctx, uint32_t off, uint32_t v)
+{
+	(void)ctx;
+	switch (off) {	/* the controller registers exynos5_i2c_xfer_msg writes, nothing else */
+	case HSI2C_TIMEOUT: case HSI2C_TRAILING_CTL: case HSI2C_FIFO_CTL: case HSI2C_INT_STATUS: case HSI2C_ADDR:
+	case HSI2C_CTL: case HSI2C_INT_ENABLE: case HSI2C_AUTO_CONF: case HSI2C_TX_DATA:
+		return try_write32(BR_I2C + off, v);
+	default:
+		return 0;
+	}
+}
+
+static uint64_t br_ticks(void *ctx)
+{
+	(void)ctx;
+	return now();
+}
+
+static int br_word(const struct hsi2c_io *io, uint32_t reg, uint32_t *w)
+{
+	uint8_t b[2];
+	struct hsi2c_diag d;
+	int e = hsi2c_read_reg(io, 0x36, reg, b, 2, &d);
+
+	if (e) {
+		con_hex2("BATT fg read failed", "reg=", reg, "err=", (uint32_t)e);
+		con_hex2("BATT    diag", "int=", d.int_status, "trans=", d.trans_status);
+		return 0;
+	}
+	*w = (uint32_t)b[0] | ((uint32_t)b[1] << 8);
+	return 1;
+}
+
+static void batt_read(void)
+{
+	struct hsi2c_io io = { NULL, br_rd, br_wr, br_ticks, counter_freq(), 100000u };
+	struct hsi2c_diag d;
+	uint8_t b[5];
+	uint32_t w, id;
+	int e;
+
+	if (!io.tick_hz) {
+		con_str("BATT", "no counter: not run");
+		return;
+	}
+	e = hsi2c_read_reg(&io, 0x66, 0x00, b, 1, &d);
+	con_hex2("BATT pmic 0x66 id", "err=", (uint32_t)e, "id=", e ? 0xffffffffu : b[0]);
+	if (e) {
+		con_hex2("BATT    diag", "int=", d.int_status, "trans=", d.trans_status);
+		con_hex2("BATT    diag", "step=", d.step, "fifo=", d.fifo_status);
+		con_str("BATT", "stopped after the first failed transfer");
+		return;
+	}
+	if (!br_word(&io, 0x21, &id))
+		return;
+	con_hex2("BATT fg devname", "raw=", id, "m5=", ((id >> 8) == 0x62 || (id >> 8) == 0x63) ? 1u : 0u);
+	if (br_word(&io, 0x3C, &w))
+		con_hex2("BATT fg taskperiod", "raw=", w, "lsb_x2=", w == 0x2D00u ? 1u : 0u);
+	for (unsigned round = 0; round < 10; round++) {
+		uint32_t st, cap, soc, tmp, vc, cur, acur, full, tte, ttf;
+
+		if (!br_word(&io, 0x00, &st) || !br_word(&io, 0x05, &cap) || !br_word(&io, 0x06, &soc) || !br_word(&io, 0x08, &tmp) ||
+		    !br_word(&io, 0x09, &vc) || !br_word(&io, 0x0A, &cur) || !br_word(&io, 0x0B, &acur) || !br_word(&io, 0x35, &full) ||
+		    !br_word(&io, 0x11, &tte) || !br_word(&io, 0x20, &ttf))
+			return;
+		e = hsi2c_read_reg(&io, 0x69, 0xB4, b, 5, &d);
+		con_hex2("BATT round", "n=", round, "status=", st);
+		con_hex2("BATT soc", "pct=", soc >> 8, "repcap_mah=", cap);
+		con_hex2("BATT volt", "mv=", (uint32_t)((uint64_t)vc * 78125u / 1000000u), "fullcap_mah=", full);
+		con_hex2("BATT curr", "raw=", cur, "avg_raw=", acur);
+		con_hex2("BATT curr", "ma_abs=", (uint32_t)((((cur & 0x8000u) ? 0x10000u - cur : cur) * 3125u) / 10000u),
+			 "charging=", (cur & 0x8000u) ? 0u : (cur ? 1u : 0u));
+		con_hex2("BATT temp", "c=", (uint32_t)((int32_t)(int16_t)tmp / 256), "raw=", tmp);
+		con_hex2("BATT tte/ttf", "tte_min=", tte * 5625u / 60000u, "ttf_min=", ttf * 5625u / 60000u);
+		if (e)
+			con_hex2("BATT chg read failed", "err=", (uint32_t)e, "int=", d.int_status);
+		else {
+			con_hex2("BATT chg", "int_ok=", b[0], "dtls00=", b[1]);
+			con_hex2("BATT chg", "dtls01=", b[2], "dtls02=", b[3]);
+			con_hex2("BATT chg", "chg_dtls=", b[2] & 0xfu, "dtls03=", b[4]);
+		}
+		wait_ticks(io.tick_hz * 2u);
+	}
+	con_str("BATT", "done");
+}
+#endif
+
 #if defined(TOUCH_SPI) && SOC_GS201 && defined(TOUCH_PINS) && defined(SPI_STATE)
 /* Touch step 4 (gs201, WRITES): clock the touch SPI (USI0 of PERIC1, spi@10D10000) from OSCCLK_PERIC1, put the USI into SPI mode,
  * init the s3c64xx engine as Google's driver does, then (a) a self-loopback burst that never selects the chip and (b) a READ of the
@@ -1594,6 +1748,12 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(PWRKEY_READ) && SOC_GS201
 	pwrkey_read();
+#endif
+#if defined(I2C_STATE) && SOC_GS201
+	i2c_state();
+#endif
+#if defined(BATT_READ) && SOC_GS201
+	batt_read();
 #endif
 #if defined(TOUCH_PINS) && SOC_GS201
 	touch_pins();
