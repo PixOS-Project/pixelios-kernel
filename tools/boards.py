@@ -57,6 +57,11 @@ _DEVICES = load_devices()
 BOARDS = {name: v[3] for name, v in _DEVICES.items()}
 
 
+def device_name(board):
+    """Marketing name from board.json "name" (e.g. "Pixel 7 Pro"): the About page's Model Name (tools/mkadt.py)."""
+    return _DEVICES[board][2]["name"]
+
+
 def device_dir(board):
     return os.path.relpath(_DEVICES[board][0], ROOT)
 
