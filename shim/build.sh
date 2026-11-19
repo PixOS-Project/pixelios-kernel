@@ -613,6 +613,10 @@ else
 	awk '$0=="+++ b/bsd/dev/sweet_tcm.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0179-cheetah-touch-tcm.patch > $O/sweet_tcm.h
 	chk "tcm_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/tcm_host_test tcm_host_test.c
 	chk "tcm_host_test" $O/tcm_host_test
+	# pure logical -> panel scaling shared by SweetFramebuffer and SweetHID: extracted from xnu patch 0181
+	awk '$0=="+++ b/iokit/Kernel/arm/sweet_display_scale.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0181-cheetah-fb-scale-to-panel.patch > $O/sweet_display_scale.h
+	chk "display_scale_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/display_scale_host_test display_scale_host_test.c
+	chk "display_scale_host_test" $O/display_scale_host_test
 	awk '$0=="+++ b/bsd/dev/sweet_mali_pt.h"{on=1;next} on&&/^--- /{exit} on&&/^diff /{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0104-sweet-mali-driver-core.patch > $O/sweet_mali_pt.h
 	chk "mali_pt_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/mali_pt_host_test mali_pt_host_test.c
 	chk "mali_pt_host_test" $O/mali_pt_host_test
