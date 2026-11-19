@@ -1983,6 +1983,10 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #if defined(BT_HCI) && SOC_GS201
 	bt_hci();
 #endif
+#if defined(WLAN_LINK_RUN) && SOC_GS201
+	/* cheetah: the boot-xnu path never reaches the bluejay probe sections; run the gs201 link table here (wlanlink.c) */
+	(void)wlan_link_run();
+#endif
 #if defined(BATT_READ) && SOC_GS201
 	batt_read();
 #endif
