@@ -286,6 +286,16 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
                        for v in (k, base + off + config['gpio_alive_dat_off'], pin)])),
         ('active-low', u32(config['key_active_low'])),
     ]) if 'key_pins' in config and not qemu else None
+    # bsd/dev/sweet_max77759.c (patch 0183): MAX77759 fuel gauge + charger on the HSI2C ABL leaves set up (cheetah). Only boards
+    # whose board.json has a battery block get the node; values and sources are in its note.
+    bat = config.get('battery')
+    battery = node('sweet-battery', [
+        ph(),
+        ('compatible', cstr('maxim,max77759-hsi2c')),
+        ('reg', u64(boards._num(bat['i2c_base']), boards._num(bat['i2c_size']))),
+        ('i2c-addr', u64(*[boards._num(bat[k]) for k in ('fg_addr', 'chg_addr', 'pmic_addr', 'pmic_id')])),
+        ('rsense', u64(boards._num(bat['rsense_10uohm']))),
+    ]) if bat and not qemu else None
     # bsd/dev/sweet_touch_tcm.c (patch 0179): the Synaptics TouchComm touchscreen (cheetah). Only boards whose board.json
     # has tcm_spi get the node; every value and its source is in board.json tcm_note. Pins are (bank base, pin) u64 pairs.
     tcm = node('sweet-tcm', [
@@ -380,7 +390,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []) + ([tcm] if tcm else []) + ([pwrkey] if pwrkey else []))
+    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []) + ([tcm] if tcm else []) + ([pwrkey] if pwrkey else []) + ([battery] if battery else []))
 
 
 if __name__ == '__main__':

@@ -632,6 +632,13 @@ else
 	chk "acpm_xnu_host_test" $O/acpm_xnu_host_test
 	chk "hsi2c_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/hsi2c_host_test hsi2c_host_test.c
 	chk "hsi2c_host_test" $O/hsi2c_host_test
+	# the XNU battery driver uses shim/hsi2c.h verbatim (xnu patch 0183 bsd/dev/sweet_hsi2c.h): the test above covers it only if identical
+	awk '$0=="+++ b/bsd/dev/sweet_hsi2c.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0183-cheetah-battery-max77759.patch > $O/sweet_hsi2c.h
+	chk "sweet_hsi2c.h == shim/hsi2c.h" cmp $O/sweet_hsi2c.h hsi2c.h
+	# pure MAX77759 gauge + charger decode of the same driver, fed with the values observed on cheetah
+	awk '$0=="+++ b/bsd/dev/sweet_max77759.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0183-cheetah-battery-max77759.patch > $O/sweet_max77759.h
+	chk "max77759_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/max77759_host_test max77759_host_test.c
+	chk "max77759_host_test" $O/max77759_host_test
 	awk '$0=="+++ b/bsd/dev/sweet_mali_pt.h"{on=1;next} on&&/^--- /{exit} on&&/^diff /{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0104-sweet-mali-driver-core.patch > $O/sweet_mali_pt.h
 	chk "mali_pt_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/mali_pt_host_test mali_pt_host_test.c
 	chk "mali_pt_host_test" $O/mali_pt_host_test

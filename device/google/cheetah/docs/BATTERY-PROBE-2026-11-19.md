@@ -48,3 +48,21 @@ battery on a charger.
 - **Unplugged state.** Not measured yet. Expected: CHGIN_OK = 0, CHG_DTLS = 8 (off), negative current.
 - **iOS.** The battery icon in iOS still comes from the static fallback (`SWEET BATTERY: static fallback, 100% 4200mV
   external=1 charging=0`), so it does not change on unplug (observed by the user).
+
+## iOS driver (patch 0183)
+- **Code.** `bsd/dev/sweet_max77759.c` does the reads. `bsd/dev/sweet_hsi2c.h` is a verbatim copy of `shim/hsi2c.h`; the
+  gate checks that they are identical. `bsd/dev/sweet_max77759.h` decodes the values and is host-tested in
+  `shim/max77759_host_test.c` with the values above.
+- **iOS side.** SweetBattery polls every 5 s when the ADT has `/sweet-battery` (board.json `battery`, cheetah only).
+- **Writes.** Same as the probe: only allowlisted HSI2C controller registers, never a chip register.
+- **Failures.** 8 failed samples in a row fall back to the static source.
+- **Shown percentage.** While the charger reports done (CHG_DTLS 4) the driver shows 100 %, as Android does. Otherwise it
+  shows RepSOC.
+
+*Observed on hardware* (2026-11-19, kernel sha256 10d3346c…, `logs/cycle-20261119T190109Z.log`):
+- **Log.** `SWEET BATTERY: MAX77759 PMIC id 0x3b, fuel gauge DevName 0x6200 …`, then `100% 4280mV 0mA 25.82C full 4206mAh
+  external=1 charging=0 full=1 chg_dtls=4`.
+- **Unplug / replug (user).** Unplugging USB in iOS: the battery icon shows 95 % with no charging bolt. Plugging it back
+  in brings the bolt back. The USB log ends at unplug, so the transition lines were not captured.
+- **Not yet checked:** the charging state (CHG_DTLS 0–3) and the sign and scale of the current under real charge or
+  discharge. This needs a run with the battery below the recharge threshold.

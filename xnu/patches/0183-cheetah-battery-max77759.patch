@@ -1,0 +1,850 @@
+cheetah: battery level and charging state from the MAX77759 (fuel gauge + charger over HSI2C)
+
+The Pixel 7 Pro battery is measured by the MAX77759 fuel gauge (M5, I2C 0x36) and charged by
+its charger (0x69), both on hsi2c@10D60000 (USI13). Observed on hardware 2026-11-19 (shim
+I2C_STATE / BATT_READ, logs/cycle-20261119T143138Z.log, logs/cycle-20261119T175052Z.log):
+ABL leaves the controller idle in auto mode; PMIC_ID 0x3B, DevName 0x6200, TaskPeriod
+0x2D00, 99 %, 4.30 V, 26.6 C, CHGIN_OK, CHG_DTLS 4 (done).
+
+New bsd/dev/sweet_max77759.c reads the gauge and the charger status block with the polled
+HSI2C read of bsd/dev/sweet_hsi2c.h (a verbatim copy of shim/hsi2c.h; shim/build.sh checks
+they are identical and runs shim/hsi2c_host_test.c) and decodes it with the pure
+bsd/dev/sweet_max77759.h (units from google-modules/bms 0dc346205b6b, host-tested in
+shim/max77759_host_test.c with the observed values). SweetBattery uses it when the ADT has
+/sweet-battery (tools/mkadt.py from board.json battery; only cheetah), polling every 5 s;
+sweet and bluejay are unchanged.
+
+Writes: only the HSI2C controller registers exynos5_i2c_xfer_msg writes (allowlisted); the
+only byte sent to a device is a register number, so no chip register is written, and the
+read-to-clear CHG_INT 0xB0/0xB1 are never read. The controller is never initialised or
+reset: the read refuses unless it is in the observed idle state. 8 failed samples in a row
+fall back to the static source. Boot-arg sweetbattery=0: no bus access.
+Hardware-writing (I2C controller), unreviewed: local wip only.
+
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -111,6 +111,7 @@
+ bsd/dev/sweet_wdt.c			standard
+ bsd/dev/sweet_touch_tcm.c		standard
+ bsd/dev/sweet_pwrkey_acpm.c		standard
++bsd/dev/sweet_max77759.c		standard
+ bsd/dev/sweet_qrcodegen.c		standard
+ bsd/dev/sweet_qrstream.c		standard
+ bsd/dev/sweet_qrz.c		standard
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -3,6 +3,9 @@
+  * sweetbattery=1: read-only PM6150 polling every 30 seconds; voltage-derived
+  * SOC is an UNCALIBRATED estimate, not a replacement for the Linux QG algo.
+  * See report.md for binary evidence, register provenance and integration.
++ * Patch 0183: with an ADT /sweet-battery node (cheetah) the MAX77759 fuel gauge and charger
++ * (bsd/dev/sweet_max77759.c) are polled every 5 s instead: gauge SOC, voltage, average
++ * current, temperature, FullCapRep and the charger's online / charging / done state.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <device/device_types.h> /* io_buf_ptr_t for private OSKext headers */
+@@ -15,6 +18,15 @@
+ /* bsd/dev/sweet_spmi.c */
+ extern "C" int sweet_spmi_init(void);
+ extern "C" int sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out);
++/* bsd/dev/sweet_max77759.c (patch 0183) */
++extern "C" int sweet_max77759_init(void);
++extern "C" int sweet_max77759_read(uint32_t *percent, uint32_t *mv, int32_t *ma, uint32_t *max_mah,
++    int32_t *temp_c100, uint32_t *flags, uint32_t *chg_dtls);
++#define SWEET_MAX_F_EXTERNAL 1u /* sweet_max77759.h SMAX_F_* */
++#define SWEET_MAX_F_CHARGING 2u
++#define SWEET_MAX_F_FULL     4u
++#define SWEET_MAX_POLL_MS    5000
++#define SWEET_MAX_ERRORS     8
+ 
+ class SweetBattery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(SweetBattery);
+@@ -28,11 +40,16 @@
+ 	IOTimerEventSource *fTimer;
+ 	bool fTimerAdded, fRunning, fReal;
+ 	int fLastMode;
++	int fSource;            /* 0 static, 1 PM6150 (sweetbattery=1), 2 MAX77759 (/sweet-battery) */
++	uint32_t fPollMS, fErrors, fLastFlags;
++	bool fStopped;
+ 	void putNumber(const char *key, UInt32 value);
+ 	void putBool(const char *key, bool value);
+ 	void publish(unsigned percent, unsigned mv, int ma, bool external,
+-	    bool capable, bool charging, bool full, bool measured, bool currentValid);
++	    bool capable, bool charging, bool full, bool measured, bool currentValid,
++	    unsigned maxCap = 5020, int tempC100 = 2500, bool tempMeasured = false);
+ 	void poll(void);
++	void pollMax(void);
+ 	static void timerFired(OSObject *owner, IOTimerEventSource *sender);
+ 	static IOReturn stopPolling(OSObject *owner, void *, void *, void *, void *);
+ 	static bool readWord(unsigned address, uint16_t *value);
+@@ -72,6 +89,11 @@
+ 		}
+ 	}
+ 	fLastMode = -1;
++	fSource = 0;
++	fPollMS = 30000;
++	fErrors = 0;
++	fLastFlags = ~0u;
++	fStopped = false;
+ 	return true;
+ }
+ 
+@@ -99,13 +121,16 @@
+ 
+ void
+ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
+-    bool capable, bool charging, bool full, bool measured, bool currentValid)
++    bool capable, bool charging, bool full, bool measured, bool currentValid,
++    unsigned maxCap, int tempC100, bool tempMeasured)
+ {
+-	/* Use consistent mAh units (DT nominal=5020). powerd computes C*100/M. */
+-	const unsigned capacity = (5020u * percent + 50u) / 100u;
++	/* Use consistent mAh units (sweet: DT nominal=5020; MAX77759: FullCapRep).
++	 * powerd computes C*100/M. */
++	const unsigned capacity = (maxCap * percent + 50u) / 100u;
++	const bool gauge = measured && fSource == 2;
+ 	setBatteryInstalled(true);
+ 	setCurrentCapacity(capacity);
+-	setMaxCapacity(5020);
++	setMaxCapacity(maxCap);
+ 	setExternalConnected(external);
+ 	setExternalChargeCapable(capable);
+ 	setIsCharging(charging);
+@@ -119,15 +144,15 @@
+ 	putBool("FullyCharged", full);
+ 	putBool("AppleRawExternalConnected", external);
+ 	putNumber("AppleRawCurrentCapacity", capacity);
+-	putNumber("AppleRawMaxCapacity", 5020);
+-	putNumber("DesignCapacity", 5020);
++	putNumber("AppleRawMaxCapacity", maxCap);
++	putNumber("DesignCapacity", maxCap);
+ 	putNumber("InstantAmperage", (UInt32)ma);
+-	/* iOS battery convention: centidegrees C; fixed 25 C, NOT measured. */
+-	putNumber("Temperature", 2500);
++	/* iOS battery convention: centidegrees C; fixed 25 C unless the gauge measured it. */
++	putNumber("Temperature", (UInt32)tempC100);
+ 	putBool("SweetBatteryHardwareSampleValid", measured);
+ 	putBool("SweetBatteryCurrentValid", currentValid);
+-	putBool("SweetBatterySOCEstimated", measured);
+-	putBool("SweetBatteryTemperatureEstimated", true);
++	putBool("SweetBatterySOCEstimated", measured && !gauge);
++	putBool("SweetBatteryTemperatureEstimated", !tempMeasured);
+ 	putBool("SweetBatteryFallback", !measured);
+ 	putNumber("SweetBatteryPercent", percent);
+ 
+@@ -137,7 +162,7 @@
+ 		const char *keys[] = {kIOBatteryCurrentChargeKey, kIOBatteryCapacityKey,
+ 		    kIOBatteryVoltageKey, kIOBatteryAmperageKey, kIOBatteryCycleCountKey,
+ 		    kIOBatteryFlagsKey};
+-		UInt32 values[] = {capacity, 5020, mv, (UInt32)ma, 0,
++		UInt32 values[] = {capacity, maxCap, mv, (UInt32)ma, 0,
+ 		    (UInt32)(kIOBatteryInstalled | (external ? kIOBatteryChargerConnect : 0) |
+ 		    (charging ? kIOBatteryCharge : 0))};
+ 		for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+@@ -151,10 +176,10 @@
+ 		legacy->release();
+ 	}
+ 	updateStatus(); /* Flush PS properties and send 0xe0024100 on change. */
+-	int mode = measured ? 1 : 0;
++	int mode = measured ? (gauge ? 2 : 1) : 0;
+ 	if (mode != fLastMode) {
+ 		IOLog("SWEET BATTERY: %s, %u%% %umV external=%d charging=%d\n",
+-		    measured ? "PM6150 / estimated SOC" : "static fallback",
++		    gauge ? "MAX77759 fuel gauge" : measured ? "PM6150 / estimated SOC" : "static fallback",
+ 		    percent, mv, external, charging);
+ 		fLastMode = mode;
+ 	}
+@@ -203,9 +228,50 @@
+ 	return 100;
+ }
+ 
++/* MAX77759 sample. A failed or refused sample keeps the last published state;
++ * SWEET_MAX_ERRORS in a row fall back to the static source and stop polling. */
++void
++SweetBattery::pollMax(void)
++{
++	uint32_t percent, mv, maxCap, flags, dtls;
++	int32_t ma, temp;
++	int e = sweet_max77759_read(&percent, &mv, &ma, &maxCap, &temp, &flags, &dtls);
++	if (e) {
++		if (fErrors < 3) {
++			IOLog("SWEET BATTERY: MAX77759 sample failed (0x%x)\n", e);
++		}
++		/* No good sample yet: powerd must still see a complete source. */
++		if (++fErrors >= SWEET_MAX_ERRORS || fLastMode < 0) {
++			publish(100, 4200, 0, true, true, false, true, false, false);
++			if (fErrors >= SWEET_MAX_ERRORS) {
++				IOLog("SWEET BATTERY: %u MAX77759 errors in a row, static fallback\n", fErrors);
++				fStopped = true;
++			}
++		}
++		return;
++	}
++	fErrors = 0;
++	bool external = (flags & SWEET_MAX_F_EXTERNAL) != 0;
++	bool charging = (flags & SWEET_MAX_F_CHARGING) != 0;
++	bool full = (flags & SWEET_MAX_F_FULL) != 0;
++	unsigned shown = full ? 100 : percent;
++	publish(shown, mv, ma, external, external, charging, full, true, true,
++	    maxCap ? maxCap : 5020, temp, true);
++	uint32_t state = flags & (SWEET_MAX_F_EXTERNAL | SWEET_MAX_F_CHARGING | SWEET_MAX_F_FULL);
++	if (state != fLastFlags) {
++		IOLog("SWEET BATTERY: %u%% %umV %dmA %d.%02dC full %umAh external=%d charging=%d full=%d chg_dtls=%u\n",
++		    shown, mv, ma, temp / 100, (temp < 0 ? -temp : temp) % 100, maxCap, external, charging, full, dtls);
++		fLastFlags = state;
++	}
++}
++
+ void
+ SweetBattery::poll(void)
+ {
++	if (fSource == 2) {
++		pollMax();
++		return;
++	}
+ 	uint8_t type, present, usb, path, charger, error, temperature;
+ 	uint16_t rawVoltage;
+ 	bool valid = fReal &&
+@@ -252,7 +318,11 @@
+ 	SweetBattery *self = OSDynamicCast(SweetBattery, owner);
+ 	if (self && self->fRunning) {
+ 		self->poll();
+-		sender->setTimeoutMS(30000);
++		if (self->fStopped) {
++			self->fRunning = false;
++			return;
++		}
++		sender->setTimeoutMS(self->fPollMS);
+ 	}
+ }
+ 
+@@ -264,7 +334,15 @@
+ 	}
+ 	int real = 0;
+ 	(void)PE_parse_boot_argn("sweetbattery", &real, sizeof(real));
+-	fReal = real == 1 && sweet_spmi_init() == 0;
++	if (sweet_max77759_init() == 0) {
++		/* /sweet-battery present, identity checked; sweetbattery=0 makes init refuse. */
++		fSource = 2;
++		fReal = true;
++		fPollMS = SWEET_MAX_POLL_MS;
++	} else {
++		fReal = real == 1 && sweet_spmi_init() == 0;
++		fSource = fReal ? 1 : 0;
++	}
+ 	/* Publish a complete source BEFORE registerService wakes powerd. */
+ 	poll();
+ 	if (fReal) {
+@@ -273,9 +351,10 @@
+ 		if (fLoop && fTimer && fLoop->addEventSource(fTimer) == kIOReturnSuccess) {
+ 			fTimerAdded = true;
+ 			fRunning = true;
+-			fTimer->setTimeoutMS(30000);
++			fTimer->setTimeoutMS(fPollMS);
+ 		} else {
+ 			fReal = false;
++			fSource = 0;
+ 			poll();
+ 			IOLog("SWEET BATTERY: timer unavailable; static fallback\n");
+ 		}
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_max77759.c
+@@ -0,0 +1,227 @@
++/*
++ * MAX77759 fuel gauge + charger over the gs201 HSI2C the bootloader leaves set up (Pixel 7 Pro, patch 0183). Feeds SweetBattery
++ * (iokit/Kernel/arm/SweetBattery.cpp) with a polled sample. ADT node /sweet-battery (tools/mkadt.py, from board.json battery):
++ *   reg       u64 base, size          the HSI2C controller (cheetah: hsi2c@10D60000, USI13)
++ *   i2c-addr  u64 fg, chg, pmic, id   7-bit addresses and the PMIC_ID value expected at pmic reg 0x00
++ *   rsense    u64 rsense              sense resistor in 10 uOhm units (DT maxim,rsense-default)
++ * Observed on hardware 2026-11-19 (shim I2C_STATE / BATT_READ, logs/cycle-20261119T143138Z.log, -175052Z.log): the controller is
++ * idle in auto mode after ABL, PMIC_ID 0x3B, DevName 0x6200, TaskPeriod 0x2D00, 99 % 4.30 V, CHGIN_OK, CHG_DTLS 4.
++ *
++ * Transaction: sweet_hsi2c.h, verbatim copy of shim/hsi2c.h (shim/build.sh checks they are identical; shim/hsi2c_host_test.c tests
++ * it). It refuses unless the controller is in that idle state and never initialises or resets it. Writes: only the HSI2C controller
++ * registers exynos5_i2c_xfer_msg writes (allowlist in sm_wr); the only byte sent to a device is a register number, so no chip
++ * register is ever written, and the charger's read-to-clear CHG_INT 0xB0/0xB1 are never read. Decode: sweet_max77759.h.
++ * Boot-arg sweetbattery=0 keeps SweetBattery on its static fallback (no bus access at all).
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <kern/clock.h>
++#include <kern/locks.h>
++#include <mach/mach_time.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <libkern/libkern.h>
++#include <stdint.h>
++#include "sweet_hsi2c.h"
++#include "sweet_max77759.h"
++
++extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
++
++int sweet_max77759_init(void);
++int sweet_max77759_read(uint32_t *percent, uint32_t *mv, int32_t *ma, uint32_t *max_mah, int32_t *temp_c100, uint32_t *flags,
++    uint32_t *chg_dtls);
++
++#define SM_TIMEOUT_US   100000u         /* per message; i2c-exynos5.c uses >= 100 ms */
++
++static LCK_GRP_DECLARE(sm_lck_grp, "sweet_max77759");
++static LCK_MTX_DECLARE(sm_lock, &sm_lck_grp);
++
++static struct {
++	volatile uint32_t *base;
++	uint32_t size, fg, chg, rsense;
++	struct hsi2c_io io;
++	int ready;
++} sm;
++
++static int
++sm_rd(void *ctx, uint32_t off, uint32_t *v)
++{
++	(void)ctx;
++	if ((off & 3u) || off > sm.size - 4u) {
++		return 0;
++	}
++	*v = sm.base[off / 4u];
++	__builtin_arm_dmb(0xf);
++	return 1;
++}
++
++static int
++sm_wr(void *ctx, uint32_t off, uint32_t v)
++{
++	(void)ctx;
++	switch (off) {  /* the controller registers exynos5_i2c_xfer_msg writes, nothing else (same list as shim.c br_wr) */
++	case HSI2C_TIMEOUT: case HSI2C_TRAILING_CTL: case HSI2C_FIFO_CTL: case HSI2C_INT_STATUS: case HSI2C_ADDR:
++	case HSI2C_CTL: case HSI2C_INT_ENABLE: case HSI2C_AUTO_CONF: case HSI2C_TX_DATA:
++		break;
++	default:
++		return 0;
++	}
++	if (off > sm.size - 4u) {
++		return 0;
++	}
++	__builtin_arm_dmb(0xf);
++	sm.base[off / 4u] = v;
++	__builtin_arm_dmb(0xf);
++	return 1;
++}
++
++static uint64_t
++sm_ticks(void *ctx)
++{
++	(void)ctx;
++	return mach_absolute_time();
++}
++
++static int
++sm_word(uint32_t reg, uint16_t *w)
++{
++	uint8_t b[2];
++	struct hsi2c_diag d;
++	int e = hsi2c_read_reg(&sm.io, sm.fg, reg, b, 2, &d);
++
++	if (e) {
++		return e;
++	}
++	*w = (uint16_t)(b[0] | (b[1] << 8));
++	return HSI2C_OK;
++}
++
++static int
++prop(DTEntry node, const char *name, uint64_t *v, unsigned n)
++{
++	uint64_t const *p = NULL;
++	unsigned int size = 0;
++
++	if (SecureDTGetProperty(node, name, (void const **)&p, &size) != kSuccess || size < n * 8u) {
++		printf("SWEET BATTERY: /sweet-battery has no usable \"%s\"\n", name);
++		return 0;
++	}
++	for (unsigned i = 0; i < n; i++) {
++		v[i] = p[i];
++	}
++	return 1;
++}
++
++/* 0 = ready; nonzero = no node, refused, or the identity reads failed (SweetBattery then keeps its other sources) */
++int
++sweet_max77759_init(void)
++{
++	static int done, result = -1;
++	DTEntry node;
++	uint64_t reg[2], addr[4], rs[1];
++	uint32_t on = 1;
++	struct hsi2c_diag d;
++	uint8_t id = 0;
++	uint16_t devname = 0;
++	int e;
++
++	lck_mtx_lock(&sm_lock);
++	if (done) {
++		lck_mtx_unlock(&sm_lock);
++		return result;
++	}
++	done = 1;
++	if (SecureDTLookupEntry(NULL, "/sweet-battery", &node) != kSuccess) {
++		goto out;
++	}
++	(void)PE_parse_boot_argn("sweetbattery", &on, sizeof(on));
++	if (!on) {
++		printf("SWEET BATTERY: sweetbattery=0, MAX77759 not read\n");
++		goto out;
++	}
++	if (!prop(node, "reg", reg, 2) || !prop(node, "i2c-addr", addr, 4) || !prop(node, "rsense", rs, 1) ||
++	    (reg[0] & PAGE_MASK) || reg[1] < 0x100u || reg[1] > 0x10000u || addr[0] > 0x7fu || addr[1] > 0x7fu ||
++	    addr[2] > 0x7fu || addr[3] > 0xffu || rs[0] == 0u || rs[0] > 100000u) {
++		printf("SWEET BATTERY: /sweet-battery is incomplete, MAX77759 not read\n");
++		goto out;
++	}
++	{
++		vm_offset_t va = ml_io_map((vm_offset_t)reg[0], (vm_size_t)round_page(reg[1]));
++		if (!va) {
++			printf("SWEET BATTERY: ml_io_map failed\n");
++			goto out;
++		}
++		sm.base = (volatile uint32_t *)va;
++	}
++	sm.size = (uint32_t)reg[1];
++	sm.fg = (uint32_t)addr[0];
++	sm.chg = (uint32_t)addr[1];
++	sm.rsense = (uint32_t)rs[0];
++	sm.io.ctx = NULL;
++	sm.io.rd = sm_rd;
++	sm.io.wr = sm_wr;
++	sm.io.ticks = sm_ticks;
++	sm.io.timeout_us = SM_TIMEOUT_US;
++	{
++		mach_timebase_info_data_t tb;
++		clock_timebase_info(&tb);
++		sm.io.tick_hz = tb.numer ? (uint64_t)NSEC_PER_SEC * tb.denom / tb.numer : 0;
++	}
++	e = hsi2c_read_reg(&sm.io, (uint32_t)addr[2], 0x00, &id, 1, &d);
++	if (e || id != (uint8_t)addr[3]) {
++		printf("SWEET BATTERY: PMIC 0x%02llx id read err %d id 0x%02x (want 0x%02llx, int 0x%x trans 0x%x), MAX77759 not used\n",
++		    addr[2], e, id, addr[3], d.int_status, d.trans_status);
++		goto out;
++	}
++	e = sm_word(SMAX_FG_DEVNAME, &devname);
++	if (e || ((devname >> 8) != 0x62u && (devname >> 8) != 0x63u)) {
++		printf("SWEET BATTERY: fuel gauge DevName err %d 0x%04x, MAX77759 not used\n", e, devname);
++		goto out;
++	}
++	sm.ready = 1;
++	result = 0;
++	printf("SWEET BATTERY: MAX77759 PMIC id 0x%02x, fuel gauge DevName 0x%04x on I2C 0x%02x, charger 0x%02x, rsense %u\n",
++	    id, devname, sm.fg, sm.chg, sm.rsense);
++out:
++	lck_mtx_unlock(&sm_lock);
++	return result;
++}
++
++/* one sample; 0 = ok. Nonzero: <0x100 = HSI2C error code of the failed read, 0x100 + SMAX_E_* = decode refused */
++int
++sweet_max77759_read(uint32_t *percent, uint32_t *mv, int32_t *ma, uint32_t *max_mah, int32_t *temp_c100, uint32_t *flags,
++    uint32_t *chg_dtls)
++{
++	struct smax_raw r;
++	struct smax_out o;
++	struct hsi2c_diag d;
++	int e;
++
++	if (!sm.ready) {
++		return -1;
++	}
++	lck_mtx_lock(&sm_lock);
++	if ((e = sm_word(SMAX_FG_STATUS, &r.status)) || (e = sm_word(SMAX_FG_REPCAP, &r.repcap)) ||
++	    (e = sm_word(SMAX_FG_REPSOC, &r.repsoc)) || (e = sm_word(SMAX_FG_TEMP, &r.temp)) ||
++	    (e = sm_word(SMAX_FG_VCELL, &r.vcell)) || (e = sm_word(SMAX_FG_CURRENT, &r.current)) ||
++	    (e = sm_word(SMAX_FG_AVGCURRENT, &r.avgcurrent)) || (e = sm_word(SMAX_FG_DEVNAME, &r.devname)) ||
++	    (e = sm_word(SMAX_FG_FULLCAPREP, &r.fullcaprep)) || (e = sm_word(SMAX_FG_TASKPERIOD, &r.taskperiod)) ||
++	    (e = hsi2c_read_reg(&sm.io, sm.chg, SMAX_CHG_FIRST, r.chg, SMAX_CHG_COUNT, &d))) {
++		lck_mtx_unlock(&sm_lock);
++		return e;
++	}
++	lck_mtx_unlock(&sm_lock);
++	e = smax_decode(&r, sm.rsense, &o);
++	if (e) {
++		return 0x100 + e;
++	}
++	*percent = o.percent;
++	*mv = o.mv;
++	*ma = o.avg_ma;
++	*max_mah = (o.flags & SMAX_F_CAP_VALID) ? o.max_mah : 0;
++	*temp_c100 = o.temp_c100;
++	*flags = o.flags;
++	*chg_dtls = o.chg_dtls;
++	return 0;
++}
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_max77759.h
+@@ -0,0 +1,119 @@
++/*
++ * MAX77759 fuel gauge (M5, I2C 0x36) + charger (0x69) sample decode, pure part (no kernel headers): raw register words in,
++ * IOPMPowerSource values out. Host-tested by shim/max77759_host_test.c (extracted from xnu patch 0183 by shim/build.sh) with
++ * the values observed on cheetah 2026-11-19 (shim BATT_READ, logs/cycle-20261119T175052Z.log).
++ *
++ * Units, read from source (google-modules/bms 0dc346205b6b, branch android-gs-pantah-6.1-android16):
++ *   RepCap 0x05 / FullCapRep 0x35: 5.0 uVh / Rsense per LSB, x2 when TaskPeriod 0x3C = 0x2D00 (351 ms), x1 at 0x1680
++ *     (maxfg_common.h:179-183; max1720x_battery.c:508-513; max_m5.c:41-42, 444-453)
++ *   RepSOC 0x06: 1/256 %, the driver reports val >> 8 (max1720x_battery.c:1085)
++ *   Temp 0x08: s16, 1/256 degC (maxfg_common.h:198-202)        VCell 0x09: 78.125 uV (maxfg_common.h:192-196)
++ *   Current 0x0A / AvgCurrent 0x0B: s16, 1.5625 uV / Rsense, register positive = charging (max1720x_battery.c:473-477,
++ *     2445-2455)
++ *   Status 0x00 bit 3 Bst: 0 = battery present (max_m5_reg.h:13-29; max1720x_battery.c:2474)
++ *   DevName 0x21: M5 when high byte is 0x62 or 0x63 (max_m5.h:182-187)
++ *   Rsense: DT maxim,rsense-default in 10 uOhm units; cheetah 0x1f4 = 5 mOhm (kernel-devicetree.dts:5635)
++ *   Charger 0xB4 CHG_INT_OK: CHGIN_OK b6, WCIN_OK b5; 0xB6 CHG_DETAILS_01: CHG_DTLS [3:0] (0-3 charging, 4 done, others off /
++ *     fault); 0xB7 CHG_DETAILS_02: CHGIN_STS b5, WCIN_STS b4 (max77759_A1_regs.h; max77759_charger.c:44-55, 2104-2127, 2189-2230).
++ *     online = (CHGIN_OK | WCIN_OK) && (CHGIN_STS | WCIN_STS), as the driver does.
++ * Plausibility gates (decode refuses, the caller keeps the last good sample): DevName, Bst, 2800..4600 mV, SOC <= 100 %.
++ */
++#ifndef SWEET_MAX77759_H
++#define SWEET_MAX77759_H
++
++#include <stdint.h>
++
++/* fuel gauge registers read, in this order */
++#define SMAX_FG_STATUS      0x00u
++#define SMAX_FG_REPCAP      0x05u
++#define SMAX_FG_REPSOC      0x06u
++#define SMAX_FG_TEMP        0x08u
++#define SMAX_FG_VCELL       0x09u
++#define SMAX_FG_CURRENT     0x0Au
++#define SMAX_FG_AVGCURRENT  0x0Bu
++#define SMAX_FG_DEVNAME     0x21u
++#define SMAX_FG_FULLCAPREP  0x35u
++#define SMAX_FG_TASKPERIOD  0x3Cu
++#define SMAX_CHG_FIRST      0xB4u   /* CHG_INT_OK .. CHG_DETAILS_03; never CHG_INT 0xB0/0xB1 */
++#define SMAX_CHG_COUNT      5u
++
++#define SMAX_OK             0
++#define SMAX_E_DEVNAME      1
++#define SMAX_E_NOBATT       2
++#define SMAX_E_VOLT         3
++#define SMAX_E_SOC          4
++#define SMAX_E_RSENSE       5
++
++#define SMAX_F_EXTERNAL     1u
++#define SMAX_F_CHARGING     2u
++#define SMAX_F_FULL         4u
++#define SMAX_F_CAP_VALID    8u      /* TaskPeriod known: cap_mah / max_mah are meaningful */
++
++struct smax_raw {
++	uint16_t status, repcap, repsoc, temp, vcell, current, avgcurrent, devname, fullcaprep, taskperiod;
++	uint8_t chg[SMAX_CHG_COUNT];    /* 0xB4..0xB8 */
++};
++
++struct smax_out {
++	uint32_t percent, mv, cap_mah, max_mah, chg_dtls, flags;
++	int32_t ma, avg_ma, temp_c100;
++};
++
++static inline int32_t
++smax_ma(uint16_t raw, uint32_t rsense)
++{
++	/* uA = raw * 1.5625 uV / (rsense * 10 uOhm) = raw * 156250 / rsense; truncate toward zero to mA */
++	return (int32_t)((int64_t)(int16_t)raw * 156250 / (int64_t)rsense / 1000);
++}
++
++static inline int
++smax_decode(const struct smax_raw *r, uint32_t rsense_10uohm, struct smax_out *o)
++{
++	uint32_t lsb, online, dtls;
++
++	o->percent = o->mv = o->cap_mah = o->max_mah = o->chg_dtls = o->flags = 0;
++	o->ma = o->avg_ma = o->temp_c100 = 0;
++	if (rsense_10uohm == 0u || rsense_10uohm > 100000u) {
++		return SMAX_E_RSENSE;
++	}
++	if ((r->devname >> 8) != 0x62u && (r->devname >> 8) != 0x63u) {
++		return SMAX_E_DEVNAME;
++	}
++	if (r->status & (1u << 3)) {
++		return SMAX_E_NOBATT;
++	}
++	o->mv = (uint32_t)((uint64_t)r->vcell * 78125u / 1000000u);
++	if (o->mv < 2800u || o->mv > 4600u) {
++		return SMAX_E_VOLT;
++	}
++	o->percent = (uint32_t)r->repsoc >> 8;
++	if (o->percent > 100u) {
++		return SMAX_E_SOC;
++	}
++	o->ma = smax_ma(r->current, rsense_10uohm);
++	o->avg_ma = smax_ma(r->avgcurrent, rsense_10uohm);
++	o->temp_c100 = (int32_t)(int16_t)r->temp * 100 / 256;
++	lsb = r->taskperiod == 0x2D00u ? 2u : (r->taskperiod == 0x1680u ? 1u : 0u);
++	if (lsb) {
++		/* mAh = raw * 5.0 uVh / (rsense * 10 uOhm) * lsb = raw * 500 * lsb / rsense */
++		o->cap_mah = (uint32_t)((uint64_t)r->repcap * 500u * lsb / rsense_10uohm);
++		o->max_mah = (uint32_t)((uint64_t)r->fullcaprep * 500u * lsb / rsense_10uohm);
++		if (o->max_mah) {
++			o->flags |= SMAX_F_CAP_VALID;
++		}
++	}
++	online = (r->chg[0] & 0x60u) && (r->chg[3] & 0x30u);
++	dtls = r->chg[2] & 0xfu;
++	o->chg_dtls = dtls;
++	if (online) {
++		o->flags |= SMAX_F_EXTERNAL;
++		if (dtls <= 3u) {
++			o->flags |= SMAX_F_CHARGING;
++		} else if (dtls == 4u) {
++			o->flags |= SMAX_F_FULL;
++		}
++	}
++	return SMAX_OK;
++}
++
++#endif /* SWEET_MAX77759_H */
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_hsi2c.h
+@@ -0,0 +1,243 @@
++/*
++ * Exynos HSI2C (gs201 USI I2C) polled register read, pure part: "write the register byte, repeated start, read n bytes, stop" in
++ * auto mode, exactly the register sequence of google-modules/soc/gs 057ab18a drivers/i2c/busses/i2c-exynos5.c
++ * exynos5_i2c_xfer_msg() (:769-1000; polled paths :895-916 read, :958-990 write) for a 2-message transfer (:1036-1110: stop only
++ * on the last message). No kernel headers: register access goes through callbacks, so shim/hsi2c_host_test.c runs it against a
++ * simulated controller, and the same file is used by the shim probe and (copied verbatim, checked by the host test) by XNU.
++ *
++ * It never initialises or resets the controller: it requires the state the bootloader leaves (observed on cheetah 2026-11-19,
++ * logs/cycle-20261119T143138Z.log: CTL.MASTER, CONF.AUTO_MODE, USI_CON 0, master state 1 / not busy) and refuses otherwise.
++ * Controller writes: TIMEOUT (EN cleared), TRAILING_CTL, FIFO_CTL, INT_STATUS (write-1-to-clear of what is pending), ADDR, CTL,
++ * INT_ENABLE, AUTO_CONF, TX_DATA. The only byte ever sent to the device is the register number: a device register is never written.
++ */
++#ifndef SWEET_HSI2C_H
++#define SWEET_HSI2C_H
++
++#include <stdint.h>
++
++#define HSI2C_CTL           0x00u
++#define HSI2C_FIFO_CTL      0x04u
++#define HSI2C_TRAILING_CTL  0x08u
++#define HSI2C_INT_ENABLE    0x20u
++#define HSI2C_INT_STATUS    0x24u
++#define HSI2C_FIFO_STATUS   0x30u
++#define HSI2C_TX_DATA       0x34u
++#define HSI2C_RX_DATA       0x38u
++#define HSI2C_CONF          0x40u
++#define HSI2C_AUTO_CONF     0x44u
++#define HSI2C_TIMEOUT       0x48u
++#define HSI2C_TRANS_STATUS  0x50u
++#define HSI2C_ADDR          0x70u
++#define HSI2C_USI_CON       0xC4u
++
++#define HSI2C_MASTER        (1u << 3)
++#define HSI2C_RXCHON        (1u << 6)
++#define HSI2C_TXCHON        (1u << 7)
++#define HSI2C_RXFIFO_EN     (1u << 0)
++#define HSI2C_TXFIFO_EN     (1u << 1)
++#define HSI2C_INT_TRANSFER_DONE (1u << 7)
++#define HSI2C_INT_CHK_TRANS_STATE (0xfu << 8)
++#define HSI2C_RX_FIFO_EMPTY (1u << 24)
++#define HSI2C_TX_FIFO_EMPTY (1u << 8)
++#define HSI2C_TX_FIFO_LVL   0x7fu
++#define HSI2C_AUTO_MODE     (1u << 31)
++#define HSI2C_READ_WRITE    (1u << 16)
++#define HSI2C_STOP_AFTER_TRANS (1u << 17)
++#define HSI2C_MASTER_RUN    (1u << 31)
++#define HSI2C_TIMEOUT_EN    (1u << 31)
++#define HSI2C_MASTER_BUSY   (1u << 17)
++#define HSI2C_FIFO_SIZE     16u
++#define HSI2C_TRIG_MAX      8u
++
++#define HSI2C_OK            0
++#define HSI2C_E_ARG         1
++#define HSI2C_E_STATE       2   /* controller not in the bootloader's idle state: nothing written */
++#define HSI2C_E_FAULT       3
++#define HSI2C_E_TX_TIMEOUT  4
++#define HSI2C_E_NACK        5   /* INT_STATUS 0xf00 group (NODEV etc.) during the transfer */
++#define HSI2C_E_RX_TIMEOUT  6
++
++struct hsi2c_io {
++	void *ctx;
++	int (*rd)(void *ctx, uint32_t off, uint32_t *v);        /* 1 = ok */
++	int (*wr)(void *ctx, uint32_t off, uint32_t v);         /* 1 = ok */
++	uint64_t (*ticks)(void *ctx);
++	uint64_t tick_hz;
++	uint32_t timeout_us;    /* per message; the driver uses max(100 ms, len*9*1000/freq*3) */
++};
++
++struct hsi2c_diag {
++	uint32_t step, int_status, trans_status, fifo_status, got;
++};
++
++static inline int
++hsi2c_rd(const struct hsi2c_io *io, uint32_t off, uint32_t *v)
++{
++	return io->rd(io->ctx, off, v);
++}
++
++/* the idle state the bootloader leaves; 1 = usable */
++static inline int
++hsi2c_idle(const struct hsi2c_io *io, struct hsi2c_diag *d)
++{
++	uint32_t ctl, conf, usi, ts;
++
++	if (!hsi2c_rd(io, HSI2C_CTL, &ctl) || !hsi2c_rd(io, HSI2C_CONF, &conf) || !hsi2c_rd(io, HSI2C_USI_CON, &usi) ||
++	    !hsi2c_rd(io, HSI2C_TRANS_STATUS, &ts)) {
++		return 0;
++	}
++	d->trans_status = ts;
++	return (ctl & HSI2C_MASTER) && (conf & HSI2C_AUTO_MODE) && (usi & 1u) == 0 && !(ts & HSI2C_MASTER_BUSY) &&
++	       ((ts & 0xfu) == 0u || (ts & 0xfu) == 1u);
++}
++
++/* one message (i2c-exynos5.c:769-892): set up and start; data handled by the caller */
++static inline int
++hsi2c_start(const struct hsi2c_io *io, uint32_t addr7, int rd, uint32_t len, int stop)
++{
++	uint32_t ctl, ac, to, st, a, trig;
++
++	if (!hsi2c_rd(io, HSI2C_CTL, &ctl) || !hsi2c_rd(io, HSI2C_AUTO_CONF, &ac) || !hsi2c_rd(io, HSI2C_TIMEOUT, &to)) {
++		return HSI2C_E_FAULT;
++	}
++	if (!io->wr(io->ctx, HSI2C_TIMEOUT, to & ~HSI2C_TIMEOUT_EN) || !io->wr(io->ctx, HSI2C_TRAILING_CTL, 0xffffffu)) {
++		return HSI2C_E_FAULT;
++	}
++	trig = len >= HSI2C_TRIG_MAX ? HSI2C_TRIG_MAX : len;
++	if (trig <= ((ctl >> 12) & 3u)) {
++		trig = (ctl >> 12) & 3u;
++	}
++	if (!io->wr(io->ctx, HSI2C_FIFO_CTL, HSI2C_RXFIFO_EN | HSI2C_TXFIFO_EN | (trig << 4) | (trig << 16))) {
++		return HSI2C_E_FAULT;
++	}
++	if (rd) {
++		ctl = (ctl & ~HSI2C_TXCHON) | HSI2C_RXCHON;
++		ac |= HSI2C_READ_WRITE;
++	} else {
++		ctl = (ctl & ~HSI2C_RXCHON) | HSI2C_TXCHON;
++		ac &= ~HSI2C_READ_WRITE;
++	}
++	if (!hsi2c_rd(io, HSI2C_INT_STATUS, &st) || !io->wr(io->ctx, HSI2C_INT_STATUS, st)) {   /* clr_pend_irq :369-373 */
++		return HSI2C_E_FAULT;
++	}
++	ac = stop ? (ac | HSI2C_STOP_AFTER_TRANS) : (ac & ~HSI2C_STOP_AFTER_TRANS);
++	if (!hsi2c_rd(io, HSI2C_ADDR, &a)) {
++		return HSI2C_E_FAULT;
++	}
++	a &= ~((0x3ffu << 10) | 0x3ffu | (0xffu << 24));
++	a |= (0x7u << 24) | ((addr7 & 0x7fu) << 10);
++	if (!io->wr(io->ctx, HSI2C_ADDR, a) || !io->wr(io->ctx, HSI2C_CTL, ctl) ||
++	    !io->wr(io->ctx, HSI2C_INT_ENABLE, HSI2C_INT_TRANSFER_DONE)) {
++		return HSI2C_E_FAULT;
++	}
++	ac = (ac & ~0xffffu) | len;
++	if (!io->wr(io->ctx, HSI2C_AUTO_CONF, ac) || !hsi2c_rd(io, HSI2C_AUTO_CONF, &ac) ||
++	    !io->wr(io->ctx, HSI2C_AUTO_CONF, ac | HSI2C_MASTER_RUN)) {
++		return HSI2C_E_FAULT;
++	}
++	return HSI2C_OK;
++}
++
++/*
++ * Read n (1..16) bytes from register reg of device addr7: message 1 = write [reg] without STOP, message 2 = read n with STOP
++ * (repeated start; required by the MAX77759: "corrupt reads w/o Rs", max1720x_battery.c:5943-5967).
++ */
++static inline int
++hsi2c_read_reg(const struct hsi2c_io *io, uint32_t addr7, uint32_t reg, uint8_t *buf, uint32_t n, struct hsi2c_diag *d)
++{
++	uint32_t is = 0, fs = 0, v;
++	uint64_t t0, lim;
++	int e;
++
++	d->step = d->int_status = d->trans_status = d->fifo_status = d->got = 0;
++	if (addr7 > 0x7fu || reg > 0xffu || n < 1u || n > HSI2C_FIFO_SIZE || !io->tick_hz || !io->timeout_us) {
++		return HSI2C_E_ARG;
++	}
++	if (!hsi2c_idle(io, d)) {
++		return HSI2C_E_STATE;
++	}
++	lim = io->tick_hz * io->timeout_us / 1000000u;
++	/* message 1: the register byte */
++	d->step = 1;
++	e = hsi2c_start(io, addr7, 0, 1, 0);
++	if (e) {
++		return e;
++	}
++	if (!hsi2c_rd(io, HSI2C_FIFO_STATUS, &fs)) {
++		return HSI2C_E_FAULT;
++	}
++	if ((fs & HSI2C_TX_FIFO_LVL) >= HSI2C_FIFO_SIZE || !io->wr(io->ctx, HSI2C_TX_DATA, reg)) {
++		return HSI2C_E_FAULT;
++	}
++	t0 = io->ticks(io->ctx);
++	for (;;) {
++		if (!hsi2c_rd(io, HSI2C_INT_STATUS, &is) || !hsi2c_rd(io, HSI2C_FIFO_STATUS, &fs)) {
++			return HSI2C_E_FAULT;
++		}
++		d->int_status = is;
++		d->fifo_status = fs;
++		if (is & HSI2C_INT_CHK_TRANS_STATE) {
++			(void)hsi2c_rd(io, HSI2C_TRANS_STATUS, &d->trans_status);
++			return HSI2C_E_NACK;
++		}
++		if ((is & HSI2C_INT_TRANSFER_DONE) && (fs & HSI2C_TX_FIFO_EMPTY)) {
++			if (!io->wr(io->ctx, HSI2C_INT_STATUS, is)) {
++				return HSI2C_E_FAULT;
++			}
++			break;
++		}
++		if (io->ticks(io->ctx) - t0 > lim) {
++			(void)hsi2c_rd(io, HSI2C_TRANS_STATUS, &d->trans_status);
++			return HSI2C_E_TX_TIMEOUT;
++		}
++	}
++	/* message 2: read n bytes, STOP */
++	d->step = 2;
++	e = hsi2c_start(io, addr7, 1, n, 1);
++	if (e) {
++		return e;
++	}
++	t0 = io->ticks(io->ctx);
++	while (d->got < n) {
++		if (!hsi2c_rd(io, HSI2C_FIFO_STATUS, &fs)) {
++			return HSI2C_E_FAULT;
++		}
++		d->fifo_status = fs;
++		if (!(fs & HSI2C_RX_FIFO_EMPTY)) {
++			if (!hsi2c_rd(io, HSI2C_RX_DATA, &v)) {
++				return HSI2C_E_FAULT;
++			}
++			buf[d->got++] = (uint8_t)v;
++			continue;
++		}
++		if (!hsi2c_rd(io, HSI2C_INT_STATUS, &is)) {
++			return HSI2C_E_FAULT;
++		}
++		d->int_status = is;
++		if (is & HSI2C_INT_CHK_TRANS_STATE) {
++			(void)hsi2c_rd(io, HSI2C_TRANS_STATUS, &d->trans_status);
++			return HSI2C_E_NACK;
++		}
++		if (io->ticks(io->ctx) - t0 > lim) {
++			(void)hsi2c_rd(io, HSI2C_TRANS_STATUS, &d->trans_status);
++			return HSI2C_E_RX_TIMEOUT;
++		}
++	}
++	/* scl-clk-stretching (DT samsung,scl-clk-stretching): wait for the master to settle back (:925-941), bounded */
++	d->step = 3;
++	t0 = io->ticks(io->ctx);
++	for (;;) {
++		if (!hsi2c_rd(io, HSI2C_TRANS_STATUS, &d->trans_status)) {
++			return HSI2C_E_FAULT;
++		}
++		if ((d->trans_status & 0xfu) == 1u || io->ticks(io->ctx) - t0 > lim) {
++			break;
++		}
++	}
++	if (hsi2c_rd(io, HSI2C_INT_STATUS, &is) && is) {
++		(void)io->wr(io->ctx, HSI2C_INT_STATUS, is);   /* leave nothing pending, as clr_pend_irq does */
++	}
++	return HSI2C_OK;
++}
++
++#endif /* SWEET_HSI2C_H */
