@@ -343,7 +343,7 @@ new file mode 100644
 new file mode 100644
 --- /dev/null
 +++ b/bsd/dev/sweet_touch_tcm.c
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,481 @@
 +/*
 + * SWEET touch (cheetah, Pixel 7 Pro): Synaptics S3908 over TouchComm v1 on the gs201 SPI (USI0 of PERIC1), feeding
 + * sweet_hid_touch() (iokit/Kernel/arm/hid/SweetHID.cpp). Silent no-op unless the ADT has /sweet-tcm (tools/mkadt.py adds
@@ -553,6 +553,11 @@ new file mode 100644
 +		return 0;
 +	}
 +	n = *len + 3u;
++	/*
++	 * The IC needs a turnaround between the header and the continued read (TAT_DELAY_US 100-200 us in [DRV]; the shim that
++	 * read the identify correctly waited 1 ms here). Without it the payload reads 0xFF (observed 2026-11-19, kernel 60c8dfe).
++	 */
++	delay(1000);
 +	cs(1);
 +	while (got < n) {
 +		unsigned c = n - got > FIFO_BYTES ? FIFO_BYTES : n - got;
