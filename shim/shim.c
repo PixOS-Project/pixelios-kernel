@@ -854,6 +854,148 @@ static void acpm_rails_read(void)
 }
 #endif
 
+#if defined(TOUCH_PINS) && SOC_GS201
+/* Touch steps 2+3 (gs201, WRITES): put the touch pins into the state Linux uses, then release the IC's reset and watch ATTN.
+ * Bank offsets: google-modules/soc/gs 057ab18a drivers/pinctrl/gs/pinctrl-gs201.c:85-90,130-143 (CON +0, DAT +4, PUD +8, DRV +0xC;
+ * CONPDN +0x10, PUDPDN +0x14 for gpp/gph); controller bases from the captured cheetah DT. Pin states, same DT:
+ * spi0-bus gpp20-0..2 function 3 (l. 10085-10090), ts_spi_cs_active gpp20-3 function 1 = GPIO output, CS active low
+ * (l. 10325-10331), ap2aoc-spi-sel gph1-0 driven low = AP (l. 14355-14361; TOUCH-RESEARCH), ts-reset gpp23-2 active low
+ * (l. 10460; syna_spi_hw_reset releases it and waits 200 ms). ts-irq gpa7-0 input, active low (l. 6503-6508).
+ * The ONLY writes are the five (register, mask) pairs of tp_ok(), each a read-modify-write inside its mask, read back.
+ * Nothing is written unless every bank still reads as measured on 2026-11-18/19 (logs/cycle-20261118T222012Z.log,
+ * logs/cycle-20261119T061342Z.log). The state stays as set; the next reset restores ABL's. Touch-research steps 2 and 3. */
+#define TP_GPP20	0x10C40000UL
+#define TP_GPP23	0x10C40060UL
+#define TP_GPH1		0x11840020UL
+#define TP_GPA7		0x180E0020UL
+
+static int tp_ok(uintptr_t pa, uint32_t mask)
+{
+	return (pa == TP_GPP20 + 4u && mask == (1u << 3))	/* CS gpp20-3 level high (inactive) */
+	    || (pa == TP_GPP20 && mask == 0xFFFFu)		/* gpp20-0..3 functions 3,3,3,1 */
+	    || (pa == TP_GPH1 + 4u && mask == 1u)		/* ap2aoc gph1-0 level low */
+	    || (pa == TP_GPH1 && mask == 0xFu)			/* gph1-0 output */
+	    || (pa == TP_GPP23 + 4u && mask == (1u << 2));	/* reset gpp23-2 level high = released */
+}
+
+static int tp_w(uintptr_t pa, uint32_t mask, uint32_t val)
+{
+	uint32_t old = 0xdeadbeefu, back = 0xdeadbeefu, nv;
+
+	if (!tp_ok(pa, mask) || (val & ~mask)) {
+		con_hex2("TOUCHPINS REFUSED", "pa=", (uint32_t)pa, "mask=", mask);
+		return 0;
+	}
+	if (!try_read32(pa, &old)) {
+		con_hex2("TOUCHPINS read FAULT", "pa=", (uint32_t)pa, "mask=", mask);
+		return 0;
+	}
+	nv = (old & ~mask) | val;
+	if (!try_write32(pa, nv) || !try_read32(pa, &back)) {
+		con_hex2("TOUCHPINS write FAULT", "pa=", (uint32_t)pa, "new=", nv);
+		return 0;
+	}
+	con_hex2("TOUCHPINS w", "pa=", (uint32_t)pa, "old=", old);
+	con_hex2("TOUCHPINS  ", "new=", nv, "back=", back);
+	return (back & mask) == val;
+}
+
+static void tp_dump(const char *what)
+{
+	static const uintptr_t b[4] = { TP_GPP20, TP_GPP23, TP_GPH1, TP_GPA7 };
+
+	con_str("TOUCHPINS dump", what);
+	for (unsigned i = 0; i < 4; i++) {
+		uint32_t v[6];
+		unsigned n = i == 3 ? 4u : 6u;
+		for (unsigned k = 0; k < 6; k++) {
+			v[k] = 0xdeadbeefu;
+			if (k < n)
+				try_read32(b[i] + 4u * k, &v[k]);
+		}
+		con_hex2("TOUCHPINS bank", "pa=", (uint32_t)b[i], "con=", v[0]);
+		con_hex2("TOUCHPINS     ", "dat=", v[1], "pud=", v[2]);
+		con_hex2("TOUCHPINS     ", "drv=", v[3], "pdn=", (v[4] << 16) | (v[5] & 0xffffu));
+	}
+}
+
+static void tp_pet(void)
+{
+#if defined(WDT_ARMED) && defined(WDT_CL0_BASE)
+	volatile uint32_t *wdt = (volatile uint32_t *)WDT_CL0_BASE;
+	uint32_t wcon = wdt[0], wdat = wdt[1];
+	if ((wcon & (1u << 5)) && wdat != 0 && wdat != 0xffffffffu)
+		wdt[2] = wdat;
+#endif
+}
+
+static void touch_pins(void)
+{
+	uint32_t c20 = 0, c23 = 0, d23 = 0, ch1 = 0, dh1 = 0, ca7 = 0, da7 = 0;
+
+	tp_dump("before");
+	if (!(try_read32(TP_GPP20, &c20) && try_read32(TP_GPP23, &c23) && try_read32(TP_GPP23 + 4u, &d23) &&
+	      try_read32(TP_GPH1, &ch1) && try_read32(TP_GPH1 + 4u, &dh1) && try_read32(TP_GPA7, &ca7) &&
+	      try_read32(TP_GPA7 + 4u, &da7))) {
+		con_str("TOUCHPINS", "read fault: nothing written");
+		return;
+	}
+	/* expected (measured): gpp20-0..3 input; gpp23-2 output driven low; gph1-0 input reading low; gpa7-0 input */
+	if ((c20 & 0xFFFFu) != 0 || ((c23 >> 8) & 0xFu) != 1u || (d23 & (1u << 2)) || (ch1 & 0xFu) != 0 || (dh1 & 1u) ||
+	    (ca7 & 0xFu) != 0) {
+		con_str("TOUCHPINS", "state differs from the measured one: nothing written");
+		return;
+	}
+	con_hex2("TOUCHPINS attn before", "gpa7dat=", da7, "bit0=", da7 & 1u);
+	/* step 2: CS level inactive before the pin becomes an output, then the functions; ap2aoc low before it becomes an output */
+	if (!tp_w(TP_GPP20 + 4u, 1u << 3, 1u << 3) || !tp_w(TP_GPP20, 0xFFFFu, 0x1333u) ||
+	    !tp_w(TP_GPH1 + 4u, 1u, 0u) || !tp_w(TP_GPH1, 0xFu, 1u)) {
+		con_str("TOUCHPINS", "step 2 failed: reset NOT released");
+		tp_dump("after step 2 failure");
+		return;
+	}
+	tp_dump("after step 2");
+	wait_ticks(counter_freq() / 50);		/* 20 ms more in reset (syna_spi_hw_reset reset_active_ms) */
+	/* step 3: release reset, then sample ATTN: 1 ms steps for 300 ms, then 10 ms steps up to 10 s */
+	uint64_t f = counter_freq(), t0 = now();
+	if (!tp_w(TP_GPP23 + 4u, 1u << 2, 1u << 2)) {
+		con_str("TOUCHPINS", "reset release failed");
+		return;
+	}
+	uint32_t prev = 1, edges = 0, lows = 0, samples = 0, first_low_ms = 0xffffffffu, last_ms = 0;
+	for (;;) {
+		uint32_t d = 0xffffffffu;
+		uint64_t ms = (now() - t0) * 1000u / f;
+		if (ms >= 10000u)
+			break;
+		if (try_read32(TP_GPA7 + 4u, &d)) {
+			uint32_t b = d & 1u;
+			samples++;
+			if (!b) {
+				lows++;
+				if (first_low_ms == 0xffffffffu)
+					first_low_ms = (uint32_t)ms;
+			}
+			if (b != prev) {
+				edges++;
+				if (edges <= 8)
+					con_hex2("TOUCHPINS attn edge", "ms=", (uint32_t)ms, "level=", b);
+			}
+			prev = b;
+		}
+		if ((uint32_t)ms / 1000u != last_ms / 1000u)
+			tp_pet();
+		last_ms = (uint32_t)ms;
+		wait_ticks(ms < 300u ? f / 1000u : f / 100u);
+	}
+	con_hex2("TOUCHPINS attn", "samples=", samples, "lows=", lows);
+	con_hex2("TOUCHPINS attn", "edges=", edges, "first_low_ms=", first_low_ms);
+	con_hex2("TOUCHPINS attn", "final=", prev, "reset_rel=", 1);
+	tp_dump("end");
+	con_str("TOUCHPINS", "done");
+}
+#endif
+
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
@@ -946,6 +1088,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(ACPM_RAILS_READ) && SOC_GS201
 	acpm_rails_read();
+#endif
+#if defined(TOUCH_PINS) && SOC_GS201
+	touch_pins();
 #endif
 #if SOC_GS201
 	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base
