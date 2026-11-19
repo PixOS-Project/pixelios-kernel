@@ -251,6 +251,10 @@ fi
 if [ -n "${SPI_STATE:-}" ]; then
 	CFLAGS="$CFLAGS -DSPI_STATE"	# gs201: read-only clock/USI/SPI state of the touch SPI (shim.c spi_state)
 fi
+if [ -n "${TOUCH_SPI:-}" ]; then
+	[ -n "${TOUCH_PINS:-}" ] && [ -n "${SPI_STATE:-}" ] || { echo "TOUCH_SPI needs TOUCH_PINS=1 SPI_STATE=1" >&2; exit 2; }
+	CFLAGS="$CFLAGS -DTOUCH_SPI"	# gs201 WRITES: touch SPI clock/USI/engine init, loopback, read of the pending report (shim.c touch_spi)
+fi
 if [ -n "${KEY_PROBE:-}" ]; then
 	CFLAGS="$CFLAGS -DKEY_PROBE"	# gs201: read-only survey of the alive GPIO banks while the user presses the volume keys (shim.c key_probe)
 fi

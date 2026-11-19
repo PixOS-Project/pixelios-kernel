@@ -1060,6 +1060,253 @@ static void spi_state(void)
 }
 #endif
 
+#if defined(TOUCH_SPI) && SOC_GS201 && defined(TOUCH_PINS) && defined(SPI_STATE)
+/* Touch step 4 (gs201, WRITES): clock the touch SPI (USI0 of PERIC1, spi@10D10000) from OSCCLK_PERIC1, put the USI into SPI mode,
+ * init the s3c64xx engine as Google's driver does, then (a) a self-loopback burst that never selects the chip and (b) a READ of the
+ * TouchComm report the IC holds since its reset (TX 0xFF, no command). Runs after touch_pins() (pins + reset released) and
+ * spi_state() (read-only dump). Sources, google-modules/soc/gs 057ab18a:
+ *  - CMU (cal-if/gs201/cmucal-sfr.c:595,980,5744-5745,6687-6688; node.c:1163-1166,3580): USI0 user mux 0x10C00620 bit 4 := 0
+ *    (OSCCLK_PERIC1 26 MHz), busy bit 16; divider 0x10C01808 [3:0] := 5 -> ipclk 4.33 MHz, SCK = ipclk / 4 (spi-s3c64xx.c:845-847)
+ *    = 1.08 MHz (touchscreen spi-max-frequency 10 MHz, DT l. 16600). The ABL uses oscclk + divider for its own SPI buses
+ *    (docs/research/21 section 1.2); the TOP source rate is unknown here.
+ *  - USI mode: syscon 0x10C21000 + usi-offset 0 (DT l. 5367-5371, 16584-16586), USI_SW_CONF_MASK 7 := USI_SPI_SW_CONF BIT(1)
+ *    (spi-s3c64xx.c:150-152, 1593-1594); USI_CON (+0xC4) := 0 = USI_RESET released (:141, :143, :1439).
+ *  - hwinit (:1453-1480): CS_REG := SIG_INACT, INT_EN 0, MODE_CFG 0, PACKET_CNT 0, PENDING_CLR 0x1e then 0, SWAP_CFG 0 (8-bit
+ *    transfers write SWAP 0 even in swap-mode, :832-835), MODE_CFG := TRAILCNT (0x3ff << 19); flush = SW_RST pulse.
+ *    CH_CFG 0 = master, CPOL 0, CPHA 0 (synaptics,spi-mode 0). FB_CLK := fb_delay & 3 = 0 (:992; DT samsung,spi-feedback-delay 0).
+ *  - CS: manual (samsung,spi-chip-select-mode 0): CS GPIO gpp20-3 low, cs-clock-delay 2 us, CS_REG := 0 (:655-677); end reverse.
+ *  - Loopback: MODE_CFG bit 3 S3C64XX_SPI_MODE_SELF_LOOPBACK (:838-839), with the CS GPIO HIGH (chip not selected).
+ *  - Read: TX 0xFF (syna_pal_mem_set(buf, 0xff), TOUCH-RESEARCH 1.1); v1 header [A5][code][len_lo][len_hi] (TOUCH-RESEARCH 1.3).
+ * Every write goes through ts_w() (address allowlist; CMU/USI-mode writes may change only their field). Polls are bounded by time
+ * AND count. Nothing is restored: the next reset returns the ABL state. */
+#define TS_SPI		0x10D10000UL
+#define TS_MUX		0x10C00620UL
+#define TS_DIV		0x10C01808UL
+#define TS_USIM		0x10C21000UL
+#define TS_CH		0x00u
+#define TS_MODE		0x08u
+#define TS_CS		0x0cu
+#define TS_INTEN	0x10u
+#define TS_STAT		0x14u
+#define TS_TX		0x18u
+#define TS_RX		0x1cu
+#define TS_PKT		0x20u
+#define TS_PND		0x24u
+#define TS_SWAP		0x28u
+#define TS_FB		0x2cu
+#define TS_USICON	0xc4u
+#define TS_RXLVL(v)	(((v) >> 15) & 0x1ffu)
+#define TS_TXLVL(v)	(((v) >> 6) & 0x1ffu)
+
+static int ts_w(uintptr_t pa, uint32_t v)
+{
+	uint32_t old = 0;
+	int ok = 0;
+
+	if (pa == TS_MUX || pa == TS_DIV || pa == TS_USIM) {
+		uint32_t field = pa == TS_MUX ? (1u << 4) : pa == TS_DIV ? 0xFu : 0x7u;
+		if (!try_read32(pa, &old) || ((old ^ v) & ~field)) {
+			con_hex2("TOUCHSPI REFUSED field", "pa=", (uint32_t)pa, "v=", v);
+			return 0;
+		}
+		ok = 1;
+	} else if (pa >= TS_SPI && pa < TS_SPI + 0x100u) {
+		uint32_t o = (uint32_t)(pa - TS_SPI);
+		ok = o == TS_CH || o == TS_MODE || o == TS_CS || o == TS_INTEN || o == TS_TX || o == TS_PKT || o == TS_PND ||
+		     o == TS_SWAP || o == TS_FB || o == TS_USICON;
+	}
+	if (!ok) {
+		con_hex2("TOUCHSPI REFUSED", "pa=", (uint32_t)pa, "v=", v);
+		return 0;
+	}
+	if (!try_write32(pa, v)) {
+		con_hex2("TOUCHSPI write FAULT", "pa=", (uint32_t)pa, "v=", v);
+		return 0;
+	}
+	return 1;
+}
+
+static uint32_t ts_r(uintptr_t pa)
+{
+	uint32_t v = 0xdeadbeefu;
+	(void)try_read32(pa, &v);
+	return v;
+}
+
+/* wait until (reg & mask) == 0, at most lim_us and 100000 reads; 1 = done */
+static int ts_wait_clear(uintptr_t pa, uint32_t mask, unsigned lim_us)
+{
+	uint64_t f = counter_freq(), t0 = now();
+	for (unsigned n = 0; n < 100000u; n++) {
+		if (!(ts_r(pa) & mask))
+			return 1;
+		if ((now() - t0) * 1000000u / f >= lim_us)
+			break;
+	}
+	return 0;
+}
+
+static void ts_flush(void)
+{
+	ts_w(TS_SPI + TS_PKT, 0);
+	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) & ~3u);
+	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) | (1u << 5));		/* SW_RST */
+	for (unsigned n = 0; n < 200u && TS_RXLVL(ts_r(TS_SPI + TS_STAT)); n++)
+		(void)ts_r(TS_SPI + TS_RX);
+	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) & ~(1u << 5));
+}
+
+/* one burst of len (<= 64) bytes, CS handled by the caller; rx gets len bytes; 0 = ok, -1 timeout */
+static int ts_burst(const uint8_t *tx, uint8_t *rx, unsigned len)
+{
+	uint64_t f = counter_freq(), t0;
+	unsigned n;
+
+	if (len == 0 || len > 64u)
+		return -1;
+	ts_flush();
+	ts_w(TS_SPI + TS_PKT, len | (1u << 16));
+	for (unsigned i = 0; i < len; i++)
+		ts_w(TS_SPI + TS_TX, tx[i]);
+	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) | 3u);			/* RX_CH_ON | TX_CH_ON */
+	t0 = now();
+	for (n = 0; n < 200000u; n++) {
+		if (TS_RXLVL(ts_r(TS_SPI + TS_STAT)) >= len)
+			break;
+		if ((now() - t0) * 1000u / f >= 20u) {			/* 20 ms: 64 bytes at 1 MHz take 0.5 ms */
+			n = 200000u;
+			break;
+		}
+	}
+	if (n >= 200000u) {
+		uint32_t st = ts_r(TS_SPI + TS_STAT), ch = ts_r(TS_SPI + TS_CH);
+		con_hex2("TOUCHSPI burst TIMEOUT", "status=", st, "ch=", ch);
+		ts_w(TS_SPI + TS_CH, ch & ~3u);
+		return -1;
+	}
+	for (unsigned i = 0; i < len; i++)
+		rx[i] = (uint8_t)ts_r(TS_SPI + TS_RX);
+	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) & ~3u);
+	ts_w(TS_SPI + TS_PKT, 0);
+	return 0;
+}
+
+static void ts_print(const char *what, const uint8_t *b, unsigned len)
+{
+	for (unsigned i = 0; i < len; i += 8) {
+		uint32_t lo = 0, hi = 0;
+		for (unsigned k = 0; k < 4; k++) {
+			if (i + k < len)
+				lo |= (uint32_t)b[i + k] << (24u - 8u * k);
+			if (i + 4 + k < len)
+				hi |= (uint32_t)b[i + 4 + k] << (24u - 8u * k);
+		}
+		con_hex2(what, "b0..3=", lo, "b4..7=", hi);
+	}
+}
+
+static void ts_cs(int active)
+{
+	if (active) {
+		tp_w(TP_GPP20 + 4u, 1u << 3, 0u);				/* CS GPIO low */
+		wait_ticks(counter_freq() / 500000u + 1u);			/* cs-clock-delay 2 us */
+		ts_w(TS_SPI + TS_CS, 0);						/* "Start the signals" */
+	} else {
+		ts_w(TS_SPI + TS_CS, 1);						/* SIG_INACT */
+		tp_w(TP_GPP20 + 4u, 1u << 3, 1u << 3);
+	}
+}
+
+static void touch_spi(void)
+{
+	uint8_t tx[64], rx[64];
+	uint32_t attn = 0;
+
+	con_str("TOUCHSPI", "step 4 start");
+	/* clock: OSCCLK, divider 5 */
+	if (!ts_w(TS_MUX, ts_r(TS_MUX) & ~(1u << 4)) || !ts_wait_clear(TS_MUX, 1u << 16, 1000u) ||
+	    !ts_w(TS_DIV, (ts_r(TS_DIV) & ~0xFu) | 5u) || !ts_wait_clear(TS_DIV, 1u << 16, 1000u)) {
+		con_hex2("TOUCHSPI clock step failed", "mux=", ts_r(TS_MUX), "div=", ts_r(TS_DIV));
+		return;
+	}
+	con_hex2("TOUCHSPI clock", "mux=", ts_r(TS_MUX), "div=", ts_r(TS_DIV));
+	/* USI: SPI mode, reset released */
+	if (!ts_w(TS_USIM, (ts_r(TS_USIM) & ~7u) | 2u) || !ts_w(TS_SPI + TS_USICON, 0)) {
+		con_str("TOUCHSPI", "USI step failed");
+		return;
+	}
+	wait_ticks(counter_freq() / 100000u + 1u);
+	con_hex2("TOUCHSPI usi", "mode=", ts_r(TS_USIM), "usi_con=", ts_r(TS_SPI + TS_USICON));
+	/* hwinit */
+	ts_w(TS_SPI + TS_CS, 1);
+	ts_w(TS_SPI + TS_INTEN, 0);
+	ts_w(TS_SPI + TS_MODE, 0);
+	ts_w(TS_SPI + TS_PKT, 0);
+	ts_w(TS_SPI + TS_PND, 0x1e);
+	ts_w(TS_SPI + TS_PND, 0);
+	ts_w(TS_SPI + TS_SWAP, 0);
+	ts_w(TS_SPI + TS_CH, 0);
+	ts_w(TS_SPI + TS_FB, 0);
+	ts_w(TS_SPI + TS_MODE, 0x3ffu << 19);
+	ts_flush();
+	con_hex2("TOUCHSPI init", "ch=", ts_r(TS_SPI + TS_CH), "mode=", ts_r(TS_SPI + TS_MODE));
+	con_hex2("TOUCHSPI init", "cs=", ts_r(TS_SPI + TS_CS), "status=", ts_r(TS_SPI + TS_STAT));
+
+	/* (a) self-loopback, chip NOT selected (GPIO CS stays high), internal NSSOUT active */
+	static const uint8_t pat[4] = { 0x5A, 0xA5, 0x3C, 0xC3 };
+	for (unsigned i = 0; i < 4; i++) {
+		tx[i] = pat[i];
+		rx[i] = 0xEE;
+	}
+	ts_w(TS_SPI + TS_MODE, (0x3ffu << 19) | (1u << 3));
+	ts_w(TS_SPI + TS_CS, 0);
+	int e = ts_burst(tx, rx, 4);
+	ts_w(TS_SPI + TS_CS, 1);
+	ts_w(TS_SPI + TS_MODE, 0x3ffu << 19);
+	ts_print("TOUCHSPI loopback rx", rx, 4);
+	int lb = !e && rx[0] == 0x5A && rx[1] == 0xA5 && rx[2] == 0x3C && rx[3] == 0xC3;
+	con_str("TOUCHSPI loopback", lb ? "PASS" : "FAIL");
+	if (!lb) {
+		con_str("TOUCHSPI", "done (loopback failed: no chip access)");
+		return;
+	}
+
+	/* (b) read the pending report: 4-byte header with TX 0xFF */
+	(void)try_read32(TP_GPA7 + 4u, &attn);
+	con_hex2("TOUCHSPI attn before read", "gpa7dat=", attn, "bit0=", attn & 1u);
+	for (unsigned i = 0; i < 64; i++) {
+		tx[i] = 0xFF;
+		rx[i] = 0xEE;
+	}
+	ts_cs(1);
+	e = ts_burst(tx, rx, 4);
+	ts_cs(0);
+	ts_print("TOUCHSPI hdr", rx, 4);
+	if (e) {
+		con_str("TOUCHSPI", "done (header read timed out)");
+		return;
+	}
+	unsigned len = (unsigned)rx[2] | ((unsigned)rx[3] << 8);
+	con_hex2("TOUCHSPI hdr", "code=", rx[1], "len=", len);
+	/* v1: the payload comes in a continued read that resends [A5][03], then payload, then 0x5A (TOUCH-RESEARCH 1.3) */
+	if (rx[0] == 0xA5 && len > 0 && len + 3u <= 64u) {
+		wait_ticks(counter_freq() / 1000u);
+		for (unsigned i = 0; i < 64; i++)
+			rx[i] = 0xEE;
+		ts_cs(1);
+		e = ts_burst(tx, rx, len + 3u);
+		ts_cs(0);
+		ts_print("TOUCHSPI payload", rx, len + 3u);
+		if (e)
+			con_str("TOUCHSPI", "payload read timed out");
+	}
+	wait_ticks(counter_freq() / 100u);
+	(void)try_read32(TP_GPA7 + 4u, &attn);
+	con_hex2("TOUCHSPI attn after read", "gpa7dat=", attn, "bit0=", attn & 1u);
+	con_str("TOUCHSPI", "done");
+}
+#endif
+
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
@@ -1158,6 +1405,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(SPI_STATE) && SOC_GS201
 	spi_state();
+#endif
+#if defined(TOUCH_SPI) && SOC_GS201 && defined(TOUCH_PINS) && defined(SPI_STATE)
+	touch_spi();
 #endif
 #if SOC_GS201
 	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base
