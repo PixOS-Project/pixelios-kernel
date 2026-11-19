@@ -644,3 +644,28 @@ Step 4 (sources in the `touch_spi()` comment: cal-if/gs201 + Google `drivers/spi
 So the whole AP-side path works: rails (as ABL leaves them), pins, reset, USI0 clock from OSCCLK, SPI engine, TouchComm v1.
 Open: commands (GET_TOUCH_REPORT_CONFIG 0x25, then touch reports 0x11 while the screen is touched), the TOP clock source at the
 production 10 MHz, and the kernel driver that feeds SweetHIDTouch.
+
+## Step 5: app info, report config, real touch data (*observed on hardware* 2026-11-19, shim 2dd8fe6 `TOUCH_REPORTS=1`, `logs/cycle-20261119T085735Z.log`)
+
+First attempt (shim f9481f1, `logs/cycle-20261119T085413Z.log`) sent 0x25 while 0x20 was still pending: status **0x0D
+PREVIOUS_COMMAND_PENDING**; the 0x20 answer then arrived later. The fixed probe waits up to 3 s per command, skipping reports.
+
+`GET_APPLICATION_INFO 0x20` -> status 0x01 OK, 46 bytes (struct tcm_application_info, section 2.3): version 1, status 0 (OK),
+static_config_size 0x0DAC, dynamic_config_size 0x66, max_touch_report_config_size 0x80, max_touch_report_payload_size 0x100,
+**max_x 1439, max_y 3119** (the 1440x3120 panel), **max_objects 10**, buttons 0, image 18 rows x 39 cols, has_hybrid_data 1.
+
+`GET_TOUCH_REPORT_CONFIG 0x25` -> status 0x01 OK, 128 bytes; the config (entity codes section 3.3, `[code][bits]`):
+
+    GESTURE_ID 8, GESTURE_DATA 56, SENSING_MODE 8, NSM_STATE 8, NUM_OF_ACTIVE_OBJECTS 8, PAD_TO_NEXT_BYTE,
+    FOREACH_ACTIVE_OBJECT { OBJECT_N_INDEX 4, OBJECT_N_CLASSIFICATION 4, X 16, Y 16, Z 16, X_WIDTH 8, Y_WIDTH 8,
+                            custom MAJOR 0xD2 8, MINOR 0xD3 8, ANGLE 0xD1 8 } FOREACH_END, END
+
+So a REPORT_TOUCH 0x11 payload is an 11-byte header (byte 10 = number of active objects) plus 12 bytes per object:
+byte 0 = index (bits 3:0) | classification (bits 7:4), X LE16, Y LE16, Z LE16, x_width, y_width, major, minor, angle.
+This matches every observed length (11 = no object, 23 = one, 35/47/... more). Decoded during the user's touches: one to four
+objects, classification 1 (FINGER), indices 0 and 1, X 0..1433, Y 84..3032 (whole panel); "0 objects" reports on lift.
+86 touch reports in 30 s with 0 read errors (the spacing reflects the probe's console printing, not the IC's report rate).
+Heat-map reports 0xC3 (len ~0x76-0x8C) also arrive by default; a driver can ignore them.
+
+Next: an XNU driver that does steps 2-4 (or inherits them from the shim), parses 0x11 with this layout (better: parses the
+config it reads at start-up) and feeds SweetHIDTouch.
