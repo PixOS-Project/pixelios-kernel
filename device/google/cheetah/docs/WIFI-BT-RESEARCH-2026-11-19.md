@@ -58,3 +58,25 @@ Desk research only. No device access and no code yet. Tags: *read from source* (
 2. **[write, review + user confirmation] BT HCI:** HCI reset and version read from the shim. Teardown: REG_ON low.
 3. **[write, review + user confirmation] Wi-Fi:** gs201 `wlan_seq.json`, link up to L0, then read endpoint config
    (expect 14E4:4441), as bluejay A1-A5.
+
+## Observed: state after ABL
+*Observed on hardware* (shim `WLBT_STATE=1`, `logs/cycle-20261119T193303Z.log`). All reads returned without a fault.
+
+| Block | Values | Meaning |
+|---|---|---|
+| gph2 (Wi-Fi) | CON 0, DAT 0x2, PUD 0x00111101 | All pins inputs, PERST/WLAN_EN low (pin 1 CLKREQ high): **Wi-Fi off** |
+| gpa6 | CON 0, DAT 0 | Host-wake inputs low |
+| gpp16 | CON 0x33, DAT 0x3 | Pins 0/1 function 3 (other users), BT_REG_ON (2) and DEV_WAKE (3) inputs: **BT off** |
+| gpa3 (UART18 pins) | CON 0 | Not muxed to UART |
+| USI18 sysreg | 0x180204E4 = 0 | No USI mode set (0x180204E8 = 2) |
+| UART18 | Registers 0x00-0x38 all 0; USI_CON 0xC4 = 1 (USI in reset); USI_OPTION 0xC8 = 1; 0xCC = 0x02010202 | Registers readable (clock on), never set up |
+| PMU 0x18063EC4 | 0 | PCIe PHY isolation word, plain read works |
+| CMU_HSI2 0x14400800 | 0xF1000000 | |
+
+**Conclusion:** ABL leaves both radios unpowered and unconfigured. Any BT or Wi-Fi bring-up starts from zero (pin mux, USI
+mode, GPIO power, clocks).
+
+**UART18 clock** (RS, cal-if/gs201):
+- It is the APM's USI0 UART clock: DT `<0x74 0x0b>` = MUX_APM_FUNC and `<0x74 0x0e>` = DOUT_CLK_APM_USI0_UART (gs201.h:15-20).
+- CMU_APM 0x18000000: MUX 0x1000 (OSCCLK_APM / FUNCSRC / PAD), FUNCSRC 0x1004 (PLL_ALV 787 MHz /2 /4 /16), DIV 0x180c.
+- These are read in the next probe (WLBT_STATE with cmu_apm).

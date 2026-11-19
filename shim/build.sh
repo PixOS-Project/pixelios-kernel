@@ -248,6 +248,9 @@ fi
 if [ -n "${BATT_READ:-}" ]; then
 	CFLAGS="$CFLAGS -DBATT_READ"	# gs201 WRITES the HSI2C controller: MAX77759 register reads (PMIC id, fuel gauge, charger status; shim.c batt_read)
 fi
+if [ -n "${WLBT_STATE:-}" ]; then
+	CFLAGS="$CFLAGS -DWLBT_STATE"	# gs201: read-only dump of the BCM4389 Wi-Fi/BT GPIOs, USI18 mode, UART18, PCIe PHY isolation word (shim.c wlbt_state)
+fi
 if [ -n "${I2C_STATE:-}" ]; then
 	CFLAGS="$CFLAGS -DI2C_STATE"	# gs201: read-only dump of the fuel-gauge HSI2C (USI13) clocks, USI mode, pins, controller (shim.c i2c_state)
 fi

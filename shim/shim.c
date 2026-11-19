@@ -1150,6 +1150,57 @@ static void i2c_state(void)
 }
 #endif
 
+#if defined(WLBT_STATE) && SOC_GS201
+/* Wi-Fi / Bluetooth step 1 (gs201, READ-ONLY): the state ABL leaves on the BCM4389 control lines, the BT UART and the Wi-Fi PCIe PHY
+ * isolation word, before any write (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md). Addresses: from DTS
+ * (device/google/cheetah/hardware/kernel-devicetree.dts) and pinctrl-gs201.c (soc/gs 057ab18a; bank layout CON +0, DAT +4, PUD +8,
+ * DRV +C, CONPDN +10, PUDPDN +14, :59-62):
+ *   gph2  0x14440000 (:148)  PERST 0, CLKREQ 1, WLAN_EN 4, DEV_WAKE 5 (pcie@14520000 / wlan node, DTS l.12585-12632)
+ *   gpa6  0x180E0000 (:86)   WL HOST_WAKE 1, BT HOST_WAKE 6
+ *   gpp16 0x10840200 (:122)  BT_REG_ON 2, BT DEV_WAKE 3 (btbcm node, DTS l.5827-5837)
+ *   gpa3  0x180D0060 (:77)   UART18 pins 0..3 (DTS l.7273-7298)
+ *   USI18 sysreg 0x180204E0 (+usi-offset 4), PMU PCIe PHY isolation 0x18063EC4 (syscon 0x18060000 + pmu-offset 0x3ec4), CMU_HSI2
+ *   0x14400800 (TXCO/OSCCLK word, as bluejay's wlanprobe).
+ * The UART18 registers come LAST (clock gate not yet resolved: an SError/hang there loses nothing logged before). UERSTAT (0x14,
+ * read-to-clear) and URXH (0x24, pops the RX FIFO) are never read. */
+static void wlbt_one(const char *tag, uintptr_t base, const uint32_t *offs, unsigned n)
+{
+	for (unsigned i = 0; i < n; i++) {
+		uint32_t v = 0xdeadbeefu;
+		int ok = try_read32(base + offs[i], &v);
+
+		con_hex2(tag, ok ? "off=" : "FAULT off=", offs[i], "val=", v);
+	}
+}
+
+static void wlbt_state(void)
+{
+	static const uint32_t bank[] = { 0x0, 0x4, 0x8, 0xC, 0x10, 0x14 };
+	static const uint32_t one[] = { 0x0 };
+	static const uint32_t usi[] = { 0x0, 0x4, 0x8 };
+	static const uint32_t uart[] = { 0x00, 0x04, 0x08, 0x0C, 0x10, 0x18, 0x28, 0x2C, 0x30, 0x34, 0x38, 0xC4, 0xC8, 0xCC };
+
+	wlbt_one("WLBT gph2", 0x14440000UL, bank, 6);
+	wlbt_one("WLBT gpa6", 0x180E0000UL, bank, 6);
+	wlbt_one("WLBT gpp16", 0x10840200UL, bank, 6);
+	wlbt_one("WLBT gpa3", 0x180D0060UL, bank, 6);
+	wlbt_one("WLBT usi18 sysreg", 0x180204E0UL, usi, 3);
+	wlbt_one("WLBT cmu_hsi2 800", 0x14400800UL, one, 1);
+	wlbt_one("WLBT pmu 3ec4", 0x18063EC4UL, one, 1);
+	/* UART18 clocks = DT <0x74 0x0b> MUX_APM_FUNC and <0x74 0x0e> DOUT_CLK_APM_USI0_UART (gs201.h:15-20): CMU_APM 0x18000000
+	 * (cmucal-sfr.c:22) MUX APM_FUNC 0x1000 (parents OSCCLK_APM, FUNCSRC, PAD), FUNCSRC 0x1004 (PLL_ALV 787 MHz /2 /4 /16,
+	 * cmucal-node.c:145-154, 3557), gate APM_FUNC 0x2084, DIV USI0_UART 0x180c, IPCLK 0x209c, PCLK 0x20a0, RSTNSYNC 0x20f8,
+	 * QCH 0x3064 (cmucal-sfr.c:188-190, 642, 1076, 1103-1109, 2948) */
+	{
+		static const uint32_t apm[] = { 0x1000, 0x1004, 0x2084, 0x180c, 0x209c, 0x20a0, 0x20f8, 0x3064 };
+		wlbt_one("WLBT cmu_apm", 0x18000000UL, apm, sizeof apm / sizeof apm[0]);
+	}
+	con_str("WLBT", "uart18 next");
+	wlbt_one("WLBT uart18", 0x181B0000UL, uart, sizeof uart / sizeof uart[0]);
+	con_str("WLBT", "done");
+}
+#endif
+
 #if defined(BATT_READ) && SOC_GS201
 /* Battery step 3 (gs201, WRITES the HSI2C controller only): register READS from the MAX77759 on hsi2c@10D60000 through shim/hsi2c.h
  * (the exynos5 polled sequence, host-tested). The controller is used in the state ABL leaves (I2C_STATE, observed 2026-11-19) and
@@ -1751,6 +1802,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(I2C_STATE) && SOC_GS201
 	i2c_state();
+#endif
+#if defined(WLBT_STATE) && SOC_GS201
+	wlbt_state();
 #endif
 #if defined(BATT_READ) && SOC_GS201
 	batt_read();
