@@ -9,7 +9,7 @@ DKIOCSYNCHRONIZE requests; sweetufssync=1 issues SYNCHRONIZE CACHE after every w
 
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
-@@ -152,6 +152,10 @@
+@@ -152,6 +152,12 @@
  	bool dbg;                               /* boot-arg ufsdbg=1: print every transfer and the descriptor on a timeout */
  	bool cache;                             /* boot-arg ufscache=1 */
  	bool wait;                              /* boot-arg ufswait=1 */
@@ -17,10 +17,12 @@ DKIOCSYNCHRONIZE requests; sweetufssync=1 issues SYNCHRONIZE CACHE after every w
 +	uint8_t *vbuf;                          /* sweetufsverify: copy of the data handed to WRITE(10) */
 +	uint32_t wlog;                          /* boot-arg sweetufswlog=N: log the first N writes */
 +	uint32_t writes, vfails;
++	bool syncall;                           /* boot-arg sweetufssync=1: SYNCHRONIZE CACHE after every write */
++	uint32_t syncs, syncerr;                /* DKIOCSYNCHRONIZE requests seen, failed */
  	int bmajor, cmajor;
  	dev_t bdev;
  	bool ready;
-@@ -793,7 +797,38 @@
+@@ -793,7 +799,41 @@
  			}
  			if (!error) {
  				memcpy((char *)bounce + skip, vaddr + done, want);
@@ -29,6 +31,9 @@ DKIOCSYNCHRONIZE requests; sweetufssync=1 issues SYNCHRONIZE CACHE after every w
 +					memcpy(su.vbuf, bounce, nb);
 +				}
  				error = ufs_write_blocks(su.first_block + lba, blocks);
++				if (!error && su.syncall) {
++					error = ufs_sync_cache();
++				}
 +				su.writes++;
 +				if (su.writes <= su.wlog) {
 +					printf("SWEET UFS W #%u lba 0x%llx (+0x%llx) blocks %u skip %u want %u blkno %lld secsize %u\n",
@@ -59,7 +64,22 @@ DKIOCSYNCHRONIZE requests; sweetufssync=1 issues SYNCHRONIZE CACHE after every w
  			}
  		}
  		if (error) {
-@@ -992,6 +1027,17 @@
+@@ -848,6 +888,14 @@
+ 		}
+ 		lck_mtx_lock(&sweet_ufs_lock);
+ 		int error = ufs_sync_cache();
++		su.syncs++;
++		if (error) {
++			su.syncerr++;
++		}
++		if (su.wlog && (error || su.syncs <= 20 || (su.syncs % 100) == 0)) {
++			printf("SWEET UFS SYNC #%u (%s) -> %d, %u writes so far, %u failed syncs\n", su.syncs,
++			    cmd == DKIOCSYNCHRONIZE ? "DKIOCSYNCHRONIZE" : "DKIOCSYNCHRONIZECACHE", error, su.writes, su.syncerr);
++		}
+ 		lck_mtx_unlock(&sweet_ufs_lock);
+ 		return error;
+ 	}
+@@ -992,6 +1040,20 @@
  	PE_parse_boot_argn("ufswait", &wait, sizeof(wait));
  	su.cache = (cache == 1);
  	su.wait = (wait == 1);
@@ -69,6 +89,9 @@ DKIOCSYNCHRONIZE requests; sweetufssync=1 issues SYNCHRONIZE CACHE after every w
 +		uint32_t v = 0;
 +		PE_parse_boot_argn("sweetufsverify", &v, sizeof(v));
 +		PE_parse_boot_argn("sweetufswlog", &su.wlog, sizeof(su.wlog));
++		uint32_t sa = 0;
++		PE_parse_boot_argn("sweetufssync", &sa, sizeof(sa));
++		su.syncall = sa != 0;
 +		if (v) {
 +			su.vbuf = kalloc_data(UFS_IO_MAX, Z_WAITOK);
 +			su.verify = su.vbuf != NULL;
