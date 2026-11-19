@@ -62,11 +62,13 @@ if GS201:
     PINC, PINS_C, PDEL3, EL3H, SMCH = REFS / "pinctrl-gs201.c", REFS / "gs-pinctrl-samsung.c", REFS / "exynos-pd_el3.c", REFS / "exynos-el3_mon.h", REFS / "exynos-smc.h"
     DWH, DWC, DWHOST, PCIR, PCICFG = REFS / "pcie-designware.h", REFS / "pcie-designware.c", REFS / "pcie-designware-host.c", REFS / "pci_regs.h", REFS / "bcm-pcicfg.h"
     DTS = ROOT / "device/google/cheetah/hardware/kernel-devicetree.dts"	# the DT the cheetah bootloader hands the kernel (in git): the merged truth for the gs201 dtsi facts
+    G101 = ROOT / "soc/google/gs101/wlan_seq.json"	# S28 to S36 (the chip side: BCM4389 endpoint, same chip as bluejay) are carried over from the gs101 table, its own sources sha-pinned in it; build_gs201()
     SOC, OUT = ROOT / "soc/google/gs201/soc.json", ROOT / "soc/google/gs201/wlan_seq.json"
     SRC_NAMES = {CAL: "gs201-cal.c", RC: "rc.c", RCH: "rc.h", COM: "common.h", DT_PCIE: "gs201-pcie.dtsi", DT_COMMON: "gs201-common.dtsi", DT_SOC: "gs201.dtsi", DT_CHEETAH: "gs201-cheetah-common.dtsi",
                  DT_PINCTRL: "gs201-pinctrl.dtsi", DT_WLAN: "gs201-cloudripper-wlan.dtsi", DT_PINH: "gs101-pinctrl.h", SAMSUNG_H: "exynos-pinctrl.h", DHD: "dhd_cg.c", DHDH: "dhd.h",
                  PINC: "pinctrl-gs201.c", PINS_C: "pinctrl-samsung.c", PDEL3: "exynos-pd_el3.c", EL3H: "exynos-el3_mon.h", SMCH: "exynos-smc.h", DWH: "dwc-generic/pcie-designware.h",
-                 DWC: "dwc-generic/pcie-designware.c", DWHOST: "dwc-generic/pcie-designware-host.c", PCIR: "linux/pci_regs.h", PCICFG: "bcm4389/include_pcicfg.h", DTS: "cheetah-DTS"}
+                 DWC: "dwc-generic/pcie-designware.c", DWHOST: "dwc-generic/pcie-designware-host.c", PCIR: "linux/pci_regs.h", PCICFG: "bcm4389/include_pcicfg.h", DTS: "cheetah-DTS",
+                 G101: "gs101-wlan_seq.json"}
 
 _lines_cache = {}
 
@@ -322,7 +324,7 @@ STEP_NAMES = {
 }
 
 
-def add(step, kind, blk=None, off=0, mask=FULL, value=0, us=0, polls=0, cite="", tag=TAG_SRC, note=None, restore=None, probe=False, log=False, eot=0):
+def add(step, kind, blk=None, off=0, mask=FULL, value=0, us=0, polls=0, cite="", tag=TAG_SRC, note=None, restore=None, probe=False, log=False, eot=0, srp=0):
     assert kind in KINDS and (blk is None or blk in BLOCKS) and step in STEP_NAMES
     r = {"id": len(rows), "step": step, "kind": kind, "blk": blk, "off": off, "mask": mask & FULL, "value": value & FULL, "delay_us": us, "polls": polls, "restore": restore, "cite": cite, "tag": tag}
     if probe:
@@ -333,6 +335,10 @@ def add(step, kind, blk=None, off=0, mask=FULL, value=0, us=0, polls=0, cite="",
     if eot:
         assert kind == "read_only" and log and eot in (1, 2), "eot is for logged read_only rows: 1 = stop the dump after a 0xF dword, 2 = also refuse if the dword is not 0xF (the last row)"
         r["eot"] = eot
+    if srp:		# gs201 table only (the gs101 path never passes it, so its rows keep their keys): the S34 / S35 skips, see build_gs201()
+        if not ((srp == 1 and kind == "read_only" and log) or (srp == 2 and kind == "mmio_rmw") or (srp == 3 and kind == "read_only" and log)):
+            raise ValueError("srp: 1 = logged read_only row that records `SRPWR domain 1 already up`, 2 = the mmio_rmw request row skipped when it was recorded, 3 = logged read_only row (S35 coreinfo) that records `SYS_MEM has ROM banks`")
+        r["srp"] = srp
     if note:
         r["note"] = note
     rows.append(r)
@@ -985,8 +991,18 @@ def dump(doc):
 # as gs101. What differs (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md, section "Wi-Fi PCIe link-up on gs201"): WLAN_EN is gph2-4 (the PERST bank), the PHY isolation word is
 # PMU 0x18063EC4 and Linux releases it in resumed_phydown() at probe (use-phy-isol-en is absent on gs201, so rc_poweron never touches it), the PHY cal is pcie-exynos-gs201-rc-cal.c (reset-value
 # check, PCS 0x184 in the power-down pair, a lane-1 loop, UDBG debug writes), the pinctrl pad values come from the gs201 dtsi. rc.c / rc.h / common.h are byte-identical to bluejay's.
-# Steps whose gs201 behaviour has no exact source stay out (S28+ and everything listed in GS201_DEVIATIONS / GS201_OPEN).
-GS201_LAST = 27
+# Steps whose gs201 behaviour has no exact source stay out (everything listed in GS201_DEVIATIONS / GS201_OPEN).
+# S28 to S36 (BAR sizing/assignment, iATU region 1, BAR0 window, chip id, EROM, chip state, SRPWR, SYS_MEM reset, ARM halt) talk to the BCM4389 endpoint, which is the same chip as bluejay's (observed
+# run cycle-20261119T214112Z: 14E4:4441, subsystem 4389/14E4, BAR0/BAR2 type 0x4, the same config words as bluejay A5), through the same RC (rc.c/rc.h byte-identical, the same CFG/MEM/ATU addresses).
+# Their rows are CARRIED OVER from the gs101 table (G101, sha-pinned in sources_sha256_16): same kinds, blocks, offsets, masks, values and order; only the cites/tags change (an "observed" value is kept
+# observed when the cheetah S26/S27 run read the same value, else it becomes a guess and stays a one-shot gate), plus the gs201 deltas of g_chip_rows(): two exact BAR sizing gates (the BAR0 64 KiB /
+# BAR2 4 MiB layout S29 and the /sweet-wlan tcm rely on) and the S34 / S35 skips (srp) that bluejay needed to reach S36 (runs w3a-n34 / w3a-n35).
+GS201_LAST = 36
+GS201_RUN27 = "cycle-20261119T214112Z"	# cheetah --wlan-link=27, table sha 02d6ffc18b166482, observed 2026-11-19 (logs/, not in git): `LINK R26/R27 row=N rd=V` lines
+# (blk, off) -> (row id in the gs201 table, value read) of that run: the reset / original values the S28 / S29 preconditions and their teardown rows rely on. The row ids are checked against the table below.
+GS201_OBS27 = {("CFG", 0x04): (328, 0x00100000), ("CFG", 0x10): (331, 0x4), ("CFG", 0x14): (332, 0x0), ("CFG", 0x18): (333, 0x4), ("CFG", 0x1C): (334, 0x0), ("CFG", 0x80): (357, 0x18001000),
+               ("CFG", 0x88): (359, 0x00080080), ("CFG", 0xBC): (364, 0x10110000), ("CFG", 0x100): (381, 0x13C10001), ("ATU", 0x200): (387, 0x0), ("ATU", 0x204): (388, 0x0), ("ATU", 0x208): (389, 0x0),
+               ("ATU", 0x20C): (390, 0x0), ("ATU", 0x210): (391, 0xFFF), ("ATU", 0x214): (392, 0x0), ("ATU", 0x218): (393, 0x0)}
 GS201_OBS = "run cycle-20261119T193303Z (cheetah WLBT_STATE, observed 2026-11-19: gph2 CON 0x0, DAT 0x2, PUD 0x00111101, DRV 0x0, CONPDN 0xAAA, PUDPDN 0x00111111; PMU 0x18063EC4 = 0)"
 GS201_DEVIATIONS = []	# (step, what, cite): Linux accesses the generator deliberately does NOT turn into rows
 GS201_OPEN = []		# (step, what): behaviour with no exact gs201 source; left out
@@ -1203,6 +1219,65 @@ def cal_ops2(fname, markers=()):
     return ops
 
 
+def g_retag(x, obs, cmp_mask=FULL):
+    """cite/tag of a carried-over gs101 row or teardown row x on gs201: `observed` stays observed only when the cheetah run GS201_RUN27 read the same value at (blk, off) (under the row's mask), else it
+    becomes a guess (the row is a one-shot gate or a write of the bluejay value); other tags are kept. Returns (cite, tag)."""
+    src = f"carried over from the gs101 table {x['id'] if isinstance(x['id'], str) else 'row ' + str(x['id'])} (S{x.get('step', x.get('requires')):02d}; same BCM4389 endpoint, same RC): {x['cite']}"
+    if x["tag"] != "observed":
+        return src, x["tag"]
+    o = obs.get((x["blk"], x["off"]))
+    m = x["mask"] & cmp_mask
+    if o is not None and (o[1] & m) == (x["value"] & m):
+        return f"observed on gs201 too: run {GS201_RUN27} row={o[0]} rd={o[1]:#010x} (compared under mask {m:#x}); {src}", "observed"
+    return f"bluejay observation, UNOBSERVED on gs201 (the row is a one-shot gate / the bluejay value; a different gs201 value stops the run before the next write): {src}", TAG_GUESS
+
+
+def g_chip_rows():
+    """S28 to S36 on gs201: the gs101 table's rows, same order and access set (kind, blk, off, mask, value, delay, polls, probe/log/eot), re-tagged by g_retag, the teardown links kept by name; plus the
+    gs201 deltas: the exact sizing gates after the two BAR low sizing logs of S28, and the srp flags of S34 (powerctl log + request) and S35 (coreinfo log). Returns (the gs101 doc, the observation map)."""
+    g101 = json.loads(G101.read_text())
+    g_need(g101["last_step"] == 36 and [t["id"] for t in g101["teardown"] if t["requires"] >= 28] == [f"T{i:02d}" for i in range(1, 13)], "gs101 table: S36 last, T01..T12 = the S28/S29/S32 teardown head")
+    obs = {}
+    for (blk, off), (rid, val) in GS201_OBS27.items():		# the run's row ids must be the logged rows of this (unchanged) S26/S27 part of the table
+        r = rows[rid]
+        g_need(r["blk"] == blk and r["off"] == off and r["kind"] == "read_only" and r.get("log") and r["step"] in (26, 27), f"GS201_OBS27 {blk} {off:#x}: row {rid} is not its logged S26/S27 read")
+        obs[(blk, off)] = (rid, val)
+    n28 = 0
+    for d in (x for x in g101["rows"] if x["step"] >= 28):
+        cite, tag = g_retag(d, obs)
+        srp = 0
+        if d["step"] == 34 and d["kind"] == "read_only" and d["blk"] == "MEM" and d["off"] == 0x1E8 and "before" in d.get("note", ""):
+            srp, cite = 1, cite + "; gs201: the run records `domain 1 already up` when ExtPwrStatus bit 17 and PowerOnRequest bit 9 are both set and the word is not all ones (bluejay run w3a-n34 read 0x00030300; wlanlink.c memw_ok refuses that word: PowerDomain id [31:28] = 0), and then skips the request row (srp 2)"
+        if d["step"] == 34 and d["kind"] == "mmio_rmw":
+            srp, cite = 2, cite + "; gs201: skipped (no write) when the powerctl log row recorded `domain 1 already up`; the read-back and the status wait below still run"
+        if d["step"] == 35 and d["kind"] == "read_only" and d["blk"] == "MEM" and d["off"] == 0x0 and "coreinfo" in d.get("note", ""):
+            srp, cite = 3, cite + "; gs201: the run records `ROM banks present` when the word is not all ones and (coreinfo & 0x3E0) != 0 (bluejay run w3a-n35 read 0x00000115 = nrb 8), then skips the bankidx write and its read-back wait (memw_ok refuses bankidx with nrb != 0; S36 needs no bank)"
+        add(d["step"], d["kind"], d["blk"], d["off"], d["mask"], d["value"], us=d["delay_us"], polls=d["polls"], cite=cite, tag=tag, note=d.get("note"),
+            restore=f"g101_{d['restore']}" if d["restore"] else None, probe=d.get("probe", False), log=d.get("log", False), eot=d.get("eot", 0), srp=srp)
+        if d["step"] == 28 and d["kind"] == "read_only" and d["blk"] == "CFG" and d["off"] in (0x10, 0x18):
+            want = {0x10: 0xFFFF0004, 0x18: 0xFFC00004}[d["off"]]
+            add(28, "wait_eq", "CFG", d["off"], FULL, want, polls=1, tag=TAG_GUESS,
+                cite=f"gs201 gate (not in the gs101 table): the exact sizing read-back bluejay showed (run w3a-n28c R28: BAR0 0xFFFF0004 = 64 KiB, BAR2 0xFFC00004 = 4 MiB, 64-bit memory BAR); S29's region 1 LIMIT 0x6000FFFF and the /sweet-wlan tcm range rest on it; unobserved on gs201",
+                note=f"ONE-SHOT gate: BAR{0 if d['off'] == 0x10 else 2} low sizing read-back must be exactly {want:#010x}, else STOP + restore (the BAR originals are written back by the teardown)")
+            n28 += 1
+    g_need(n28 == 2, "S28: the two BAR low sizing log rows")
+    GS201_DEVIATIONS.extend([
+        (28, "two exact one-shot sizing gates after the BAR0 / BAR2 low sizing logs (0xFFFF0004 / 0xFFC00004): Linux accepts any size (probe.c:116-118); the shim's fixed layout does not", "gs101 table S28 rows"),
+        (34, "the SRPWR request write is skipped when powerctl already reads ExtPwrStatus bit 17 + PowerOnRequest bit 9 (DHD si_srpwr_request writes regardless, siutils.c:9336); bluejay's memw_ok refused the observed word 0x00030300", "gs101 table S34 rows"),
+        (35, "the bankidx select (write + read-back wait) is skipped when coreinfo shows ROM banks (DHD selects bank i + nrb, siutils.c:6971); memw_ok only allows bankidx := 0 with nrb == 0", "gs101 table S35 rows"),
+    ])
+    return g101, obs
+
+
+def g_chip_teardown(g101, obs):
+    """The gs101 teardown head T01..T12 (requires S28/S29/S32), same rows and order, re-tagged (the Command word is compared on its low half: the status half is RW1C), keyed g101_Txx."""
+    for t in g101["teardown"]:
+        if t["requires"] < 28:
+            continue
+        cite, tag = g_retag(t, obs, 0xFFFF if (t["blk"], t["off"]) == ("CFG", 0x04) else FULL)
+        add_t(t["requires"], t["kind"], t["blk"], t["off"], t["mask"], t["value"], us=t["delay_us"], polls=t["polls"], cite=cite, tag=tag, note=t.get("note"), key=f"g101_{t['id']}")
+
+
 STEP_NAMES_GS201 = {k: v for k, v in STEP_NAMES.items() if k <= GS201_LAST}
 STEP_NAMES_GS201.update({
     0: "preconditions (one-shot reads: the start state the run expects, incl. the gph2 pad fields S07 changes and the teardown restores)",
@@ -1213,6 +1288,9 @@ STEP_NAMES_GS201.update({
     10: "PHY config A: the gs201 PMA reset-value check (one-shot gates), input clk path, PCS mux W/A",
     13: "PHY reset release and extras (XO config, AFC; the UDBG debug writes are left out)",
     25: "READ-ONLY iATU layout: DBI header/version/viewport words + the unrolled outbound region 0 registers at DBI+0x300000, logged, then 7 one-shot gates (region 0 holds the reset values S26's teardown writes back) (explicit --wlan-link=25 only; no writes)",
+    28: STEP_NAMES[28] + "; gs201: carried over from the gs101 table, plus one-shot gates on the exact sizing read-backs (BAR0 0xFFFF0004 = 64 KiB, BAR2 0xFFC00004 = 4 MiB, bluejay's layout)",
+    34: STEP_NAMES[34] + "; gs201: the request write is skipped (no write) when powerctl already shows ExtPwrStatus bit 17 and PowerOnRequest bit 9 (srp, as bluejay after run w3a-n34)",
+    35: STEP_NAMES[35] + "; gs201: the bankidx write and its read-back wait are skipped (no write) when coreinfo shows ROM banks (srp, as bluejay after run w3a-n35)",
 })
 
 
@@ -1462,9 +1540,14 @@ def build_gs201():
         mac = f"PCIE_ATU_{n}_OUTBOUND1"
         add(27, "read_only", "ATU", ev(mac) - 0x300000, cite=f"{cg(RCH, 'define ' + mac + r'\s+0x3002')} (unroll stride 0x200: region 1)", note=f"outbound region 1 {what}: reset value", **logrow)
 
-    # ---- teardown: ATU region 0 first, then Linux's rc_poweroff order (PERST low, LTSSM off), WLAN_EN low, soft reset pulse, PHY power-down, the isolation, then the pins back to the observed start state ----
+    # ---- S28 to S36: the chip side, carried over from the gs101 table (g_chip_rows) ----
+    g101, obs = g_chip_rows()
+
+    # ---- teardown: the S32 / S29 / S28 rows of the gs101 table FIRST (window back, region 1 off, Command 0, window original, BAR originals, region 1 resets: they need the CFG window, which the region 0
+    # disable below closes), then ATU region 0, then Linux's rc_poweroff order (PERST low, LTSSM off), WLAN_EN low, soft reset pulse, PHY power-down, the isolation, then the pins back to the observed start state ----
+    g_chip_teardown(g101, obs)
     cr2 = anchor(RC, find_line(RC, r"CR2_OUTBOUND0, 4, EXYNOS_PCIE_ATU_ENABLE", vp), r"EXYNOS_PCIE_ATU_ENABLE")
-    add_t(26, "mmio_write", "ATU", 0x004, FULL, 0, cite=f"{cr2} (the enable write, undone); 0 = the value the S25 gate read", tag=TAG_GUESS, note="ATU region 0 DISABLE: the first teardown row", key="atu_cr2_off")
+    add_t(26, "mmio_write", "ATU", 0x004, FULL, 0, cite=f"{cr2} (the enable write, undone); 0 = the value the S25 gate read", tag=TAG_GUESS, note="ATU region 0 DISABLE: the first teardown row of the S26 group", key="atu_cr2_off")
     for n, key in (("CR1", "atu_cr1_rst"), ("LOWER_BASE", "atu_lbase_rst"), ("UPPER_BASE", "atu_ubase_rst"), ("LIMIT", "atu_limit_rst"), ("LOWER_TARGET", "atu_ltarget_rst"), ("UPPER_TARGET", "atu_utarget_rst")):
         o = ev(f"PCIE_ATU_{n}_OUTBOUND0") - 0x300000
         add_t(26, "mmio_write", "ATU", o, FULL, reset0[n], cite=f"the value the S25 gate row read before S26 started (bluejay reset value, run w3a-n25)", tag=TAG_GUESS, note=f"ATU {n} back to its reset value", key=key)
@@ -1498,7 +1581,8 @@ def build_gs201():
     GS201_OPEN.extend([
         (5, "the EL3 monitor's answer to SMC_CMD_PRIV_REG READ/RMW of 0x18063EC4 on gs201 (Linux uses the RMW and falls back to a plain regmap write on a nonzero return, rc.c:401-406): unobserved; wlansmc refuses unless the SMC READ equals the MMIO word"),
         (5, "resumed_phydown() at probe also checks PMU+0x3C10 (TCXO bits 2,3,10, writes 0x40C only if missing) and clears CMU_HSI2 0x14400800 bit 28 (rc.c:2688-2711); not rows here (as on gs101): 0x14400800 read 0xF1000000 on cheetah (bit 28 SET, observed run cycle-20261119T193303Z), PMU+0x3C10 unread on gs201"),
-        (28, "S28+ (BAR sizing, region 1, BAR0 window, the chip backplane): not ported; their gs101 rows rest on bluejay observations (BAR originals, window value)"),
+        (30, "chip-side identities read only on bluejay and unobserved on gs201 (the full chip id word 0x10034389, eromptr 0x18105000, the EROM layout and its core pages 0x18012000 / 0x18120000 / 0x18126000 / 0x18001000 / 0x18026000, pmurev 0x28, ARM CA7 held in reset, the SYS_MEM / powerctl words): every one is a one-shot gate or an exact allowlist tuple (wlanlink.c cfg_ok / mem_ok / memw_ok), so a different gs201 chip stops the run before the next write; their tags are `guess` here"),
+        (28, "BAR sizes on gs201: the S28 exact sizing gates (BAR0 0xFFFF0004, BAR2 0xFFC00004 = bluejay run w3a-n28c) are unobserved on gs201 until --wlan-link=28 runs; S29's region 1 LIMIT (64 KiB) and the /sweet-wlan tcm (BAR2 4 MiB) rely on them"),
     ])
     return {"steps": {str(k): v for k, v in STEP_NAMES_GS201.items()}, "unknown": unknown}
 
@@ -1509,7 +1593,7 @@ def finish_gs201():
     core = {"rows": rows, "teardown": tear}
     sha = hashlib.sha256(json.dumps(core, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {"_doc": "GENERATED by tools/gen_wlan_seq.py --soc gs201 from ~/pixelios-artifacts/refs/wlan-gs201 (SOURCE.txt there lists the commits); do not edit. sha256 covers rows + teardown. "
-                    "Steps S00 to S27 only (bluejay milestones A1-A5); deviations and open points in device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md.",
+                    "Steps S00 to S27 from the gs201 sources, S28 to S36 carried over from soc/google/gs101/wlan_seq.json (the chip side); deviations and open points in device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md.",
             "table_sha256": sha, "sources_sha256_16": srcs, "default_last_step": 19, "last_step": GS201_LAST, "steps": meta["steps"], "unknown": meta["unknown"],
             "deviations": [{"step": s, "what": w, "cite": c} for s, w, c in GS201_DEVIATIONS], "open": [{"step": s, "what": w} for s, w in GS201_OPEN],
             "kinds": list(KINDS), "blocks": list(BLOCKS), "rows": rows, "teardown": tear}

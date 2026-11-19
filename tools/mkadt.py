@@ -77,7 +77,7 @@ def fake_mac(kind):
     return bytes([0x02, e[0], e[1], e[2], e[3], (e[4] + kind) & 0xff])
 
 
-def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wlan_node=False):
+def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wlan_node=False, sweet_wlan=False):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (the QEMU virt smoke runs were retired, T2)."""
     config = BOARDS[board]
     if board == 'sweet':
@@ -373,6 +373,28 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
                 [(p, u32(n(b[k]))) for p, k in bits] + top)
     touch = touch_node() if 'touch_chip_id' in config and not qemu else None
 
+    # bsd/dev/sweet_wlan.c (xnu patches 0121, 0124-0128, 0184): the BCM4389 behind the PCIe1 link the shim left up (--wlan-hold). OPT-IN (--sweet-wlan) so the
+    # default ADT of every board stays byte-identical. Every value comes from the SoC's soc.json "wlan" block (sources cited in its notes.wlan): reg = BAR0 ATU window
+    # (mem, 64 KiB: the S29 region 1 limit), cfg = endpoint config window, atu = DBI ATU block, elbi = PCIe1 ELBI, pmu-iso = PHY isolation word; tcm / atu-r2-off (BAR2 and
+    # iATU region 2, patch 0125) only where soc.json has them. compatible names the SoC (patch 0184 accepts google,gs201-bcm4389-pcie and takes pmu-iso from here).
+    w = config.get('wlan')
+    sweet_wlan_node = None
+    if sweet_wlan:
+        need = ('mem', 'cfg', 'atu', 'elbi', 'pmu_pcie1_iso')
+        if qemu or not w or not all(k in w for k in need):
+            raise SystemExit(f'--sweet-wlan: board {board} has no soc.json wlan block with {need}')
+        soc_name = boards._DEVICES[board][2]['soc'].split('/')[1]
+        sweet_wlan_node = node('sweet-wlan', [
+            ph(),
+            ('compatible', cstr(f'google,{soc_name}-bcm4389-pcie')),
+            ('reg', u64(int(w['mem'], 0), 0x10000)),
+            ('cfg', u64(int(w['cfg'], 0), 0x1000)),
+            ('atu', u64(int(w['atu'], 0), 0x1000)),
+            ('elbi', u64(int(w['elbi'], 0), 0x2000)),
+            ('pmu-iso', u64(int(w['pmu_pcie1_iso'], 0), 4)),
+        ] + ([('tcm', u64(int(w['tcm_pa'], 0), int(w['tcm_bytes'], 0))), ('atu-r2-off', u32(int(w['atu_r2_off'], 0)))]
+             if all(k in w for k in ('tcm_pa', 'tcm_bytes', 'atu_r2_off')) else []))
+
     # Identity of the iPhone X whose userland runs here: compatible[0] is
     # hw.model/hw.target (D22AP), model is hw.machine/hw.product
     # (iPhone10,3). 'xiaomi,sweet' stays for SweetPlatformExpert matching.
@@ -390,7 +412,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []) + ([tcm] if tcm else []) + ([pwrkey] if pwrkey else []) + ([battery] if battery else []))
+    ], [chosen, defaults, cpus, arm_io, buttons] + ([fbcon] if fbcon else []) + product + ([] if (qemu or no_ufs) else [ufs]) + ([usb] if usb else []) + ([reset] if reset else []) + ([wdt] if wdt else []) + ([keys] if keys else []) + ([touch] if touch else []) + ([tcm] if tcm else []) + ([pwrkey] if pwrkey else []) + ([battery] if battery else []) + ([sweet_wlan_node] if sweet_wlan_node else []))
 
 
 if __name__ == '__main__':
@@ -401,6 +423,7 @@ if __name__ == '__main__':
     parser.add_argument('--highmem', action='store_true')
     parser.add_argument('--no-ufs', action='store_true', help='omit the /sweet-ufs node (no root device yet: the UFS driver must not probe)')
     parser.add_argument('--board', choices=BOARDS, default='sweet')
+    parser.add_argument('--sweet-wlan', action='store_true', help='add /sweet-wlan (BCM4389 behind the --wlan-hold link; xnu boot-arg sweetwlan=N) from soc.json wlan')
     parser.add_argument('--allow-no-product', action='store_true',
                         help='build a phone ADT without the /product node (SpringBoard then aborts in a loop, '
                              'observed on cheetah 2026-11-18); default: refuse when research/ipsw-x/d22ap.adt is missing')
@@ -409,7 +432,7 @@ if __name__ == '__main__':
         raise SystemExit(f'{D22AP_ADT} missing: without /product SpringBoard aborts in a loop and the screen stays black '
                          '(device/google/cheetah/docs/SESSION-2026-11-18.md section 4). Extract it (docs/REQUIREMENTS.md) '
                          'or pass --allow-no-product.')
-    root = build(qemu=args.qemu, highmem=args.highmem, board=args.board, no_ufs=args.no_ufs)
+    root = build(qemu=args.qemu, highmem=args.highmem, board=args.board, no_ufs=args.no_ufs, sweet_wlan=args.sweet_wlan)
     blob = adt.serialize(root)
     open(args.output, 'wb').write(blob)
     if args.dump:

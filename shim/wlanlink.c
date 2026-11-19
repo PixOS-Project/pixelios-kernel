@@ -47,6 +47,12 @@ _Static_assert(WLAN_LINK_N <= WLAN_SEQ_LAST, "--wlan-link=N: N beyond the last s
 #define ST_FAULT	2
 #define ST_REFUSED	3
 #define EOT_SEEN	(1u << 31)	/* kept in the run's `probed` word (bits 0..7 are block probes): set when an EROM dump row read the EOT dword 0xF */
+#ifdef WLAN_SEQ_SRP
+/* gs201 table only (out/wlan_seq.h defines WLAN_SEQ_SRP when a row carries an srp flag; the gs101 table has none, so a gs101 object has none of this): the S34 / S35 skips bluejay needed to reach S36
+ * (origin/main f5afe6a, c454dba; runs w3a-n34 / w3a-n35). Both are kept in `probed` and only ever SKIP a row (no write is added). */
+#define SRP_UP		(1u << 30)	/* set by the S34 powerctl log row (a & 16) when ExtPwrStatus bit 17 and PowerOnRequest bit 9 are both set (bluejay run w3a-n34: 0x00030300); the request row (a & 32) is skipped */
+#define BANK_ROM	(1u << 29)	/* set by the S35 coreinfo log row (a & 64) when it is not a dead read and shows ROM banks (DHD rev < 12 mask 0x3E0; bluejay run w3a-n35: 0x00000115); the bankidx write and its read-back wait (MEM 0x10) are skipped */
+#endif
 
 __attribute__((noipa)) static unsigned put_txt(char *dst, unsigned cap, unsigned pos, const char *s)
 {
@@ -541,13 +547,69 @@ static int run_row(unsigned idx, int tear, unsigned *probed, uint32_t *rd)
 	return ST_OK;
 }
 
-int wlan_link_run(void)
+#ifdef WLAN_SEQ_SRP
+/* the srp skips (see SRP_UP / BANK_ROM): 1 = the SRPWR request row, 2 = a bankidx write / read-back wait row; 0 = run the row */
+static int srp_skip(const struct wlan_row *r, unsigned probed)
+{
+	if ((probed & SRP_UP) && r->kind == WLK_MMIO_RMW && (r->a & 32u))
+		return 1;
+	if ((probed & BANK_ROM) && r->blk == WLB_MEM && r->off == 0x10u && (r->kind == WLK_MMIO_WRITE || r->kind == WLK_WAIT_EQ))
+		return 2;
+	return 0;
+}
+
+/* what a logged srp row that ran ok records (rd = the word it read): SRP_UP, BANK_ROM or 0; a dead read (all ones) records nothing */
+static unsigned srp_note(const struct wlan_row *r, uint32_t rd)
+{
+	if (r->kind != WLK_READ_ONLY || rd == 0xFFFFFFFFu)
+		return 0;
+	if ((r->a & 16u) && (rd & 0x20200u) == 0x20200u)
+		return SRP_UP;
+	if ((r->a & 64u) && (rd & 0x3E0u) != 0u)
+		return BANK_ROM;
+	return 0;
+}
+#endif
+
+#ifdef WLAN_HOLD
+/* --wlan-hold (shim.c, --boot-xnu only): the same chain and interpreter (wlan_link_run(h), called only by wlan_link_hold); ONLY when every step 0..N ran ok AND N is the S30 step (link up, ATU regions 0/1, BAR0/BAR2 assigned, Command MEM,
+ * cfg 0x80 = 0x18000000: the state xnu patch 0121 swl_pre_link / swl_pre_ep checks) the teardown is skipped and the link is left up for XNU. WLAN_HOLD_STEP is the only typed step number (out/wlan_seq.h has
+ * no named-step constant); the S30 rows are the same in the gs101 and gs201 tables (the gs201 S28 to S36 are carried over). Any failure runs the normal teardown. Ported from origin/main ed95fd4 / 094b44f / 42584d0
+ * (reviews 21, 22), here compiled only into a --wlan-hold image so the plain --wlan-link objects stay byte-identical (checked: bluejay --wlan-link=36 wlanlink.o). */
+#define WLAN_HOLD_STEP	30u
+
+/* the teardown rows of the steps 0..hi, in the table order; returns the number of failed rows. Used by wlan_link_release (--wlan-hold only): the same loop as the teardown of wlan_link_run, no row is written that the table does not carry. */
+static int link_teardown(unsigned hi, unsigned *probed, uint32_t *rd)
+{
+	struct wlan_row r;
+	unsigned i;
+	int st, tear_bad = 0;
+
+	for (i = 0; i < WLAN_SEQ_NTEAR; i++) {
+		if (!get_row(i, 1, &r) || r.step > hi)
+			continue;
+		if (need_probe(r.blk) & ~*probed)
+			continue;		/* a block that was never probed was never written (writes need the probe): nothing to undo there */
+		st = run_row(i, 1, probed, rd);
+		if (st != ST_OK) {
+			tear_bad++;
+			step_line('T', i + 1u, st_name(st), 0, 0, 1, *rd, 0, 0);
+		}
+	}
+	return tear_bad;
+}
+#endif
+
+int wlan_link_run(WLAN_RUN_ARGS)	/* WLAN_RUN_ARGS (wlanlink.h): void, or `struct wlan_hold *h` in a --wlan-hold image, whose only caller is wlan_link_hold */
 {
 	char line[RAMLOG_LINE_MAX];
 	unsigned probed = 0, hi = 0, started = 0, bad_row = 0, fail_step = 0, nrows = 0, s, i, p;
 	uint32_t rd = 0;
 	int stopped = ST_OK, st, tear_bad = 0;
 	struct wlan_row r;
+#ifdef WLAN_HOLD
+	int held;
+#endif
 
 	p = put_txt(line, sizeof(line), 0, "LINK table sha=");
 	for (i = 0; i < 16u; i++)
@@ -583,6 +645,12 @@ int wlan_link_run(void)
 				continue;
 			if ((probed & EOT_SEEN) && r.kind == WLK_READ_ONLY && (r.a & 4u))
 				continue;		/* after the EOT no further EROM dword is read (reads past it hanging the phone is a GUESS and unlikely: run w3a-n32 was most likely the host --timeout 600 expiring, last usb line at fboot+596 s; review 14 H1) */
+#ifdef WLAN_SEQ_SRP
+			if (srp_skip(&r, probed)) {
+				step_line('S', s, srp_skip(&r, probed) == 1 ? "skip: SRPWR request, domain 1 already up (no write)" : "skip: bankidx select, SYS_MEM has ROM banks (no write)", 1, i, 1, rd, 0, 0);
+				continue;
+			}
+#endif
 			st = run_row(i, 0, &probed, &rd);
 			if (st != ST_OK) {
 				stopped = st;
@@ -590,6 +658,9 @@ int wlan_link_run(void)
 				fail_step = s;
 				break;
 			}
+#ifdef WLAN_SEQ_SRP
+			probed |= srp_note(&r, rd);
+#endif
 			done++;
 		}
 		if (stopped == ST_OK)
@@ -598,7 +669,15 @@ int wlan_link_run(void)
 			step_line('S', s, st_name(stopped), 1, bad_row, 1, rd, 0, 0);
 		pstore_save();
 	}
-	/* the teardown, always, for the steps that were started; best effort, loud */
+	/* the teardown, always, for the steps that were started; best effort, loud. Only a --wlan-hold run that completed S30 skips it (held: started = 0). */
+#ifdef WLAN_HOLD
+	held = WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;
+	if (held)
+		started = 0;		/* the ONLY way the teardown does nothing: every step 0..S30 ran ok (a hold image; its only caller is wlan_link_hold) */
+	h->on = held;		/* only a hold run that skipped the teardown leaves something to release; every hold run supersedes the previous state */
+	h->hi = hi;
+	h->probed = probed;
+#endif
 	for (i = 0; started && i < WLAN_SEQ_NTEAR; i++) {
 		if (!get_row(i, 1, &r) || r.step > hi)
 			continue;
@@ -622,7 +701,11 @@ int wlan_link_run(void)
 		p = put_txt(line, sizeof(line), p, " row=");
 		p = put_dec(line, sizeof(line), p, bad_row);
 	}
+#ifdef WLAN_HOLD
+	p = put_txt(line, sizeof(line), p, held ? " restore=held" : tear_bad ? " restore=FAILED" : " restore=ok");
+#else
 	p = put_txt(line, sizeof(line), p, tear_bad ? " restore=FAILED" : " restore=ok");
+#endif
 	emit(line, p);
 	if (tear_bad)
 		con_str("WLAN", "LINK !!! RESTORE FAILED: module/PHY may be LEFT on; see the T lines, reset the phone");
@@ -630,12 +713,61 @@ int wlan_link_run(void)
 	return (stopped == ST_OK && !tear_bad) ? 0 : 1;
 }
 
+#ifdef WLAN_HOLD
+int wlan_link_hold(struct wlan_hold *h)
+{
+	h->on = 0;
+	if (WLAN_LINK_N != WLAN_HOLD_STEP) {
+		con_str("WLAN", "LINK hold refused: N is not the S30 step, nothing written");
+		return 2;
+	}
+	return wlan_link_run(h);
+}
+
+/* wlan_link_release(): the teardown of a held link (XNU is not coming). Nothing held: returns 2, writes nothing. Else the same T rows as a failed run, then `LINK release restore=ok|FAILED`; returns 0 / 1. */
+int wlan_link_release(struct wlan_hold *h)
+{
+	char line[RAMLOG_LINE_MAX];
+	unsigned p, probed = h->probed;
+	uint32_t rd = 0;
+	int bad;
+
+	if (!h->on)
+		return 2;
+	h->on = 0;
+	bad = link_teardown(h->hi, &probed, &rd);
+	p = put_txt(line, sizeof(line), 0, "LINK release");
+	p = put_txt(line, sizeof(line), p, bad ? " restore=FAILED" : " restore=ok");
+	emit(line, p);
+	pstore_save();
+	return bad ? 1 : 0;
+}
+#endif
+
 #else	/* not gs101/gs201 / --wlan-link not built: refuse, nothing written */
 
-int wlan_link_run(void)
+int wlan_link_run(WLAN_RUN_ARGS)
 {
+#ifdef WLAN_HOLD
+	h->on = 0;
+#endif
 	con_str("WLAN", "LINK refused: --wlan-link not built or not gs101/gs201, nothing written");
 	return 2;
 }
+
+#ifdef WLAN_HOLD
+int wlan_link_hold(struct wlan_hold *h)
+{
+	h->on = 0;
+	con_str("WLAN", "LINK hold refused: --wlan-link not built or not gs101/gs201, nothing written");
+	return 2;
+}
+
+int wlan_link_release(struct wlan_hold *h)
+{
+	(void)h;
+	return 2;
+}
+#endif
 
 #endif

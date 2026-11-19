@@ -1983,8 +1983,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #if defined(BT_HCI) && SOC_GS201
 	bt_hci();
 #endif
-#if defined(WLAN_LINK_RUN) && SOC_GS201
-	/* cheetah: the boot-xnu path never reaches the bluejay probe sections; run the gs201 link table here (wlanlink.c) */
+#if defined(WLAN_LINK_RUN) && SOC_GS201 && !defined(WLAN_HOLD)
+	/* cheetah: the boot-xnu path never reaches the bluejay probe sections; run the gs201 link table here (wlanlink.c). A --wlan-hold image runs it once, as wlan_link_hold() before loader_boot. */
 	(void)wlan_link_run();
 #endif
 #if defined(BATT_READ) && SOC_GS201
@@ -2078,6 +2078,10 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 		pstore_save();
 	}
 #endif
+#ifdef WLAN_HOLD
+	int wlan_hold_rc;
+	struct wlan_hold wlan_held = {0, 0, 0};
+#endif
 #if defined(GPU_HANDOVER) && defined(GPU_RAIL_ON)
 	/* --boot-xnu --gpu-handover: switch the shader rail BUCK2S on (audited ACPM writer, gpurailon.c: zero writes unless it reads exactly off with OUT1 in the
 	 * window) and LEAVE it on for XNU, which has no ACPM client (docs/research/30; patch 0103 powers the cores through the GPU registers, 0102 only reads).
@@ -2091,10 +2095,25 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 		gpu_rail_restore(gpu_ho, RAIL_POWER_NONE);
 	pstore_save();
 #endif
+#ifdef WLAN_HOLD
+	/* --boot-xnu --wlan-hold (bluejay docs/research/42 section 7; cheetah: device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md): power PCIe1 + the BCM4389 up to the end of S30 with the audited
+	 * table interpreter (the SoC's wlan_seq.json) and LEAVE the link up for the XNU driver (xnu patches 0121, 0184). wlan_link_hold() skips the teardown only when steps 0 to the hold step all ran ok; on any
+	 * failure it tears down (restore=ok|FAILED) and XNU boots anyway. No new writer here. */
+	con_str("SECTION", "WLAN link hold");
+	wlan_hold_rc = wlan_link_hold(&wlan_held);
+	pstore_save();
+#endif
 	{
 		const char *why = loader_boot(dtb);
 		con_str("BOOT XNU failed", why ? why : "?");
 		pstore_save();
+#ifdef WLAN_HOLD
+		/* loader_boot returned: XNU is not coming. A held link (hold returned 0, summary restore=held) is torn down with the same audited T rows (wlan_link_release, no new writer), like the GPU rail
+		 * below. The `restore=held` / `LINK release` lines reach the screen and pstore. The fall-through only reads; the "WLAN link" sections are compiled out of a hold image. */
+		if (wlan_hold_rc == 0 && wlan_link_release(&wlan_held) != 0)
+			con_str("WLAN", "BOOT XNU failed: the held PCIe1/BCM4389 link was NOT torn down; reset the phone");
+		pstore_save();
+#endif
 #if defined(GPU_HANDOVER) && defined(GPU_RAIL_ON)
 		if (gpu_ho == RAIL_ON_OK)	/* loader_boot returned, XNU is not coming: do not leave the rail on (review L2) */
 			gpu_rail_restore(gpu_ho, RAIL_POWER_NONE);
@@ -2196,6 +2215,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * final pstore save/pager so it reaches screen and pstore alike. */
 	usbprobe_report(dtb);
 	pstore_save();			/* checkpoint: USB section */
+#if defined(WLAN_HOLD) && !(defined(WLAN_LINK_RUN) && defined(BOOT_XNU))
+#error "--wlan-hold needs --wlan-link=30 and --boot-xnu"
+#endif
 #if defined(WLAN_LINK_RUN) && (defined(WLAN_ISO_RUN) || defined(WLAN_EN_RUN) || defined(WLAN_SMC_READ))
 #error "--wlan-link contains the SMC and GPIO steps itself: it must not be combined with --wlan-iso / --wlan-en / --wlan-smc-read (separate reviewed units)"
 #endif
@@ -2218,7 +2240,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	(void)wlan_rails();
 	pstore_save();
 #endif
-#ifdef WLAN_LINK_RUN
+#if defined(WLAN_LINK_RUN) && !defined(WLAN_HOLD)
 	/* W3a (wlanlink.c, docs/research/29 section 14): the table-driven power-up chain S00..N with the teardown. Writes only through the table-checked w32; level 2 is compiled out of this image. */
 	delay_ms(3000);
 	con_clear(0xff000000U);

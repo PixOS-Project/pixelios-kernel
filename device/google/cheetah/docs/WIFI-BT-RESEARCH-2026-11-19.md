@@ -271,3 +271,103 @@ S27 detail: BAR0/BAR2 = 0x4 (64-bit memory BARs, unassigned), subsystem **0x4389
 
 So cheetah has reached the bluejay A1-A5 milestones. Next is A6 (BAR assignment, first CFG writes) and the firmware path
 of patches 0121-0132 (re-checked against gs201: the firmware pin is identical).
+
+## Wi-Fi stage 2/3 on gs201 (desk work, 2026-11-19/20)
+
+Scope: everything bluejay ran after A5 (S28 to S36, `--wlan-hold`, the `/sweet-wlan` ADT node, the firmware container,
+xnu `sweetwlan=1..6`), ported to cheetah. **Nothing here has run on a cheetah.** Tags as above (RS, DTS, observed, guess).
+Code: `tools/gen_wlan_seq.py --soc gs201` (`g_chip_rows`, `g_chip_teardown`), `shim/wlanlink.c`, `shim/shim.c`,
+`shim/build.sh --wlan-hold`, `tools/mkadt.py --sweet-wlan`, `tools/pack_wlanfw.py`, `tools/mkpayload.py --wlanfw`,
+`xnu/patches/0184-cheetah-wlan-gs201.patch`.
+
+### Why the chip side carries over (RS / observed)
+- S28 to S36 talk only to the endpoint and to iATU region 1: CFG window, MEM window, ATU (DBI + 0x300000).
+  On gs201 these are the same addresses (soc.json `wlan`, pcie_1 of the captured DTS), and rc.c / rc.h are byte-identical
+  to bluejay's (RS, sha in the table's `sources_sha256_16`).
+- The endpoint is the same chip: 14E4:4441, subsystem 4389/14E4, BAR0/BAR2 type 0x4 (observed, run
+  cycle-20261119T214112Z rows 327, 338, 331, 333).
+- So the gs201 table takes the gs101 rows of S28 to S36 **unchanged in kind, block, offset, mask, value, delay, polls and
+  order** (the gs101 table is a pinned source of the gs201 table). `tools/test_wlan_seq_gs201.py` checks this row by row.
+- Tags were redone per row. A value the cheetah S26/S27 run read keeps `observed`, citing that run and row; every other
+  bluejay observation becomes `guess`, and its row stays a one-shot gate (a different gs201 value stops the run first).
+
+### Per step
+| Step | Carries over? | gs201 difference | Citation |
+|---|---|---|---|
+| S28 BAR sizing + assignment | yes | **+2 one-shot gates:** BAR0 read-back == 0xFFFF0004 (64 KiB), BAR2 == 0xFFC00004 (4 MiB). S29's region-1 limit and the ADT `tcm` depend on them. | Preconditions BAR0/BAR2 = 4, high = 0: observed, cheetah run rows 331-334. Sizes: bluejay w3a-n28c (guess on gs201). |
+| S29 region 1, BAR0 window, Command MEM | yes | none | Command 0, cfg 0x80 = 0x18001000, 0x88 = 0x00080080, LNKSTA 0x1011, region-1 reset values: observed, cheetah rows 328, 357, 359, 364, 387-393. rc.c region-1 order RS. |
+| S30 chip id | yes | none | 0x4389 gate RS (bcmdevs.h). The full word 0x10034389 (S31) is a bluejay value: guess, gated. |
+| S31 eromptr / clk / caps | yes | none | eromptr 0x18105000 is a bluejay value: guess, gated (S32 refuses to move the window otherwise). |
+| S32 EROM dump | yes | none | Stops at the EOT (bluejay dword 217). The EOT position on gs201 is unobserved; the last row refuses without an EOT. |
+| S33 PMU / CA7 / SYS_MEM state | yes | none | Core pages from the bluejay EROM: guess, enforced by `cfg_ok` / `mem_ok`. pmurev 0x28 and CA7 RESET_CTL = 1 are gates. |
+| S34 SRPWR | yes, plus srp | The request row is **skipped** (no write) when powerctl shows bits 17 + 9 (srp 1/2). | bluejay w3a-n34 read 0x00030300, which `memw_ok` refuses (PowerDomain id 0). Ported from origin/main f5afe6a (bluejay's fix). |
+| S35 SYS_MEM reset + bank | yes, plus srp | The bankidx write and its wait are **skipped** when coreinfo shows ROM banks (srp 3). | bluejay w3a-n35 read 0x115 (nrb 8). Ported from origin/main c454dba. |
+| S36 ARM CA7 halt | yes | none | `_ai_core_reset` CPUHALT, RS (aiutils.c via the gs101 table). |
+
+- The srp code is under `#ifdef WLAN_SEQ_SRP`. `boards.py` defines that macro only for a table that has srp rows.
+- The teardown head T01-T12 (S32/S29/S28) is gs101's, in the same order.
+- On cheetah, T03-T12 restore values that are observed (cheetah run rows 328, 331-334, 357, 387-393).
+  T01 restores 0x18000000, the value S29 itself writes.
+- Size: 1458 rows, 52 teardown rows, sha 36609de5b235c6da. S00-S27 are unchanged; only their teardown ids moved by 12.
+
+### --wlan-hold (shim)
+- Same design as bluejay (origin/main ed95fd4, 094b44f, 42584d0; reviews 21 and 22). The hold step is S30 for both SoCs.
+- The code is compiled only into a `-DWLAN_HOLD` image. There, `wlan_link_run(h)` is the hold run, and its only caller
+  is `wlan_link_hold`.
+- A plain `--wlan-link` object stays byte-identical. Checked: bluejay `--wlan-link=36`, `wlanlink.o`, Image and
+  `shim.elf` hashes unchanged.
+- shim.c: `wlan_link_hold` is called in the boot-XNU section before `loader_boot`, and `wlan_link_release` runs if
+  `loader_boot` returns.
+- The cheetah pre-boot `(void)wlan_link_run()` site and the bluejay WLAN section are compiled out of a hold image.
+- Build: `--wlan-hold` needs `--boot-xnu` and forces N = 30.
+
+### ADT /sweet-wlan (`tools/mkadt.py --sweet-wlan`, opt-in)
+- With the flag off, the default ADT of every board is unchanged.
+- Values come from soc.json `wlan`. New gs201 keys (RS, notes.wlan):
+  - `tcm_pa` 0x60400000: the S28 BAR2 address, inside the MEM range 0x60000000 + 0xff0000 (DTS l. 12601).
+  - `tcm_bytes` 0x400000: gated by S28 (bluejay value).
+  - `atu_r2_off` 0x400: rc.h:302-308.
+- compatible is `google,gs201-bcm4389-pcie`.
+
+### Firmware container
+- How the DHD picks the NVRAM (RS: bcmdhd4389 pantah `dhd_custom_google.c:251-509`):
+  - It reads `/chosen/plat` stage/major/minor. Stage 6 is MP, so the revision is "MP1.0".
+  - It reads `/chosen/config` sku "GP4BC". The `sku_table` maps that to "ROW".
+  - It tries `bcmdhd.cal_MP1.0_ROW`, then `_MP1.0`, then `_ROW` (and the chip-version names), then the plain name.
+  - Values from DTS l. 6578-6603.
+- vendor.img holds only `bcmdhd.cal` and the `_EVT1.0/_EVT1.1/_PROTO1.0/_PROTO1.1` variants. So on this phone the
+  **plain `bcmdhd.cal`** is used (27237 B, crc32 0x6caa3e11).
+- CLM: `bcmdhd_clm.blob` (18348 B; dhd.h:521 default path).
+- FW: `fw_bcmdhd.bin` 1764018 B, crc32 0x1153ccff. This equals the pin in 0128.
+- Container (outside git): `~/pixelios-artifacts/cheetah-fw/wlanfw-cheetah.bin`, 1809680 B.
+
+### XNU levels (patches 0121, 0124-0128 + new 0184)
+- 0184 (RS): a node with compatible `google,gs201-bcm4389-pcie` takes the PHY isolation word from the ADT `pmu-iso`
+  (one aligned 4-byte word). No gs201 constant is typed in the patch.
+- reg/cfg/atu/elbi/tcm/atu-r2-off stay pinned to the gs101 values. They are equal on gs201 (soc.json/DTS).
+- A gs101 node takes the unchanged path.
+
+| Level | On cheetah | Notes |
+|---|---|---|
+| 1 | carries over | Read-only. Needs the hold state: L0, ATU r0/r1, Command MEM, BAR0 0x60000004. On gs201 these are the same table rows. |
+| 2 | carries over | Plus the D11 wrappers 0x18121000-0x18123000: a bluejay EROM fact, pinned in 0121, so the run stops if different. |
+| 3 | carries over | ATU region 2 over BAR2 0x60400000/4 MiB: needs the S28 gate (tcm) and the ADT `tcm` / `atu-r2-off` (now present for cheetah). |
+| 4 | carries over | Firmware image copy: the FW pin is identical. |
+| 5 | **blocked (OPEN)** | 0127 refuses an NVRAM input longer than SWW_NV_VARS_MAX 27068 B (bluejay's cal was 27062 B). Cheetah's plain `bcmdhd.cal` is 27237 B, so W11 prints "no usable NVRAM entry" and stops. |
+| 6 | blocked by 5 | |
+
+### OPEN
+1. Everything above is unobserved on gs201: the chip identities, the EROM layout, the BAR sizes, the S34/S35 words,
+   and the hold.
+2. Level 5/6 NVRAM bound. Fix options, each needing its own review: (a) a new patch that sizes the input bound for
+   27237 B (processed size about 23.8 KB, which fits the vars budget, guess); (b) strip full-line `#` comments on the host,
+   but only after checking that `swl_nv_process` / DHD `process_nvram_vars` give identical output.
+3. The gs101 soc.json on this branch has no `tcm*` keys. A bluejay `--sweet-wlan` ADT has no `tcm`, so levels 3+ are
+   refused on bluejay (origin/main has the keys).
+4. The base name of the cal file comes from the vendor listing. `CONFIG_BCMDHD_NVRAM_PATH` / `DHD_NVRAM_NAME` are build
+   defines outside the refs.
+5. The OPEN list of the S00-S27 section still applies (EL3 RMW, TCXO, rails, SysMMU, UDBG, gs201 object audit).
+6. No independent review yet of: the srp skips, hold, `g_chip_rows`, 0184, and the audit changes in
+   `tools/test-bluejay-boot.py`. Those changes are: new pins, the hold/srp needles, and the gs201 `wlan_link_run` site.
+   That site had broken the bluejay build audit since bb2e7e4 and is now accepted only in its exact form. All of this
+   stays on wip (AGENTS rule 8).

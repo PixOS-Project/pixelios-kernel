@@ -465,7 +465,8 @@ def wlan_seq_render(doc, path="wlan_seq.json") -> str:
             raise ValueError(f"{path}: teardown row {i} is malformed")
 
     def cell(r, step):
-        a = r["delay_us"] if r["kind"] in ("delay", "wait_eq", "wait_mask") else (1 if r.get("probe") else 0) | (2 if r.get("log") else 0) | (4 if r.get("eot") else 0) | (8 if r.get("eot") == 2 else 0)
+        a = r["delay_us"] if r["kind"] in ("delay", "wait_eq", "wait_mask") else (1 if r.get("probe") else 0) | (2 if r.get("log") else 0) | (4 if r.get("eot") else 0) | (8 if r.get("eot") == 2 else 0) | \
+            (16 if r.get("srp") == 1 else 0) | (32 if r.get("srp") == 2 else 0) | (64 if r.get("srp") == 3 else 0)
         b = r["polls"]
         blk = "WLB_NONE" if r["blk"] is None else "WLB_" + r["blk"]
         return f"\t{{ {step}u, WLK_{r['kind'].upper()}, {blk}, {r['off']:#x}u, {r['mask']:#x}u, {r['value']:#x}u, {a}u, {b}u }},"
@@ -474,6 +475,9 @@ def wlan_seq_render(doc, path="wlan_seq.json") -> str:
     out = [f"/* Generated from {src} by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
            f'#define WLAN_SEQ_SHA256 "{sha}"', f"#define WLAN_SEQ_NROWS {len(rows)}u", f"#define WLAN_SEQ_NTEAR {len(tear)}u", f"#define WLAN_SEQ_LAST {last}u",
            f"#define WLAN_SEQ_DEFAULT_N {int(doc['default_last_step'])}u", "",
+           # only a table with srp rows (gs201) gets the macro and its comment: the gs101 header text stays byte-identical, and wlanlink.c compiles the skip code only under it
+           *(["/* srp rows (gs201): a = 16 S34 powerctl log (records `domain 1 up`), 32 S34 request rmw (skipped then), 64 S35 coreinfo log (records `ROM banks`: the bankidx write + wait are skipped then) */",
+               "#define WLAN_SEQ_SRP 1", ""] if any(r.get("srp") for r in rows) else []),
            "enum { " + ", ".join(f"WLK_{k.upper()}" for k in _WLAN_SEQ_KINDS) + " };",
            "enum { " + ", ".join(f"WLB_{b}" for b in _WLAN_SEQ_BLOCKS) + ", WLB_NONE };", "",
            "/* kind WLK_*, blk WLB_*; a = delay_us (delay) / poll interval us (wait_*) / read_only: 1 = block probe, 2 = log the value (LINK R line), 4 = EROM dump row (stop after a 0xF dword), 8 = last dump row (refuse without an EOT); b = polls. In wlan_tear, step = the step that must have STARTED for the action to run. */",

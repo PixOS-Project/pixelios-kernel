@@ -1,4 +1,4 @@
-/* wlanlink_gs201_host_test.c - host test of wlanlink.c (--wlan-link) against the gs201 (cheetah) table: soc/google/gs201/wlan_seq.json (S00 to S27) and the cheetah board header,
+/* wlanlink_gs201_host_test.c - host test of wlanlink.c (--wlan-link) against the gs201 (cheetah) table: soc/google/gs201/wlan_seq.json (S00 to S36) and the cheetah board header,
  * on a fake gs201 SoC. What differs from bluejay and is checked here: WLAN_EN is gph2-4, in the PERST bank (the allowlist must grow by exactly that pin: the GPS pins gph2-2/3 and
  * DEV_WAKE gph2-5 stay untouchable), there is no GPP14 bank, the PMU isolation word is WLAN_PMU_ALIVE + 0x3EC4 (0x18063EC4), the PHY config starts with the six PMA reset-value gates of
  * pcie-exynos-gs201-rc-cal.c, the S00 gates pin the pad fields that S07 changes and the teardown writes back. Built once per step bound N (-DGS201_N, build.sh), the board-independent part of
@@ -6,7 +6,12 @@
  *   gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DGS201_N=27 -Iout/gs201 -I. -include out/gs201/board_config.h -o out/wlanlink_gs201_host_test27 wlanlink_gs201_host_test.c
  * Checks: a clean run reaches S<N> with restore=ok and leaves every gph2 register and the isolation word as found; every write is a table row and changes only the fields of pins 0/1/4;
  * PERST never rises before S20; the isolation is set once and cleared after the PHY power-down and before the pins; refusals at S00 (pad state differs, WLAN_EN high, isolation released)
- * write nothing; a PMA reset-value mismatch stops at S10 before any pma_setting write and still tears down; a dropped GPIO write is a fault, never "ok". */
+ * write nothing; a PMA reset-value mismatch stops at S10 before any pma_setting write and still tears down; a dropped GPIO write is a fault, never "ok".
+ * S28 to S36 (carried over from the gs101 table, the chip side): a fake BCM4389 endpoint (BAR sizing, Command, the BAR0 window, the ChipCommon / EROM / PMU / wrapper / PCIe core / SYS_MEM pages, the
+ * same FAKE values as wlanlink_host_test.c, chip id word and eromptr as observed on bluejay); checked: the exact sizing gates (a 32 KiB BAR0 stops S28), the srp skips (domain 1 already up = no
+ * powerctl write; ROM banks = no bankidx write) and their non-skip paths, the EROM dump stops at the EOT, every BAR0 write is one of the S34-S36 tuples, and the teardown puts BARs, Command, the window
+ * and ATU region 1 back. With -DWLAN_HOLD (N = 30): wlan_link_hold keeps the link up only after a clean run up to the hold step (restore=held), tears down on any failure, wlan_link_release undoes a held link with the
+ * table T rows and does nothing when nothing is held. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +25,10 @@
 #if !(SOC_GS201 && defined(WLAN_LINK_RUN) && defined(WLAN_GPH2_EN_PIN) && !defined(WLAN_GPP14))
 #error "needs the cheetah board_config.h (out/gs201) and -DWLAN_LINK_RUN"
 #endif
-_Static_assert(WLAN_SEQ_LAST == 27u && WLAN_SEQ_DEFAULT_N == 19u, "the gs201 table is S00 to S27, default N 19");
+_Static_assert(WLAN_SEQ_LAST == 36u && WLAN_SEQ_DEFAULT_N == 19u, "the gs201 table is S00 to S36, default N 19");
+#ifndef WLAN_SEQ_SRP
+#error "the gs201 table carries the S34/S35 srp rows"
+#endif
 _Static_assert(WLAN_LINK_N <= WLAN_SEQ_LAST, "N");
 
 #define EN_PIN	((unsigned)WLAN_GPH2_EN_PIN)
@@ -34,17 +42,22 @@ static uint32_t iso1, iso0;
 static unsigned pll_cnt, cdr_cnt, oc_cnt, l0_cnt, nsave, nl, nev, cfg_unconf;
 static uint64_t freq, tick;
 static int drop_gpio, unreadable_pma;
-static char lines[1200][RAMLOG_LINE_MAX + 8];
+/* the fake BCM4389 behind the CFG / MEM windows (S28 to S36; the FAKE values of wlanlink_host_test.c, the chip id word / eromptr / EOT index as observed on bluejay, runs w3a-n30 / n31 / n32) */
+static uint32_t bar_sz[2], chipid, cp_powerctl, sm_io, sm_rc, sm_rs, arm_io, arm_rc, arm_rs, sm_coreinfo, sm_bankidx;
+static unsigned srpwr_cnt, mem_unready, mem_bad_w, mem_w, erom_past_eot;
+static int srp_mode;		/* 0 = bluejay's powerctl 0x00030300 (domain 1 already up, PowerDomain id 0: the request row must be skipped), 1 = id 0x3, domain 1 off: the request is written and the status follows */
+static char lines[1600][RAMLOG_LINE_MAX + 8];
 enum { EV_W, EV_ISO_SET, EV_ISO_CLR };
-static struct { int t; uintptr_t pa; uint32_t old, v; } ev[600];
+static struct { int t; uintptr_t pa; uint32_t old, v; } ev[800];
 
+#define EOT_IDX	217u		/* the EOT dword index observed on bluejay (run w3a-n32) */
 uint64_t counter_freq(void) { return freq; }
 void wait_ticks(uint64_t t) { tick += t; }
 uint64_t touch_ticks(void) { return tick += 3; }
 void pstore_save(void) { nsave++; }
 void con_str(const char *l, const char *s)
 {
-	assert(nl < 1200 && strlen(s) < RAMLOG_LINE_MAX);
+	assert(nl < 1600 && strlen(s) < RAMLOG_LINE_MAX);
 	snprintf(lines[nl++], sizeof(lines[0]), "%s %s", l, s);
 }
 
@@ -73,6 +86,67 @@ static int region0_cfg(void)	/* the CFG window answers only through the enabled 
 	return atu[0] == 4u && atu[1] == 0x80000000u && atu[2] == (uint32_t)WLAN_CFG && atu[4] == (uint32_t)WLAN_CFG + 0x1FFFu && atu[5] == 0x01000000u;
 }
 
+static int known_win(uint32_t w)
+{
+	return w == 0x18000000u || w == 0x18105000u || w == 0x18012000u || w == 0x18120000u || w == 0x18126000u || w == 0x18001000u || w == 0x18026000u;
+}
+
+/* BAR0 is reachable only while region 1 is the enabled MEM window over BAR0, the EP decodes MEM, BAR0 holds the S28 address and the window points at a page the model knows */
+static int mem_ready(void)
+{
+	return atu[0x200 / 4] == 0u && atu[0x204 / 4] == 0x80000000u && atu[0x208 / 4] == 0x60000000u && atu[0x20C / 4] == 0u && atu[0x210 / 4] == 0x6000FFFFu && atu[0x214 / 4] == 0x60000000u &&
+	       atu[0x218 / 4] == 0u && (cfgspace[1] & 0xFFFFu) == 2u && cfgspace[4] == 0x60000004u && known_win(cfgspace[0x80 / 4]);
+}
+
+static uint32_t powerctl(void)
+{
+	if (srp_mode == 0)
+		return 0x00030300u;		/* bluejay run w3a-n34 */
+	return (cp_powerctl & 0xF00u) | ((cp_powerctl & 0x200u) && srpwr_cnt >= 2u ? 0x20000u : 0u) | 0x30000000u;
+}
+
+static uint32_t chip_rd(uint32_t win, uint32_t off)
+{
+	if (win == 0x18000000u)
+		return off == 0u ? chipid : off == 0xFCu ? 0x18105000u : off == 0x1E0u ? 0x00050008u : off == 0xACu ? 0x40u : 0u;
+	if (win == 0x18105000u) {
+		erom_past_eot += off / 4u > EOT_IDX;
+		return off / 4u == EOT_IDX ? 0xFu : off / 4u > EOT_IDX ? 0u : off == 0u ? 0x4BF80001u : 0x11000000u + off / 4u;
+	}
+	if (win == 0x18012000u)
+		return off == 0x604u ? 0x20010028u : off == 0x600u ? 0x100u : off == 0x608u ? 0x2Cu : off == 0x618u ? 0xFFFFu : 0x00FFFFFFu;
+	if (win == 0x18120000u)
+		return off == 0x408u ? arm_io : off == 0x800u ? arm_rc : arm_rs;
+	if (win == 0x18126000u)
+		return off == 0x408u ? sm_io : off == 0x800u ? sm_rc : sm_rs;
+	if (win == 0x18001000u) {
+		if (cp_powerctl & 0x200u)
+			srpwr_cnt++;
+		return powerctl();
+	}
+	return off == 0u ? sm_coreinfo : off == 0x10u ? sm_bankidx : 0x7u;	/* SYS_MEM core: coreinfo, bankidx, bankinfo */
+}
+
+/* a BAR0 write: only the S34-S36 tuples of the test's own list (independent of memw_ok) change the model; anything else is counted */
+static void chip_wr(uint32_t win, uint32_t off, uint32_t v)
+{
+	mem_w++;
+	if (win == 0x18001000u && off == 0x1E8u && srp_mode == 1 && v == (powerctl() | 0x200u))
+		cp_powerctl = v & 0xF00u;
+	else if (win == 0x18126000u && off == 0x800u && (v == 1u || (v == 0u && sm_io == 3u)))
+		sm_rc = v;
+	else if (win == 0x18126000u && off == 0x408u && ((v == 3u && sm_rc == 1u) || (v == 1u && sm_rc == 0u && sm_io == 3u)))
+		sm_io = v;
+	else if (win == 0x18120000u && off == 0x800u && (v == 1u || (v == 0u && arm_io == 0x23u)))
+		arm_rc = v;
+	else if (win == 0x18120000u && off == 0x408u && ((v == 0x23u && arm_rc == 1u) || (v == 0x21u && arm_rc == 0u && arm_io == 0x23u)))
+		arm_io = v;
+	else if (win == 0x18026000u && off == 0x10u && v == 0u && (sm_coreinfo & 0x3E0u) == 0u)
+		sm_bankidx = v;
+	else
+		mem_bad_w++;
+}
+
 int try_read32(uintptr_t pa, uint32_t *v)
 {
 	uint32_t *c;
@@ -92,6 +166,11 @@ int try_read32(uintptr_t pa, uint32_t *v)
 		*v = cfgspace[(pa - WLAN_CFG) / 4 % 0x400];
 		return 1;
 	}
+	if (pa >= WLAN_MEM && pa < WLAN_MEM + 0x1000) {
+		if (!mem_ready()) { mem_unready++; return 0; }
+		*v = chip_rd(cfgspace[0x80 / 4], (uint32_t)(pa - WLAN_MEM));
+		return 1;
+	}
 	c = cell(pa);
 	assert(c && "read outside every modelled gs201 block");
 	*v = *c;
@@ -107,8 +186,9 @@ int try_write32(uintptr_t pa, uint32_t v)
 {
 	uint32_t *c, old = 0;
 
-	assert(nev < 600);
-	(void)try_read32(pa, &old);
+	assert(nev < 800);
+	if (!(pa >= WLAN_MEM && pa < WLAN_MEM + 0x1000))
+		(void)try_read32(pa, &old);
 	ev[nev].t = EV_W; ev[nev].pa = pa; ev[nev].old = old; ev[nev].v = v; nev++;
 	if (pa >= WLAN_GPH2 && pa < WLAN_GPH2 + 0x18) {
 		unsigned o = (unsigned)(pa - WLAN_GPH2) / 4;
@@ -118,8 +198,24 @@ int try_write32(uintptr_t pa, uint32_t v)
 		if (o == 1) gh2.latch = v; else gh2.w[o] = v;
 		return 1;
 	}
-	assert(!(pa >= WLAN_CFG && pa < WLAN_CFG + 0x2000) && "S00 to S27 never write the endpoint config space");
-	assert(!(pa >= WLAN_MEM && pa < WLAN_MEM + 0x1000) && "S00 to S27 never write BAR0");
+	if (pa >= WLAN_CFG && pa < WLAN_CFG + 0x2000) {		/* the BARs model sizing (low: size mask | type 0x4, high: plain), Command low half, the BAR0 window; nothing else is written */
+		unsigned o = (unsigned)(pa - WLAN_CFG);
+
+		assert(region0_cfg() && WLAN_LINK_N >= 28 && ((o >= 0x10 && o < 0x20) || o == 0x04 || o == 0x80) && "a CFG write outside the BARs / Command / BAR0 window, or before S28");
+		if (o == 0x04)
+			cfgspace[1] = (v & 0xFFFFu) | (cfgspace[1] & 0xFFFF0000u);
+		else if (o == 0x80)
+			cfgspace[o / 4] = v;
+		else
+			cfgspace[o / 4] = (o & 4u) ? v : ((v & ~(bar_sz[o >= 0x18] - 1u) & 0xFFFFFFF0u) | 4u);
+		return 1;
+	}
+	if (pa >= WLAN_MEM && pa < WLAN_MEM + 0x1000) {
+		assert(WLAN_LINK_N >= 34 && "BAR0 is written only from S34");
+		if (!mem_ready()) { mem_unready++; return 1; }
+		chip_wr(cfgspace[0x80 / 4], (uint32_t)(pa - WLAN_MEM), v);
+		return 1;
+	}
 	c = cell(pa);
 	assert(c && "write outside every modelled gs201 block (e.g. the UDBG block)");
 	*c = v;
@@ -148,7 +244,11 @@ static void world(void)
 	memset(cfgspace, 0, sizeof(cfgspace));
 	pma[0x10 / 4] = 0x55u; pma[0x14 / 4] = 0x51u; pma[0x40 / 4] = 0x50u; pma[0x44 / 4] = 0x0Cu; pma[0x1054 / 4] = 0x77u;	/* gs201-cal.c reset_table (0xD8 = 0x28 comes from S08) */
 	atu[0x10 / 4] = 0xFFFu; atu[0x210 / 4] = 0xFFFu;		/* iATU LIMIT reset value (bluejay run w3a-n25; the S26 gates read it) */
-	cfgspace[0] = 0x444114E4u; cfgspace[2] = 0x02800000u;		/* a BCM4389 answer (bluejay run w3a-n26) */
+	cfgspace[0] = 0x444114E4u; cfgspace[1] = 0x00100000u; cfgspace[2] = 0x02800003u;		/* the BCM4389 answer of cheetah run cycle-20261119T214112Z (R26 rows 327-329) */
+	cfgspace[4] = 4u; cfgspace[6] = 4u; cfgspace[0x2C / 4] = 0x438914E4u; cfgspace[0x80 / 4] = 0x18001000u; cfgspace[0x88 / 4] = 0x00080080u; cfgspace[0xBC / 4] = 0x10110000u; cfgspace[0x100 / 4] = 0x13C10001u;	/* R27 */
+	bar_sz[0] = 0x10000u; bar_sz[1] = 0x400000u;			/* BAR0 64 KiB, BAR2 4 MiB (bluejay run w3a-n28c; the gs201 S28 gates) */
+	chipid = 0x10034389u; cp_powerctl = 0; sm_io = arm_io = 0; sm_rc = arm_rc = 1; sm_rs = arm_rs = 0; sm_coreinfo = 0x00000115u; sm_bankidx = 3u;	/* bluejay runs w3a-n30 / n33 / n35 */
+	srpwr_cnt = mem_unready = mem_bad_w = mem_w = erom_past_eot = 0; srp_mode = 0;
 	memcpy(gh2.w, gh2_start, sizeof(gh2.w)); gh2.latch = 0; gh2.ext = 0x2u;	/* CON 0, DAT 0x2 (CLKREQ high) */
 	iso1 = iso0 = 0;
 	pll_cnt = cdr_cnt = oc_cnt = l0_cnt = nsave = nl = nev = cfg_unconf = 0;
@@ -245,24 +345,80 @@ static void writes_are_rows_and_pins(void)
 	}
 }
 
-static void restored(void)	/* the gph2 bank and the isolation word as found */
+static void restored(void)	/* the gph2 bank and the isolation word as found; the endpoint BARs / Command / window and ATU region 1 as found (when the CFG window was ever opened) */
 {
 	EXPECT(gh2.w[0] == gh2_start[0] && (gh2.latch & ((1u << PE_PIN) | (1u << EN_PIN))) == 0u && iso1 == 0u);
 	for (unsigned o = 2; o < 6; o++)
 		EXPECT(gh2.w[o] == gh2_start[o]);
+	EXPECT(cfgspace[4] == 4u && cfgspace[5] == 0u && cfgspace[6] == 4u && cfgspace[7] == 0u && (cfgspace[1] & 0xFFFFu) == 0u && cfgspace[0x80 / 4] == 0x18001000u);
+	EXPECT(atu[0x204 / 4] == 0u && atu[0x208 / 4] == 0u && atu[0x210 / 4] == 0xFFFu && atu[0x214 / 4] == 0u && atu[1] == 0u);
 }
+
+static int mem_written(uint32_t off)	/* a BAR0 write at off happened */
+{
+	return last_w(WLAN_MEM + off, WLAN_MEM + off + 4u) != 0u;
+}
+
+#ifdef WLAN_HOLD
+static int hold_main(void)
+{
+	struct wlan_hold H = { 1, 7, 7 };
+	unsigned nw;
+
+	if (WLAN_LINK_N == WLAN_HOLD_STEP) {		/* a runtime branch (CR-14): both halves are compiled in every hold build */
+		/* a clean run up to the hold step: the link is left up (no teardown at all), the state is recorded */
+		world();
+		EXPECT(wlan_link_hold(&H) == 0 && has("LINK summary reached=S30 stopped=none restore=held") && !has("restore=ok") && !has("LINK T") && !has("!!!"));
+		EXPECT(H.on == 1 && H.hi == 30u && iso1 == 1u && mem_ready() && atu[1] == 0x80000000u && cfgspace[0x80 / 4] == 0x18000000u && (gh2.latch & (1u << EN_PIN)) && (gh2.latch & (1u << PE_PIN)));
+		writes_are_rows_and_pins();
+		nw = n_writes();
+		/* XNU did not come: the release runs the table T rows of the started steps and puts everything back */
+		EXPECT(wlan_link_release(&H) == 0 && has("LINK release restore=ok") && H.on == 0 && n_writes() > nw);
+		writes_are_rows_and_pins();
+		restored();
+		nw = n_writes();
+		EXPECT(wlan_link_release(&H) == 2 && n_writes() == nw);					/* nothing held any more: nothing written */
+		/* any failure tears down and holds nothing: a wrong chip id (the S30 gate), a link that never trains, a refused S00 */
+		world(); chipid = 0x10034388u;
+		EXPECT(wlan_link_hold(&H) == 1 && has("stopped=refused at=S30") && has("restore=ok") && !has("restore=held") && H.on == 0 && !mem_ready());
+		restored();
+		nw = n_writes();
+		EXPECT(wlan_link_release(&H) == 2 && n_writes() == nw);
+		world(); bar_sz[0] = 0x8000u;		/* a 32 KiB BAR0: the S28 sizing gate stops it */
+		EXPECT(wlan_link_hold(&H) == 1 && has("stopped=refused at=S28") && has("restore=ok") && H.on == 0);
+		restored();
+		world(); gh2.ext |= 1u << EN_PIN;
+		EXPECT(wlan_link_hold(&H) == 1 && has("LINK S00 refused") && n_writes() == 0u && H.on == 0);
+		printf("PASS wlanlink_gs201_host_test N=30 HOLD: clean hold leaves the link up (restore=held), release restores, failures tear down and hold nothing\n");
+		return 0;
+	}
+	/* N != S30: refused before anything runs */
+	world();
+	EXPECT(wlan_link_hold(&H) == 2 && n_writes() == 0u && nev == 0u && has("hold refused") && !has("LINK table") && H.on == 0);
+	nw = n_writes();
+	EXPECT(wlan_link_release(&H) == 2 && n_writes() == nw);
+	printf("PASS wlanlink_gs201_host_test N=%d HOLD: refused at N != 30, nothing written\n", WLAN_LINK_N);
+	return 0;
+}
+#endif
 
 int main(void)
 {
 	struct w32_ctx c0 = { 0xFFFFu, 0xFFFFFFFFu, 0, 0, 0, 0 };
 	char want[96];
 
-	/* the table and the allowlist, statically */
+	/* the table and the allowlist, statically: no WLAN_EN bank of its own, BAR0 only from S30, BAR0 writes only in the three chip-write steps S34, S35, S36 */
 	for (unsigned i = 0; i < WLAN_SEQ_NROWS; i++) {
 		struct wlan_row r;
 
-		EXPECT(get_row(i, 0, &r) && r.step <= 27u && r.blk != WLB_GPP14 && r.blk != WLB_MEM);
+		EXPECT(get_row(i, 0, &r) && r.step <= 36u && r.blk != WLB_GPP14 && (r.blk != WLB_MEM || r.step >= 30u));
+		EXPECT(!(r.blk == WLB_MEM && (r.kind == WLK_MMIO_WRITE || r.kind == WLK_MMIO_RMW)) || (r.step >= 34u && r.step <= 36u));
 	}
+#ifdef WLAN_HOLD
+	(void)c0;
+	(void)want;
+	return hold_main();
+#else
 	EXPECT(base_of(WLB_GPP14) == 0 && pa_of(WLB_GPP14, 4) == 0 && base_of(WLB_PMU) == WLAN_PMU_ALIVE && WLAN_PMU_PCIE1_ISO == WLAN_PMU_ALIVE + 0x3EC4u);
 	EXPECT(w32_allowed(WLAN_GPH2 + 4, 1u << EN_PIN, 0, 1u << EN_PIN, &c0) && w32_allowed(WLAN_GPH2, 0xFu << (4 * EN_PIN), 0, 1u << (4 * EN_PIN), &c0));		/* WLAN_EN DAT / CON */
 	EXPECT(w32_allowed(WLAN_GPH2 + 4, 1u << PE_PIN, 0, 1u << PE_PIN, &c0) && w32_allowed(WLAN_GPH2 + 8, 0xF0u, 0, 0x30u, &c0));					/* PERST DAT, CLKREQ PUD */
@@ -305,7 +461,28 @@ int main(void)
 #if WLAN_LINK_N >= 27
 	EXPECT(has("LINK R27"));
 #endif
-	EXPECT(n_writes() > 0u);
+#if WLAN_LINK_N >= 28
+	EXPECT(wrote(WLAN_CFG + 0x10, 0xFFFFFFFFu, 0xFFFFFFFFu) && wrote(WLAN_CFG + 0x18, 0xFFFFFFFFu, 0x60400004u) && has("rd=0xFFFF0004") && has("rd=0xFFC00004"));	/* sizing + assignment */
+#endif
+#if WLAN_LINK_N >= 29
+	EXPECT(wrote(WLAN_ATU + 0x204, 0xFFFFFFFFu, 0x80000000u) && wrote(WLAN_CFG + 4, 0xFFFFFFFFu, 2u) && !wrote(WLAN_CFG + 4, 4u, 4u));	/* region 1 on, Command MEM, never MASTER */
+#endif
+#if WLAN_LINK_N >= 30
+	EXPECT(has("rd=0x10034389") && mem_unready == 0u);
+#endif
+#if WLAN_LINK_N >= 32
+	EXPECT(has("rd=0x0000000F") && erom_past_eot == 0u);			/* the dump stops at the EOT */
+#endif
+#if WLAN_LINK_N >= 34
+	EXPECT(has("skip: SRPWR request, domain 1 already up (no write)") && !mem_written(0x1E8u));	/* bluejay's powerctl: the request is skipped, nothing written */
+#endif
+#if WLAN_LINK_N >= 35
+	EXPECT(sm_io == 1u && sm_rc == 0u && has("skip: bankidx select, SYS_MEM has ROM banks (no write)") && !mem_written(0x10u));
+#endif
+#if WLAN_LINK_N >= 36
+	EXPECT(arm_io == 0x21u && arm_rc == 0u && has("LINK S36 ok"));
+#endif
+	EXPECT(n_writes() > 0u && mem_bad_w == 0u);
 
 	/* 2. refusals at S00 write nothing: a pad field differs, WLAN_EN reads high, the isolation is already released */
 	world(); gh2.w[2] = 0x00111100u;
@@ -338,6 +515,34 @@ int main(void)
 	EXPECT(wlan_link_run() != 0 && has("LINK S25 refused") && !has("LINK S26 start") && last_w(WLAN_ATU, WLAN_ATU + 0x1000) == 0u && atu[0x10 / 4] == 0x1FFFu);
 	restored();
 #endif
+#if WLAN_LINK_N >= 28
+	/* 7. the S28 exact sizing gate: a 32 KiB BAR0 (sizing read-back 0xFFFF8004) stops S28; the BAR originals and region 0 are restored */
+	world(); bar_sz[0] = 0x8000u;
+	EXPECT(wlan_link_run() != 0 && has("LINK S28 refused") && !has("LINK S29 start") && has("restore=ok") && !wrote(WLAN_CFG + 0x10, 0xFFFFFFFFu, 0x60000004u));
+	writes_are_rows_and_pins();
+	restored();
+	/* 8. a 2 MiB BAR2 (0xFFE00004): the same */
+	world(); bar_sz[1] = 0x200000u;
+	EXPECT(wlan_link_run() != 0 && has("LINK S28 refused") && has("restore=ok"));
+	restored();
+#endif
+#if WLAN_LINK_N >= 30
+	/* 9. another chip id word: S30 refuses before any later read; everything restored */
+	world(); chipid = 0x00034388u;
+	EXPECT(wlan_link_run() != 0 && has("LINK S30 refused") && has("restore=ok"));
+	restored();
+#endif
+#if WLAN_LINK_N >= 34
+	/* 10. the non-skip paths: domain 1 off with a PowerDomain id (the request IS written, the status follows) and a SYS_MEM without ROM banks (bankidx IS written) */
+	world(); srp_mode = 1; sm_coreinfo = 0x00000005u;
+	EXPECT(wlan_link_run() == 0 && !has("skip:") && mem_written(0x1E8u) && (powerctl() & 0x20200u) == 0x20200u && mem_bad_w == 0u);
+#if WLAN_LINK_N >= 35
+	EXPECT(mem_written(0x10u) && sm_bankidx == 0u);
+#endif
+	writes_are_rows_and_pins();
+	restored();
+#endif
 	printf("PASS wlanlink_gs201_host_test N=%d: clean run reached S%02d restore=ok, gph2 writes only on pins 0/1/4, refusals write nothing\n", WLAN_LINK_N, WLAN_LINK_N);
 	return 0;
+#endif
 }

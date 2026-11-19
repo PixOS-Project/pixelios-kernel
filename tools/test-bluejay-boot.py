@@ -3781,11 +3781,16 @@ _WLANLINK_BODY_SHA = {
     "delay_us": "10a70ec802b5fa345f4b514fa73dd3b1a3e383a977aedb6f4f5f1271c386dfcd",
     "poll_row": "2bab73a5704648f41011acc830dfa02985d0a67c197f790eb79765ab0b5a6877",
     "run_row": "03d3e0ed514fba523defc5b89639a8f3f895f3537343f51ba4d2fcbc5e43b96c",
-    "wlan_link_run": "3b3f2e45e3fb2075da616ebe3e1e4463847f8e7b05cee3d6f80c624e93dc08a0",
+    "wlan_link_run": "32cf8e5a78b0c08f84d70cdcf7237ae8b44450d3626def97721bf21236296efc",	# 2026-11-19 (cheetah wlan stage 2): + the #ifdef WLAN_SEQ_SRP skips (gs201 table only) and the #ifdef WLAN_HOLD hand-over (a -DWLAN_HOLD image only); the plain gs101 object is byte-identical (bluejay --wlan-link=36 wlanlink.o). NEEDS an independent review (AGENTS rule 8)
+    "srp_skip": "dfbb7810ef080fa3468cca54a933691f9f2fac3d54f685601017933dbf38329c",	# 2026-11-19, gs201 only (WLAN_SEQ_SRP): ported from origin/main f5afe6a / c454dba (the S34 / S35 skips); unreviewed in this form
+    "srp_note": "c712b585a7edb186c3ac0285740f017350ae2b78bb3e18280b954c7529f71013",
+    "link_teardown": "483b65fccbdae36e18270fafee9f2a797067ddb06d9ccd20ae7a605cea480bfe",	# 2026-11-19, -DWLAN_HOLD only: origin/main 094b44f link_teardown (review 21), used by wlan_link_release
+    "wlan_link_hold": "e22847d1fa54d66773d1dd2080ed72b0fba8becc2331558eb376db340929a4ef",
+    "wlan_link_release": "45610a85d7f1fe53ac6249b2a7ef9f78be2ce00f9fb661ed53e5d2cf5fddc7e9",
 }
 
 
-def check_wlanlink_source_text(src: str, name: str = "wlanlink.c") -> None:
+def check_wlanlink_source_text(src: str, name: str = "wlanlink.c", pins: bool = True) -> None:
     check_usbgadget_source_text(src, name, **_WLANLINK_KW)
     code = _strip_c_comments(src)
     norm = re.sub(r"\s+", "", code)
@@ -3809,7 +3814,7 @@ def check_wlanlink_source_text(src: str, name: str = "wlanlink.c") -> None:
         if body != want:
             raise AssertionError(f"{name}: {fn} is not the audited text: {body}")
     import hashlib
-    for fn, want in _WLANLINK_BODY_SHA.items():
+    for fn, want in (_WLANLINK_BODY_SHA.items() if pins else ()):	# pins=False: the selftest runs the hold / srp mutants against their own needles (as origin/main review 21 F4), not the SHA
         a, b = _c_function_span(code, fn)
         body = re.sub(r"\s+", "", code[a:b])
         got = hashlib.sha256(body[body.index("{") + 1:-1].encode()).hexdigest()
@@ -3858,7 +3863,29 @@ def check_wlanlink_source_text(src: str, name: str = "wlanlink.c") -> None:
     plan, main, tdn = run.find("for(s=0;s<=WLAN_LINK_N;s++){"), run.find("for(s=0;s<=WLAN_LINK_N&&stopped==ST_OK;s++){"), run.find("for(i=0;started&&i<WLAN_SEQ_NTEAR;i++){")
     if not 0 < plan < main < tdn or run.count("run_row(") != 2 or "if(started&&" in run or "if(stopped" in run[tdn - 40:tdn]:
         raise AssertionError(f"{name}: order = plan check, steps, teardown (unconditional)")
-    allowed_for = [r"i<sizeof\(t\)&&v", r"i<digits&&pos\+1<cap", r"pin<8u", r"i<r->b&&i<POLL_CAP", r"i<16u", r"s<=WLAN_LINK_N;", r"s<=WLAN_LINK_N&&stopped==ST_OK", r"i<WLAN_SEQ_NROWS", r"started&&i<WLAN_SEQ_NTEAR"]
+    # --wlan-hold (compiled only into a -DWLAN_HOLD image; origin/main ed95fd4 / 094b44f, reviews 21 / 22, adapted: wlan_link_run(h) IS the hold run there, its only caller wlan_link_hold): the teardown may be
+    # skipped only by `if (held) started = 0;` with held = N is S30 && no stop && reached S30; the hold refuses every other N before it runs; the release tears down with the table T rows only, once
+    hold_fn = re.sub(r"\s+", "", code[slice(*_c_function_span(code, "wlan_link_hold"))])
+    rel_fn = re.sub(r"\s+", "", code[slice(*_c_function_span(code, "wlan_link_release"))])
+    a_ref, a_run = hold_fn.find("if(WLAN_LINK_N!=WLAN_HOLD_STEP){"), hold_fn.find("returnwlan_link_run(h);")
+    held_blk = "#ifdefWLAN_HOLDheld=WLAN_LINK_N==WLAN_HOLD_STEP&&stopped==ST_OK&&hi==WLAN_HOLD_STEP;if(held)started=0;h->on=held;h->hi=hi;h->probed=probed;#endif"
+    summ = '#ifdefWLAN_HOLDp=put_txt(line,sizeof(line),p,held?"restore=held":tear_bad?"restore=FAILED":"restore=ok");#elsep=put_txt(line,sizeof(line),p,tear_bad?"restore=FAILED":"restore=ok");#endif'
+    if norm.count("#defineWLAN_HOLD_STEP30u") != 1 or norm.count("returnwlan_link_run(h);") != 1 or a_ref < 0 or a_run < 0 or not a_ref < a_run or "return2;}" not in hold_fn[a_ref:a_run] \
+            or "if(!h->on)return2;h->on=0;bad=link_teardown(h->hi,&probed,&rd);" not in rel_fn or "unsignedp,probed=h->probed;" not in rel_fn or len(re.findall(r"\blink_teardown\s*\(", code)) != 2:
+        raise AssertionError(f"{name}: --wlan-hold: WLAN_HOLD_STEP is 30u (the S30 step), wlan_link_run(h) has exactly one caller, wlan_link_hold, behind its N != S30 refusal; the release clears the held state once and tears down with link_teardown (the table T rows) only")
+    # srp (gs201 table only, WLAN_SEQ_SRP): a row is only ever SKIPPED, after the EOT skip and before run_row; what a logged row recorded is added only after it ran ok
+    skip_blk = "#ifdefWLAN_SEQ_SRPif(srp_skip(&r,probed)){step_line('S',s,srp_skip(&r,probed)==1?\"skip:SRPWRrequest,domain1alreadyup(nowrite)\":\"skip:bankidxselect,SYS_MEMhasROMbanks(nowrite)\",1,i,1,rd,0,0);continue;}#endifst=run_row(i,0,&probed,&rd);"
+    note_blk = "break;}#ifdefWLAN_SEQ_SRPprobed|=srp_note(&r,rd);#endifdone++;"
+    if len(re.findall(r"\bsrp_skip\s*\(", code)) != 3 or len(re.findall(r"\bsrp_note\s*\(", code)) != 2:
+        raise AssertionError(f"{name}: srp_skip / srp_note: exactly the calls of the forward-row loop")
+    ra0, rb0 = _c_function_span(code, "wlan_link_run")
+    run0 = re.sub(r"\s+", "", code[ra0:rb0])
+    tdn0 = run0.find("for(i=0;started&&i<WLAN_SEQ_NTEAR;i++){")
+    if run0.count(held_blk) != 1 or not 0 <= run0.find(held_blk) < tdn0 or run0.count("held=") != 1 or run0.count("started=0") != 2 or run0.count(summ) != 1:
+        raise AssertionError(f"{name}: the teardown may be skipped only by `if (held) started = 0;` (held = N is S30 && no stop && reached S30, a -DWLAN_HOLD image), before the teardown loop; the summary then says restore=held")
+    if run0.count(skip_blk) != 1 or run0.count(note_blk) != 1 or not run0.find("if((probed&EOT_SEEN)&&r.kind==WLK_READ_ONLY&&(r.a&4u))continue;") < run0.find(skip_blk) < run0.find(note_blk) < tdn0:
+        raise AssertionError(f"{name}: srp: the skip block sits after the EOT skip and right before run_row, the note right after the stop check, both under #ifdef WLAN_SEQ_SRP")
+    allowed_for = [r"i<sizeof\(t\)&&v", r"i<digits&&pos\+1<cap", r"pin<8u", r"i<r->b&&i<POLL_CAP", r"i<16u", r"s<=WLAN_LINK_N;", r"s<=WLAN_LINK_N&&stopped==ST_OK", r"i<WLAN_SEQ_NROWS", r"started&&i<WLAN_SEQ_NTEAR", r"^i=0;i<WLAN_SEQ_NTEAR;i\+\+$"]
     for m in re.finditer(r"\bfor\s*\(((?:[^()]|\([^()]*\))*)\)", code):
         h = re.sub(r"\s+", "", m.group(1))
         if not any(re.search(a, h) for a in allowed_for):
@@ -4120,12 +4147,28 @@ def wlanlink_source_selftest() -> int:
         ("a one-shot wait that does not hold continues (BAR0 read-back ignored)", good.replace("return (st != ST_OK && r.b == 1u) ? (st == ST_TIMEOUT ? ST_REFUSED : st) : st;", "return (st != ST_OK && r.b == 1u) ? ST_OK : st;", 1)),
         ("a wait row that times out continues (SRPWR wait ignored)", good.replace("\treturn ST_TIMEOUT;\n}", "\treturn ST_OK;\n}", 1)),
         ("a raw read of another register", good.replace(ins, "static void evil(uint32_t *v) { (void)try_read32(0x17463EC8UL, v); }\n" + ins, 1)),
+        ("hold: teardown skipped on any hold run", good.replace("held = WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = 1;", 1)),
+        ("hold: teardown skipped after a failed step", good.replace("held = WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = WLAN_LINK_N == WLAN_HOLD_STEP && hi == WLAN_HOLD_STEP;", 1)),
+        ("hold: teardown skipped before S30 is reached", good.replace("held = WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK;", 1)),
+        ("hold: teardown skipped at another N", good.replace("held = WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = stopped == ST_OK && hi == WLAN_HOLD_STEP;", 1)),
+        ("hold: teardown skipped by another route", good.replace("\tif (held)\n\t\tstarted = 0;", "\tif (held)\n\t\thi = 0;", 1)),
+        ("hold: held state set on a failed run", good.replace("\th->on = held;", "\th->on = 1;", 1)),
+        ("hold: release runs with nothing held", good.replace("\tif (!h->on)\n\t\treturn 2;", "\tif (0)\n\t\treturn 2;", 1)),
+        ("hold: release keeps the held state", good.replace("\th->on = 0;\n\tbad =", "\tbad =", 1)),
+        ("hold: release tears down fewer steps", good.replace("link_teardown(h->hi, &probed, &rd)", "link_teardown(0, &probed, &rd)", 1)),
+        ("hold: wlan_link_hold has no N refusal", good.replace("if (WLAN_LINK_N != WLAN_HOLD_STEP) {", "if (0) {", 1)),
+        ("hold: another hold step", good.replace("#define WLAN_HOLD_STEP\t30u", "#define WLAN_HOLD_STEP\t31u", 1)),
+        ("hold: summary says restore=ok when held", good.replace('held ? " restore=held" : tear_bad', 'tear_bad', 1)),
+        ("hold: a second caller of the hold run", good.replace("int wlan_link_release(struct wlan_hold *h)\n{\n\tchar", "static int evil(struct wlan_hold *h) { return wlan_link_run(h); }\nint wlan_link_release(struct wlan_hold *h)\n{\n\tchar", 1)),
+        ("srp: skip before the EOT skip", good.replace("\t\t\tif ((probed & EOT_SEEN) && r.kind == WLK_READ_ONLY && (r.a & 4u))\n\t\t\t\tcontinue;", "\t\t\tif (srp_skip(&r, probed))\n\t\t\t\tcontinue;\n\t\t\tif ((probed & EOT_SEEN) && r.kind == WLK_READ_ONLY && (r.a & 4u))\n\t\t\t\tcontinue;", 1)),
+        ("srp: note recorded before the row ran", good.replace("\t\t\tst = run_row(i, 0, &probed, &rd);\n\t\t\tif (st != ST_OK) {", "\t\t\tprobed |= srp_note(&r, rd);\n\t\t\tst = run_row(i, 0, &probed, &rd);\n\t\t\tif (st != ST_OK) {", 1)),
+        ("srp: skip block outside its macro", good.replace("#ifdef WLAN_SEQ_SRP\n\t\t\tif (srp_skip(&r, probed)) {", "#if 1\n\t\t\tif (srp_skip(&r, probed)) {", 1)),
     ]
     caught = 0
     for label, bad in cases:
         assert bad != good, f"wlanlink source selftest case did not mutate: {label}"
         try:
-            check_wlanlink_source_text(bad, "selftest")
+            check_wlanlink_source_text(bad, "selftest", pins=not label.startswith(("hold:", "srp:")))	# hold / srp mutants must die on their own needle, not on the body SHA
         except AssertionError as exc:
             caught += 1
             print(f"self-test caught: wlanlink source {label} -> {exc}")
@@ -4164,8 +4207,12 @@ def check_wlan_link_n_sources(link_src: str, build_sh: str, name: str = "wlanlin
     assigns = [l.strip() for l in sh if re.match(r"\s*wlan_link_n=|.*[;)]\s*wlan_link_n=", l) and "wlan_link_n=$" not in l and "wlan_link_n=)" not in l]
     flags = [l.strip() for l in sh if "-DWLAN_LINK_N=" in l]
     ok_assign = [l for l in assigns if l.startswith("--wlan-link=*)") and 'wlan_link_n="${1#--wlan-link=}"' in l]
-    if len(assigns) != 2 or len(ok_assign) != 1 or sum(1 for l in assigns if l.startswith("wlan_link_n=")) != 1:
-        raise AssertionError(f"build.sh: wlan_link_n may be set only by the declaration and `--wlan-link=*)`: {assigns}")
+    hold_assign = [l for l in assigns if l == "wlan_link_n=30"]	# the --wlan-hold block (origin/main 094b44f): the only other assignment, after its own refusal of every other explicit N
+    if len(assigns) != 3 or len(ok_assign) != 1 or sum(1 for l in assigns if l.startswith("wlan_link_n=")) != 2 or len(hold_assign) != 1:
+        raise AssertionError(f"build.sh: wlan_link_n may be set only by the declaration, `--wlan-link=*)` and the --wlan-hold block: {assigns}")
+    if not re.search(r'\[ -z "\$wlan_link_n" \] \|\| \[ "\$wlan_link_n" = 30 \] \|\| \{ echo "--wlan-hold implies --wlan-link=30[^\n]*exit 2; \}\n\twlan_link_n=30\n', build_sh) or not re.search(r'\[ "\$boot_xnu" = 1 \] \|\| \{ echo "--wlan-hold needs --boot-xnu', build_sh) \
+            or build_sh.count("-DWLAN_HOLD\"") != 1 or not re.search(r'wlan_link_n=30\n\tCFLAGS="\$CFLAGS -DWLAN_HOLD"\nfi', build_sh):
+        raise AssertionError("build.sh: --wlan-hold needs --boot-xnu, refuses every explicit --wlan-link=N except 30, sets wlan_link_n=30 and -DWLAN_HOLD in that one block")
     if len(flags) != 2 or sum(1 for l in flags if l.startswith('[ -z "$wlan_link_n" ] || CFLAGS="$CFLAGS -DWLAN_LINK_N=$wlan_link_n"')) != 1 or sum(1 for l in flags if "wlanlink_host_test" in l) != 1:
         raise AssertionError(f"build.sh: -DWLAN_LINK_N= only from an explicit --wlan-link=N (and in the host-test loop): {flags}")
 
@@ -4194,6 +4241,10 @@ def wlan_link_n_selftest() -> int:
         ("another default N", src.replace("#define WLAN_LINK_N	WLAN_SEQ_DEFAULT_N", "#define WLAN_LINK_N	22", 1), sh),
         ("bare --wlan-link sets N", src, sh.replace("--wlan-link) wlan_link=1;", "--wlan-link) wlan_link_n=20; wlan_link=1;", 1)),
         ("N flag unconditional", src, sh.replace('[ -z "$wlan_link_n" ] || CFLAGS="$CFLAGS -DWLAN_LINK_N=$wlan_link_n"', 'CFLAGS="$CFLAGS -DWLAN_LINK_N=${wlan_link_n:-23}"', 1)),
+        ("hold does not need boot-xnu", src, sh.replace('[ "$boot_xnu" = 1 ] || { echo "--wlan-hold needs --boot-xnu', '[ 1 = 1 ] || { echo "--wlan-hold needs --boot-xnu', 1)),
+        ("hold accepts another explicit N", src, sh.replace('[ -z "$wlan_link_n" ] || [ "$wlan_link_n" = 30 ] || { echo "--wlan-hold implies', '[ -z "$wlan_link_n" ] || [ 1 = 1 ] || { echo "--wlan-hold implies', 1)),
+        ("hold sets another N", src, sh.replace("\twlan_link_n=30\n\tCFLAGS", "\twlan_link_n=19\n\tCFLAGS", 1)),
+        ("WLAN_HOLD defined outside the hold block", src, sh.replace('CFLAGS="$CFLAGS -DBOOT_XNU"', 'CFLAGS="$CFLAGS -DBOOT_XNU -DWLAN_HOLD"', 1)),
     ]
     for label, bs, bsh in cases:
         assert (bs, bsh) != (src, sh), f"wlan-link N selftest case did not mutate: {label}"
@@ -4631,18 +4682,47 @@ def wlanlink_object_selftest(disasm: str) -> int:
     return caught
 
 
+# the cheetah (gs201) chain site (commit bb2e7e4): the boot-xnu path of a gs201 board never reaches the bluejay probe's WLAN section, so the gs201 link table runs in the gs201 probe block before the
+# boot-XNU section; exactly this form, once (a --wlan-hold image runs the chain only as wlan_link_hold before loader_boot)
+_SHIM_GS201_LINK = re.compile(r"#if defined\(WLAN_LINK_RUN\) && SOC_GS201 && !defined\(WLAN_HOLD\)\s*\(void\)wlan_link_run\(\);\s*#endif")
+
+
 def check_shim_wlan_sequence(src: str, name: str = "shim.c") -> None:
-    """shim.c calls wlan_rails(), wlan_smc_read() and wlan_en_run() exactly once each, inside their own flag, in the WLAN section (after wlan_probe_l1, before the level-2 gate), in that order."""
-    code = _strip_c_comments(src)
+    """shim.c calls wlan_rails(), wlan_smc_read() and wlan_en_run() exactly once each, inside their own flag, in the WLAN section (after wlan_probe_l1, before the level-2 gate), in that order; wlan_link_run()
+    there once more and once in the gs201 probe block (the exact _SHIM_GS201_LINK form, before the boot-XNU section); wlan_link_hold / wlan_link_release as origin/main (reviews 21 / 22)."""
+    code0 = _strip_c_comments(src)
+    g201 = list(_SHIM_GS201_LINK.finditer(code0))
+    mk0 = re.sub(r"\s+", "", code0).find('con_str("SECTION","bootXNU");')
+    if len(g201) != 1 or len(re.findall(r"\bwlan_link_run\s*\(", code0)) != 2 or not len(re.sub(r"\s+", "", code0[:g201[0].start()])) < mk0:
+        raise AssertionError(f"{name}: wlan_link_run() must be called exactly twice: in the WLAN section and once in the gs201 probe block as `#if defined(WLAN_LINK_RUN) && SOC_GS201 && !defined(WLAN_HOLD)` (void)wlan_link_run(); #endif, before the boot-XNU section")
+    code = code0[:g201[0].start()] + code0[g201[0].end():]	# the rest of the audit sees the bluejay form only
     norm = re.sub(r"\s+", "", code)
     pos = []
-    for fn, flag in (("wlan_rails", "WLAN_RAILS"), ("wlan_link_run", "WLAN_LINK_RUN"), ("wlan_smc_read", "WLAN_SMC_READ"), ("wlan_iso_run", "WLAN_ISO_RUN"), ("wlan_en_run", "WLAN_EN_RUN")):
-        if len(re.findall(r"\b" + fn + r"\s*\(", code)) != 1 or f"#ifdef{flag}" not in norm or f"(void){fn}();" not in norm:
-            raise AssertionError(f"{name}: {fn}() must be called exactly once, as `(void){fn}();` inside #ifdef {flag}")
+    for fn, flag, guard in (("wlan_rails", "WLAN_RAILS", None), ("wlan_link_run", "WLAN_LINK_RUN", "#ifdefined(WLAN_LINK_RUN)&&!defined(WLAN_HOLD)"), ("wlan_smc_read", "WLAN_SMC_READ", None), ("wlan_iso_run", "WLAN_ISO_RUN", None), ("wlan_en_run", "WLAN_EN_RUN", None)):
+        guard = guard or f"#ifdef{flag}"	# wlan_link_run: a --wlan-hold image runs the chain once, before loader_boot (wlan_link_hold), never again in the fall-through section
+        if len(re.findall(r"\b" + fn + r"\s*\(", code)) != 1 or guard not in norm or f"(void){fn}();" not in norm:
+            raise AssertionError(f"{name}: {fn}() must be called exactly once, as `(void){fn}();` inside {guard}")
         i = norm.find(f"(void){fn}();")
-        if not norm.rfind(f"#ifdef{flag}", 0, i) > norm.find("wlan_probe_l1();") or not i < norm.find("wlan_probe_l2_open()"):
+        if not norm.rfind(guard, 0, i) > norm.find("wlan_probe_l1();") or not i < norm.find("wlan_probe_l2_open()"):
             raise AssertionError(f"{name}: {fn}() must sit in its own #ifdef {flag} block after wlan_probe_l1() and before the level-2 gate")
         pos.append(i)
+    # --wlan-hold: wlan_link_hold() exactly once, as `wlan_hold_rc=wlan_link_hold();` in an #ifdef WLAN_HOLD block that opens after the bluejay_probe boot-XNU section marker, never closes the level of that marker, and sits BEFORE the first loader_boot(dtb) (review 21 F3: the unrelated `#ifdef BOOT_XNU` at the top of the file does not count)
+    hi, mk, lb = norm.find("wlan_hold_rc=wlan_link_hold(&wlan_held);"), norm.find('con_str("SECTION","bootXNU");'), norm.find("loader_boot(dtb)")
+    depth, lowest = 0, 0
+    for m in re.finditer(r"#endif|#if", norm[mk:hi] if 0 <= mk < hi else ""):
+        depth += 1 if m.group(0) == "#if" else -1
+        lowest = min(lowest, depth)
+    ho = norm.rfind("#ifdefWLAN_HOLD", 0, hi)
+    if len(re.findall(r"\bwlan_link_hold\s*\(", code)) != 1 or hi < 0 or not 0 <= mk < ho < hi < lb or lowest < 0 or depth < 1 or "#endif" in norm[ho:hi]:
+        raise AssertionError(f"{name}: wlan_link_hold() must be called exactly once, as `wlan_hold_rc=wlan_link_hold();` inside #ifdef WLAN_HOLD inside the BOOT_XNU section (after its marker, same #if level), before loader_boot(dtb)")
+    # the #error is at file scope (review 21 F2): equal #if / #endif counts before it
+    er = norm.find("#ifdefined(WLAN_HOLD)&&!(defined(WLAN_LINK_RUN)&&defined(BOOT_XNU))#error")
+    depth_at = lambda i: len(re.findall(r"#if", norm[:i])) - len(re.findall(r"#endif", norm[:i]))
+    if er < 0 or mk < 0 or depth_at(er) != depth_at(mk) - 1:	# the marker sits one #ifdef BOOT_XNU level inside the probe function's own level
+        raise AssertionError(f"{name}: --wlan-hold without --wlan-link and --boot-xnu must be an #error in shim.c, outside every conditional of the probe (one level above the boot-XNU section marker)")
+    # a failed loader_boot releases a held link through the audited T rows, only when the hold returned 0 (review 21 F1)
+    if len(re.findall(r"\bwlan_link_release\s*\(", code)) != 1 or "if(wlan_hold_rc==0&&wlan_link_release(&wlan_held)!=0)" not in norm or not lb < norm.find("wlan_link_release("):
+        raise AssertionError(f"{name}: wlan_link_release() must be called exactly once, after loader_boot(dtb) returned, only if wlan_link_hold() returned 0")
     if not re.search(r"#if defined\(WLAN_ISO_RUN\) && defined\(WLAN_EN_RUN\)\n#error", src):
         raise AssertionError(f"{name}: --wlan-iso and --wlan-en must be impossible to combine (#error in shim.c)")
     if not re.search(r"#if defined\(WLAN_LINK_RUN\) && \(defined\(WLAN_ISO_RUN\) \|\| defined\(WLAN_EN_RUN\) \|\| defined\(WLAN_SMC_READ\)\)\n#error", src):
@@ -4652,6 +4732,16 @@ def check_shim_wlan_sequence(src: str, name: str = "shim.c") -> None:
         raise AssertionError(f"{name}: in a WLAN_ISO_RUN image every level-2 read (wlan_probe_l2_open / _group, SUMMARY included) must sit in the #else of `#ifdef WLAN_ISO_RUN` (review 2 F2)")
     if pos != sorted(pos):
         raise AssertionError(f"{name}: order must be wlan_rails (read-only), wlan_smc_read (EL3 reads), wlan_iso_run (EL3 RMW), wlan_en_run (GPIO writer)")
+
+
+def hold_moved(src: str) -> str:
+    """Selftest mutant P1: the whole `#ifdef WLAN_HOLD` hand-over block moved in front of the bluejay_probe `#ifdef BOOT_XNU` (the stray BOOT_XNU at the top of the file must not satisfy the audit)."""
+    a = src.index("#ifdef WLAN_HOLD\n\t/* --boot-xnu --wlan-hold")
+    b = src.index("#endif\n", a) + len("#endif\n")
+    blk = src[a:b]
+    out = src[:a] + src[b:]
+    k = out.index("#ifdef BOOT_XNU", out.index("#ifdef BOOT_XNU") + 1)
+    return out[:k] + blk + out[k:]
 
 
 def wlan_shim_selftest() -> int:
@@ -4667,8 +4757,20 @@ def wlan_shim_selftest() -> int:
         ("iso and en combinable", shim_src.replace("#if defined(WLAN_ISO_RUN) && defined(WLAN_EN_RUN)\n#error", "#if 0\n#error", 1)),
         ("level-2 SUMMARY outside the skip", shim_src.replace("\twlan_probe_l2_group(4);\t\t\t/* SUMMARY, also when gated */\n#endif\t/* !(WLAN_ISO_RUN || WLAN_LINK_RUN) */", "#endif\t/* !(WLAN_ISO_RUN || WLAN_LINK_RUN) */\n\twlan_probe_l2_group(4);", 1)),
         ("link combinable with iso", shim_src.replace("#if defined(WLAN_LINK_RUN) && (defined(WLAN_ISO_RUN) || defined(WLAN_EN_RUN) || defined(WLAN_SMC_READ))\n#error", "#if 0\n#error", 1)),
-        ("a second wlan_link_run call", shim_src.replace("\t(void)wlan_link_run();\n", "\t(void)wlan_link_run();\n\t(void)wlan_link_run();\n", 1)),
-        ("wlan_link_run outside its flag", shim_src.replace("#ifdef WLAN_LINK_RUN\n\t/* W3a", "#if 1\n\t/* W3a", 1)),
+        ("a second wlan_link_run call", shim_src.replace("\t(void)wlan_link_run();\n\tpstore_save();", "\t(void)wlan_link_run();\n\t(void)wlan_link_run();\n\tpstore_save();", 1)),
+        ("wlan_link_run outside its flag", shim_src.replace("#if defined(WLAN_LINK_RUN) && !defined(WLAN_HOLD)\n\t/* W3a", "#if 1\n\t/* W3a", 1)),
+        ("wlan_link_run runs a second time in a hold image", shim_src.replace("#if defined(WLAN_LINK_RUN) && !defined(WLAN_HOLD)\n\t/* W3a", "#ifdef WLAN_LINK_RUN\n\t/* W3a", 1)),
+        ("gs201 chain site without its SoC gate", shim_src.replace("#if defined(WLAN_LINK_RUN) && SOC_GS201 && !defined(WLAN_HOLD)\n", "#if defined(WLAN_LINK_RUN) && !defined(WLAN_HOLD)\n", 1)),
+        ("gs201 chain site also in a hold image", shim_src.replace("#if defined(WLAN_LINK_RUN) && SOC_GS201 && !defined(WLAN_HOLD)\n", "#if defined(WLAN_LINK_RUN) && SOC_GS201\n", 1)),
+        ("a third wlan_link_run call (gs201 site twice)", shim_src.replace("\t(void)wlan_link_run();\n#endif\n#if defined(BATT_READ)", "\t(void)wlan_link_run();\n\t(void)wlan_link_run();\n#endif\n#if defined(BATT_READ)", 1)),
+        ("a second wlan_link_hold call", shim_src.replace("\twlan_hold_rc = wlan_link_hold(&wlan_held);\n", "\twlan_hold_rc = wlan_link_hold(&wlan_held);\n\twlan_hold_rc = wlan_link_hold(&wlan_held);\n", 1)),
+        ("wlan_link_hold outside its flag", shim_src.replace("#ifdef WLAN_HOLD\n\t/* --boot-xnu --wlan-hold", "#if 1\n\t/* --boot-xnu --wlan-hold", 1)),
+        ("wlan_link_hold after loader_boot", shim_src.replace("\twlan_hold_rc = wlan_link_hold(&wlan_held);\n", "", 1).replace("\t\tconst char *why = loader_boot(dtb);\n", "\t\tconst char *why = loader_boot(dtb);\n\t\twlan_hold_rc = wlan_link_hold(&wlan_held);\n", 1)),
+        ("hold without link/boot-xnu not an error", shim_src.replace("#if defined(WLAN_HOLD) && !(defined(WLAN_LINK_RUN) && defined(BOOT_XNU))\n#error", "#if 0\n#error", 1)),
+        ("hold #error inside an #if", shim_src.replace("#if defined(WLAN_HOLD) && !(defined(WLAN_LINK_RUN) && defined(BOOT_XNU))\n#error", "#ifdef BOOT_XNU\n#if defined(WLAN_HOLD) && !(defined(WLAN_LINK_RUN) && defined(BOOT_XNU))\n#error", 1).replace('--wlan-hold needs --wlan-link=30 and --boot-xnu"\n#endif', '--wlan-hold needs --wlan-link=30 and --boot-xnu"\n#endif\n#endif', 1)),
+        ("hold block moved in front of the boot-XNU block (P1)", hold_moved(shim_src)),
+        ("release not gated on the hold result", shim_src.replace("if (wlan_hold_rc == 0 && wlan_link_release(&wlan_held) != 0)", "if (wlan_link_release(&wlan_held) != 0)", 1)),
+        ("release called twice", shim_src.replace("pstore_save();\n#endif\n#if defined(GPU_HANDOVER) && defined(GPU_RAIL_ON)\n\t\tif (gpu_ho == RAIL_ON_OK)", "pstore_save();\n\t\t(void)wlan_link_release(&wlan_held);\n#endif\n#if defined(GPU_HANDOVER) && defined(GPU_RAIL_ON)\n\t\tif (gpu_ho == RAIL_ON_OK)", 1)),
         ("a second wlan_iso_run call", shim_src.replace("\t(void)wlan_iso_run();\n", "\t(void)wlan_iso_run();\n\t(void)wlan_iso_run();\n", 1)),
         ("wlan_iso_run outside its flag", shim_src.replace("#ifdef WLAN_ISO_RUN\n", "#if 1\n", 1)),
     ]

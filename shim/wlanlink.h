@@ -15,4 +15,15 @@
 int try_read32(uintptr_t address, uint32_t *value);
 int try_write32(uintptr_t address, uint32_t value);
 uint64_t touch_ticks(void);
-int wlan_link_run(void);
+struct wlan_hold { int on; unsigned hi, probed; };	/* caller-owned state of a held link (--wlan-hold; the shim carries no writable static state) */
+#ifdef WLAN_HOLD
+#define WLAN_RUN_ARGS	struct wlan_hold *h	/* a --wlan-hold image: the chain runs only through wlan_link_hold(h) */
+#else
+#define WLAN_RUN_ARGS	void
+#endif
+int wlan_link_run(WLAN_RUN_ARGS);
+/* --wlan-hold (needs --wlan-link=30 and --boot-xnu; compiled only into a -DWLAN_HOLD image): as wlan_link_run(), but when steps 0 to the hold step all ran ok the teardown is SKIPPED and the link is left up for
+ * XNU (summary `restore=held`, returns 0). Any failure: the normal teardown, restore=ok|FAILED, returns 1. N != 30: refused, 2, nothing written. */
+int wlan_link_hold(struct wlan_hold *h);
+/* Tear down a link left up by a successful wlan_link_hold() (XNU did not come): the same table T rows, `LINK release restore=ok|FAILED`; 0 ok, 1 failed, 2 nothing was held (nothing written). */
+int wlan_link_release(struct wlan_hold *h);

@@ -18,6 +18,7 @@ wlan_smc_read=0
 wlan_iso=0
 wlan_link=0
 wlan_link_n=
+wlan_hold=0
 gpu_probe=0
 gpu_power=0
 gpu_stack=0
@@ -49,6 +50,7 @@ while [ "$#" -gt 0 ]; do
 		--wlan-iso) wlan_iso=1; wlan_smc_read=1; wlan_probe=1; shift ;;	# implies --wlan-smc-read --wlan-probe; WRITER via EL3: PCIe1 PHY isolation release + restore (wlansmc.c WLAN_ISO_RUN, docs/research/29 W2c)
 		--wlan-link) wlan_link=1; wlan_probe=1; shift ;;	# implies --wlan-probe; the table-driven power-up chain S00..S19 (default: the last step BEFORE the PERST release) + teardown (wlanlink.c, docs/research/29 section 14)
 		--wlan-link=*) wlan_link=1; wlan_probe=1; wlan_link_n="${1#--wlan-link=}"; shift ;;
+		--wlan-hold) wlan_hold=1; wlan_link=1; wlan_probe=1; shift ;;	# needs --boot-xnu, gs101 or gs201; implies --wlan-link=30 (the S30 step); chain up to S30, NO teardown, link left up for XNU (wlanlink.c wlan_link_hold, docs/research/42 section 7)
 		--wlan-en) wlan_en=1; wlan_probe=1; shift ;;	# implies --wlan-probe; WRITER: WLAN_EN gpp14-2 high for 200 ms and back (wlanen.c, docs/research/29 W2b)
 		--gpu-probe) gpu_probe=1; shift ;;
 		--gpu-job) gpu_job=1; gpu_probe=1; gpu_rails=1; gpu_rail_on=1; gpu_power=1; gpu_s2mpu=1; shift ;;	# G2 stage 2: AS0 + one WRITE_VALUE job inside the powered window (gpujob.c)
@@ -117,6 +119,12 @@ fi
 if [ "$wlan_smc_read" = 1 ]; then
 	[ "$gs101" = 1 ] || { echo "--wlan-smc-read needs a gs101 board" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DWLAN_SMC_READ"
+fi
+if [ "$wlan_hold" = 1 ]; then
+	[ "$boot_xnu" = 1 ] || { echo "--wlan-hold needs --boot-xnu (the hold exists to hand the link to XNU)" >&2; exit 2; }
+	[ -z "$wlan_link_n" ] || [ "$wlan_link_n" = 30 ] || { echo "--wlan-hold implies --wlan-link=30 (the S30 step); --wlan-link=$wlan_link_n is refused" >&2; exit 2; }
+	wlan_link_n=30
+	CFLAGS="$CFLAGS -DWLAN_HOLD"
 fi
 if [ "$wlan_link" = 1 ]; then
 	case "$soc" in google/gs101|google/gs201) ;; *) echo "--wlan-link needs a gs101 or gs201 board (a soc wlan_seq.json)" >&2; exit 2 ;; esac
@@ -526,9 +534,13 @@ else
 	chk "usbpool_host_test (compile)" gcc -O1 -Wall -Wextra -I. -DUSB_DMA_HI_BASE=1 -o $O/usbpool_host_test usbpool.c usbpool_host_test.c
 	chk "usbpool_host_test" $O/usbpool_host_test
 	# --wlan-link on gs201 (cheetah): wlanlink.c against a fake gs201 SoC (WLAN_EN gph2-4 in the PERST bank, PMU 0x18063EC4, the gs201 PMA reset-value gates), once per step bound N; independent of this build's board
-	for n in 7 8 10 19 20 23 24 25 26 27; do
+	for n in 7 8 10 19 20 23 24 25 26 27 28 29 30 31 32 33 34 35 36; do	# S28..: the chip side carried over from the gs101 table (fake BCM4389 endpoint), S34/S35 with the srp skips and their non-skip paths
 		chk "wlanlink_gs201_host_test$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DGS201_N=$n -I$O/gs201 -I. -include $O/gs201/board_config.h -o $O/wlanlink_gs201_host_test$n wlanlink_gs201_host_test.c
 		chk "wlanlink_gs201_host_test$n" $O/wlanlink_gs201_host_test$n
+	done
+	for n in 27 30; do	# --wlan-hold (wlan_link_hold / wlan_link_release): N = 30 holds after a clean S00..S30 and tears down on failure; any other N is refused with nothing written
+		chk "wlanlink_gs201_host_test_hold$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DWLAN_HOLD -DGS201_N=$n -I$O/gs201 -I. -include $O/gs201/board_config.h -o $O/wlanlink_gs201_host_test_hold$n wlanlink_gs201_host_test.c
+		chk "wlanlink_gs201_host_test_hold$n" $O/wlanlink_gs201_host_test_hold$n
 	done
 	# The wlan/gpu/touch/ACPM host tests need the gs101 board keys (soc/google/gs101/soc.json: wlan, gpu, acpm,
 	# touch_*). A board on another SoC has none of them, so they are gs101-only - the gate itself builds bluejay,
