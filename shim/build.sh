@@ -248,6 +248,9 @@ fi
 if [ -n "${TOUCH_PINS:-}" ]; then
 	CFLAGS="$CFLAGS -DTOUCH_PINS"	# gs201 WRITES: touch pins to the Linux state + reset release, ATTN watch (shim.c touch_pins)
 fi
+if [ -n "${SPI_STATE:-}" ]; then
+	CFLAGS="$CFLAGS -DSPI_STATE"	# gs201: read-only clock/USI/SPI state of the touch SPI (shim.c spi_state)
+fi
 if [ -n "${KEY_PROBE:-}" ]; then
 	CFLAGS="$CFLAGS -DKEY_PROBE"	# gs201: read-only survey of the alive GPIO banks while the user presses the volume keys (shim.c key_probe)
 fi

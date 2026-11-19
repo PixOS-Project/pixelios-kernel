@@ -1020,6 +1020,46 @@ static void touch_pins(void)
 }
 #endif
 
+#if defined(SPI_STATE) && SOC_GS201
+/* Touch step 4a, READ-ONLY: clock and controller state of the touch SPI (spi@10D10000 = USI0 of PERIC1) as ABL leaves it.
+ * Clock chain, google-modules/soc/gs 057ab18a drivers/soc/google/cal-if/gs201: CMU_PERIC1 0x10C00000 (cmucal-sfr.c:46);
+ * PLL_CON0_MUX_CLKCMU_PERIC1_USI0_USI_USER +0x620 (bit 4 sel: 0 OSCCLK_PERIC1 26 MHz, 1 CLKCMU_PERIC1_IP; bit 16 busy;
+ * sfr.c:595,5744-5745, node.c:1163-1166,3580), PLL_CON1 +0x624; DIV_CLK_PERIC1_USI0_USI +0x1808 (bits 3:0; sfr.c:980,6687);
+ * gates USI0 IPCLK +0x2030, PCLK +0x2034, RSTNSYNC +0x2084 (CG_VAL 21, MANUAL 20, AUTO 28; sfr.c:2745-2752,11954-11977);
+ * QCH_CON_USI0_USI_QCH +0x3038 (sfr.c:4066). USI mode: syscon 0x10C21000 + samsung,usi-offset 0 (captured DT l. 5367-5371,
+ * 16572-16586). SPI registers (s3c64xx, shim/touchprobe.h) are read only when the PCLK gate is on or under automatic gating
+ * (a clock-stopped block can stall the bus); TX/RX data (+0x18/+0x1C) are never read (a read pops the FIFO). */
+#define SS_CMU	0x10C00000UL
+#define SS_SPI	0x10D10000UL
+#define SS_USIM	0x10C21000UL
+
+static void spi_state(void)
+{
+	static const uint32_t cmu[] = { 0x620, 0x624, 0x1808, 0x2030, 0x2034, 0x2084, 0x3038 };
+	uint32_t v, pclk = 0;
+
+	for (unsigned i = 0; i < sizeof cmu / sizeof cmu[0]; i++) {
+		v = 0xdeadbeefu;
+		con_hex2(try_read32(SS_CMU + cmu[i], &v) ? "SPISTATE cmu" : "SPISTATE cmu FAULT", "off=", cmu[i], "val=", v);
+		if (cmu[i] == 0x2034)
+			pclk = v;
+	}
+	v = 0xdeadbeefu;
+	con_hex2(try_read32(SS_USIM, &v) ? "SPISTATE usi" : "SPISTATE usi FAULT", "mode@", (uint32_t)SS_USIM, "=", v);
+	if (!(pclk & ((1u << 21) | (1u << 28))) || pclk == 0xdeadbeefu) {
+		con_str("SPISTATE", "PCLK gate off and not automatic: SPI registers not read");
+		con_str("SPISTATE", "done");
+		return;
+	}
+	static const uint32_t spi[] = { 0x00, 0x04, 0x08, 0x0c, 0x10, 0x14, 0x20, 0x24, 0x28, 0x2c, 0xc0, 0xc4, 0xc8, 0xdc };
+	for (unsigned i = 0; i < sizeof spi / sizeof spi[0]; i++) {
+		v = 0xdeadbeefu;
+		con_hex2(try_read32(SS_SPI + spi[i], &v) ? "SPISTATE spi" : "SPISTATE spi FAULT", "off=", spi[i], "val=", v);
+	}
+	con_str("SPISTATE", "done");
+}
+#endif
+
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
@@ -1115,6 +1155,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(TOUCH_PINS) && SOC_GS201
 	touch_pins();
+#endif
+#if defined(SPI_STATE) && SOC_GS201
+	spi_state();
 #endif
 #if SOC_GS201
 	/* Read-only PMU probe for a later reset into fastboot (nothing is written). PMU base
