@@ -635,6 +635,9 @@ else
 	chk "acpm_xnu_host_test" $O/acpm_xnu_host_test
 	chk "hsi2c_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/hsi2c_host_test hsi2c_host_test.c
 	chk "hsi2c_host_test" $O/hsi2c_host_test
+	# pure polled USI-v2 UART + H4/HCI helpers for the cheetah BCM4389 Bluetooth link (UART18), against a simulated UART
+	chk "btuart_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/btuart_host_test btuart_host_test.c
+	chk "btuart_host_test" $O/btuart_host_test
 	# the XNU battery driver uses shim/hsi2c.h verbatim (xnu patch 0183 bsd/dev/sweet_hsi2c.h): the test above covers it only if identical
 	awk '$0=="+++ b/bsd/dev/sweet_hsi2c.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0183-cheetah-battery-max77759.patch > $O/sweet_hsi2c.h
 	chk "sweet_hsi2c.h == shim/hsi2c.h" cmp $O/sweet_hsi2c.h hsi2c.h

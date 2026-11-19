@@ -80,3 +80,19 @@ mode, GPIO power, clocks).
 - It is the APM's USI0 UART clock: DT `<0x74 0x0b>` = MUX_APM_FUNC and `<0x74 0x0e>` = DOUT_CLK_APM_USI0_UART (gs201.h:15-20).
 - CMU_APM 0x18000000: MUX 0x1000 (OSCCLK_APM / FUNCSRC / PAD), FUNCSRC 0x1004 (PLL_ALV 787 MHz /2 /4 /16), DIV 0x180c.
 - These are read in the next probe (WLBT_STATE with cmu_apm).
+
+**UART18 clock, measured** (*observed on hardware*, `logs/cycle-20261119T194647Z.log`, CMU_APM 0x18000000):
+
+| Register | Offset | Value | Decoded |
+|---|---|---|---|
+| MUX APM_FUNC | 0x1000 | 0x1 | FUNCSRC |
+| FUNCSRC | 0x1004 | 0x0 | PLL_ALV_DIV2 |
+| GATE APM_FUNC | 0x2084 | 0x00200000 | CG_VAL set, auto |
+| DIV USI0_UART | 0x180c | 0x1 | DIVRATIO 1 → /2 |
+| IPCLK gate | 0x209c | 0x00200000 | on |
+| PCLK gate | 0x20a0 | 0x00200000 | on |
+| RSTNSYNC gate | 0x20f8 | 0x00200000 | on |
+| QCH | 0x3064 | 0x003F0002 | |
+
+So the UART clock is PLL_ALV 787 MHz (RS: FIXEDRATE, cmucal-node.c:3557) / 2 / 2 = **196.75 MHz**. The arithmetic is
+read from source plus the measured selects; the PLL rate itself is not measured.
