@@ -109,6 +109,8 @@ static volatile uint32_t irq_count, irq_other, irq_last;
 static volatile int irq_src;
 static volatile uint64_t cpu_report[NR_CPUS][7];
 static uint64_t now(void);
+
+
 static void delay_ms(unsigned ms);
 static uintptr_t find_gicr(void);
 

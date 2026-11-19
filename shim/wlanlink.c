@@ -93,6 +93,9 @@ static void emit(char *buf, unsigned pos)
 		pos = RAMLOG_LINE_MAX - 1;
 	buf[pos] = 0;
 	con_str("WLAN", buf);
+#ifdef WLAN_LINK_SLOWLOG
+	wait_ticks(counter_freq() / 5);	/* diagnostic: let the USB console drain before the next bus access */
+#endif
 }
 
 /* "LINK <pfx><nn> <what>" with an optional "row=<i>" and "rd=0x.." tail */
