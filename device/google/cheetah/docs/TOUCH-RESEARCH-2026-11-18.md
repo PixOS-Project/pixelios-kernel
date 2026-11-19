@@ -669,3 +669,14 @@ Heat-map reports 0xC3 (len ~0x76-0x8C) also arrive by default; a driver can igno
 
 Next: an XNU driver that does steps 2-4 (or inherits them from the shim), parses 0x11 with this layout (better: parses the
 config it reads at start-up) and feeds SweetHIDTouch.
+
+## Touch works in iOS (*observed on hardware* 2026-11-19, kernel with patch 0179 at 51233cc, `logs/cycle-20261119T092149Z.log`, userdata re-flashed)
+
+Boot-args as SESSION-2026-11-18 plus `sweetwdt_stop=1800 sweettouchlog=40`. Kernel lines:
+`SWEET TOUCH: identify v1 mode 1 "S3908GA1B0-15.0"`, `max 1439 x 3119, 10 objects, report config 128 bytes`,
+`SWEET HID: touch panel 1440x3120 -> logical 1125x2436, offset -157,-342`. On the lock screen the user reported "touch reagiert";
+the log shows taps as clean down/up pairs and a swipe up from the bottom starting at 830,2750 flagged `edge`, then ~10 px steps
+upwards, no read errors.
+
+The first kernel (60c8dfe, `logs/cycle-20261119T090942Z.log`) read the identify payload as all 0xFF: there was no turnaround between
+the header and the continued read (the shim had 1 ms). 51233cc waits 1 ms there.
