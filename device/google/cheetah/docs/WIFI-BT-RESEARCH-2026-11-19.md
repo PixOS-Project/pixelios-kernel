@@ -253,3 +253,21 @@ Summary `reached=S07 stopped=none restore=ok`. iOS booted normally afterwards.
   0x1153ccff. That is the same firmware the bluejay XNU path pins in 0128. The copy is kept in
   `~/pixelios-artifacts/cheetah-fw` (outside git).
 - **`aoc.bin`** is not in vendor.img; only `etc/aoc/*.dat` is there.
+
+**Steps 19 / 23 / 27** (*observed on hardware* 2026-11-19, `logs/cycle-20261119T211341Z.log`, `-212724Z.log`,
+`-214112Z.log`). Every run ended `stopped=none restore=ok`, and iOS booted normally after each.
+
+| Step | Result | Read-back |
+|---|---|---|
+| S19 | PHY configured; the 6 PMA reset-value gates passed | 0xA5A5144D |
+| S23 | **Link up** (LTSSM 0x11 = L0, as on bluejay) | 0x0300A711 |
+| S24 | Link report | ends 0x03009511 |
+| S25 | iATU region-0 reset values gated and held | |
+| S26 | CFG0 outbound; endpoint ID word **0x444114E4** (vendor 14E4, device 4441), class word 0x02800003 | |
+| S27 | Endpoint config dump (63 rows) | |
+
+S27 detail: BAR0/BAR2 = 0x4 (64-bit memory BARs, unassigned), subsystem **0x4389 / 0x14E4**, capability chain starting at
+0x48 (0x58, 0x68, 0xAC follow). These are the same values as bluejay's A5.
+
+So cheetah has reached the bluejay A1-A5 milestones. Next is A6 (BAR assignment, first CFG writes) and the firmware path
+of patches 0121-0132 (re-checked against gs201: the firmware pin is identical).
