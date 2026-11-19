@@ -593,3 +593,15 @@ writes each (4-word slot, front, doorbell, reply rear, INTCR0), queues empty bef
 So ABL leaves both touch supplies at the cheetah voltages. LDO26M is in mode 2, not Linux's initial mode 3 (ON); with the
 SoC running PWREN_MIF is asserted, so the rail should be on (*guess*: not measured at the rail). Touch bring-up needs no PMIC
 write; if the IC stays silent after reset, LDO26M mode 2 is the first suspect.
+
+## Bank offsets confirmed from source (*read from source*, 2026-11-19)
+
+google-modules/soc/gs `057ab18a` `drivers/pinctrl/gs/pinctrl-gs201.c`: FAR_ALIVE gpa6 0x0 / **gpa7 0x20** / gpa8 0x40 / gpa11 0x60
+(l. 85-90); ALIVE gpa0..gpa5 0x0..0xa0, gpa9 0xc0, gpa10 0xe0 (l. 74-81); PERIC1 **gpp20 0x0** / gpp21 0x20 / gpp22 0x40 / **gpp23 0x60**
+(l. 130-137); gph0 0x0 / **gph1 0x20** (l. 142-143). Register layout: bank_type_7 (gpa) CON/DAT/PUD/DRV at 0/4/8/0xC, bank_type_6
+(gpp, gph) adds CONPDN 0x10 / PUDPDN 0x14 (l. 59-70). This replaces the "numeric order" guess above: the addresses used in the
+pin survey and ACPM_PROBE were right.
+
+Linux pin states for touch (captured DT): `spi0-bus` gpp20-0..2 function 3, pud 0 (l. 10085-10090); `ts_spi_cs_active` gpp20-3
+function 1 (GPIO output, CS active low), pud 0 (l. 10325-10331); `ap2aoc-spi-sel` gph1-0 pud 0, no function (driven as GPIO,
+l. 14355-14361); `ts-reset` gpp23-2 pud 0 (l. 10460).
