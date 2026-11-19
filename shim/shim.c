@@ -1378,31 +1378,35 @@ static void tr_pet(void)
 static void tr_query(uint8_t cmd, const char *name)
 {
 	uint8_t buf[TR_MAX];
-	unsigned code = 0, len = 0;
+	unsigned code = 0, len = 0, skipped = 0;
 	uint64_t f = counter_freq(), t0;
 
 	if (tr_cmd(cmd)) {
 		con_str("TOUCHREP cmd write failed", name);
 		return;
 	}
+	/* wait for the response (a status code < 0x10), skipping reports, up to CMD_RESPONSE_TIMEOUT_MS 3000 (TOUCH-RESEARCH 1.8) */
 	t0 = now();
-	while (!tr_attn() && (now() - t0) * 1000u / f < 500u)
-		;
-	for (unsigned tries = 0; tries < 4; tries++) {		/* skip a pending non-response report, take the response */
+	while ((now() - t0) * 1000u / f < 3000u) {
+		if (!tr_attn()) {
+			wait_ticks(f / 2000u + 1u);
+			continue;
+		}
 		int e = tr_read(buf, &code, &len);
-		con_hex2("TOUCHREP resp", "code=", code, "len=", len);
 		if (e) {
-			con_hex2("TOUCHREP read error", "e=", (uint32_t)e, "", 0);
+			con_hex2("TOUCHREP read error", "e=", (uint32_t)e, "code=", code);
 			return;
 		}
-		if (code < 0x10u) {					/* status codes are < 0x10 (TOUCH-RESEARCH status table) */
-			ts_print(name, buf + 2, len > 96u ? 96u : len);
-			return;
+		if (code >= 0x10u) {
+			skipped++;
+			continue;
 		}
-		t0 = now();
-		while (!tr_attn() && (now() - t0) * 1000u / f < 200u)
-			;
+		con_hex2("TOUCHREP resp", "status=", code, "len=", len);
+		con_hex2("TOUCHREP resp", "skipped_reports=", skipped, "ms=", (uint32_t)((now() - t0) * 1000u / f));
+		ts_print(name, buf + 2, len > 96u ? 96u : len);
+		return;
 	}
+	con_hex2("TOUCHREP no response", "cmd=", cmd, "skipped=", skipped);
 }
 
 static void touch_reports(void)
@@ -1439,8 +1443,11 @@ static void touch_reports(void)
 			}
 		} else {
 			nother++;
-			if (nother < 8u)
+			if (nother < 8u) {
 				con_hex2("TOUCHREP other", "code=", code, "len=", len);
+				if (code < 0x10u)
+					ts_print("TOUCHREP other", buf + 2, len > 64u ? 64u : len);
+			}
 		}
 	}
 	con_hex2("TOUCHREP total", "touch=", n11, "other=", nother);
