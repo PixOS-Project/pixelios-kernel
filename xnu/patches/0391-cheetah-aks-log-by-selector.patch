@@ -8,10 +8,24 @@ the line ("sel 17 call 12045"). No reply, limit or kill decision changes.
 
 Ported onto main as 0391 (2026-11-20) from wip/cheetah-usb-wdt 0158: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Per-selector bound on gs201 only; other boards log every call as on main.
 
+Regenerated 2026-11-20 (build fix): the declaration moved to file scope with C linkage
+(`extern "C" int sweet_is_gs201(void);`); an `extern "C"` inside the function body is
+ill-formed, and a plain `extern int` there gave a C++-mangled reference that the linker
+could not resolve (SweetKeyStore.cpo: undefined sweet_is_gs201).
+
 diff --git a/iokit/Kernel/arm/SweetKeyStore.cpp b/iokit/Kernel/arm/SweetKeyStore.cpp
 --- a/iokit/Kernel/arm/SweetKeyStore.cpp
 +++ b/iokit/Kernel/arm/SweetKeyStore.cpp
-@@ -360,35 +360,33 @@ AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -25,6 +25,8 @@
+ #include <libkern/c++/OSString.h>
+ #include <sys/proc.h>
+ 
++extern "C" int sweet_is_gs201(void);        /* osfmk/arm64/sweet_early.c: C linkage, this file is C++ */
++
+ /* libaks selectors (AppleKeyStore.framework, iOS 16.7). */
+ enum {
+ 	kAKSOpen             = 0,
+@@ -360,35 +362,32 @@ AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  	}
  
  	/*
@@ -26,7 +40,6 @@ diff --git a/iokit/Kernel/arm/SweetKeyStore.cpp b/iokit/Kernel/arm/SweetKeyStore
 +	 * are logged, then only every 5000th with the running count, so the rate stays visible
 +	 * and the ring stays readable. gs201 (cheetah) only; other boards log every call as before.
  	 */
-+	extern int sweet_is_gs201(void);        /* osfmk/arm64/sweet_early.c */
  	char name[32];
 -	proc_selfname(name, sizeof(name));
 -	static struct {
