@@ -2243,7 +2243,7 @@ diff --git a/bsd/dev/sweet_wlan_wr.h b/bsd/dev/sweet_wlan_wr.h
  	}
 diff --git a/bsd/dev/sweet_wlan_g2.h b/bsd/dev/sweet_wlan_g2.h
 new file mode 100644
-index 00000000..c67be92e
+index 00000000..2420c409
 --- /dev/null
 +++ b/bsd/dev/sweet_wlan_g2.h
 @@ -0,0 +1,3844 @@
@@ -2352,7 +2352,7 @@ index 00000000..c67be92e
 +#define SWG_E_SYNC       0x1234u        /* escan sync_id [src BW bwfm.c:2229 (0x1234); 108 s.4 step 5] */
 +#define SWG_E_BATCH      16u            /* ring-2 items judged per batch: more than 8 event buffers + ack + completion + one DS request can ever be pending [decision] */
 +#define SWG_E_CLMCHUNK   1400u          /* L22c (T-0f36): bytes of CLM per clmload request, MAX_CHUNK_LEN [src 108 s.9.1: LC fwil_types.h:185, BW bwfmreg.h:795] */
-+#define SWG_E_CLMMAX     12u            /* L22c: chunks at most (the packed blob 15,932 B = 11 x 1400 + 532 is 12); more is a STOP, the glue list has no more [src 108 s.9.1] */
++#define SWG_E_CLMMAX     14u            /* L22c: chunks at most (bluejay's packed blob 15,932 B = 12; cheetah's 18,348 B = 14, patch 0421); more is a STOP, the glue list has no more [src 108 s.9.1] */
 +#define SWG_E_MAX_CLM    48u            /* L22c: event items consumed per boot at most under sweetwlan=24. The 12 chunks + clmload_status + country add 14 requests = 28 ring-0 items; 97 - (64 - 48) + 28 + 12 DS items = 121 < 128 (ring-0 depth), the 64 of the other levels would reach 137 and hit the ring-0 post guard (a hard STOP) [computed]. L24 (T-857c review F4): at the event cap's maximum (npartial 45) L24 ends at ring-0 index 124 with 6 commands and 126 with 7; an 8th command would reach 128 and hit the guard [observed, host probe] */
 +#define SWG_E_PAYW       355u           /* words of the payload shadow: the longest payload is a clmload chunk, 8 ("clmload" NUL) + 12 (wl_dload_data header) + 1400 = 1420 B = 355 words (L22c); before it the escan: 86 B = 22 words, 102 B = 26 words at sweetwlan=24 (T-0fdd) [src 108 s.9.1] */
 +#define SWG_J_BUDGET_MS  10000u         /* L24: the wait for the join events SET_SSID and LINK [decision, TRANSPORT block s.2: no source; the scan budget SWG_E_BUDGET_MS is 8000] */
