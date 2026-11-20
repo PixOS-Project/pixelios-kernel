@@ -1,7 +1,13 @@
 # Pixel 7 Pro (cheetah) port status
 
 Target: `fastboot boot` the PixOS shim on cheetah, then give XNU the same kind of machine the Pixel 6a
-gets. Everything below is *read from source*; no value has been measured on the phone yet.
+gets.
+
+**State 2026-11-20:** iOS boots on cheetah and the UI works - panel, touch, battery, power and volume
+keys (*observed on hardware*, session 2026-11-18 and patches 0179-0183); Bluetooth answers
+`HCI_Reset`/`Read_Local_Version` over UART18 (*observed*); Wi-Fi reached the BCM4389 firmware under XNU
+on the old branch and now moves onto main's Wi-Fi stack (`docs/ON-MAIN-2026-11-20.md`). The port table
+below is the original Phase-0 record; the 2026-11-19/20 topic docs supersede the open items.
 
 ## Where the data came from
 
@@ -34,9 +40,12 @@ gets. Everything below is *read from source*; no value has been measured on the 
 2. ~~**live memory map / carve-outs**~~ - **measured.** The probe printed all six /memory banks and all 43
    reserved-memory children. `board.json` now carries `xnu_ram = 0x880000000 + 0x13E000000` (4.97 GiB): the
    contiguous free part of the high bank below the first carve-out (faceauth_tpu at 0x9be800000).
-3. **UFS cold re-init** - `soc/google/gs201/shim` refuses; the 38.4 MHz tables and sequence are not
-   ported (see `soc/google/gs201/docs/gs201-facts.md`).
-4. **ACPM/PMIC, WLAN, GPU, touch, keys, userdata size** - not read for gs201. Do not copy bluejay's.
+3. ~~**UFS cold re-init**~~ - **ported** (patches 0371/0372, the 38.4 MHz PHY tables in
+   `soc/google/gs201/shim/ufsphy_tables.h`); the iOS root mounts from `userdata` (*observed on hardware*).
+4. ~~**ACPM/PMIC, WLAN, GPU, touch, keys, userdata size**~~ - ACPM rails, the MAX77759 battery/charger,
+   the power key, touch and the volume keys are read/observed (*observed on hardware*, patches 0182/0183,
+   0179); Wi-Fi and BT have their own docs (`WIFI-BT-RESEARCH-2026-11-19.md`, `ON-MAIN-2026-11-20.md`);
+   the GPU is still research only (gs101 results, nothing on gs201).
 
 ## Phase 1 progress (2026-10-30, observed on hardware)
 
