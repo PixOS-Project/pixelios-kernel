@@ -1377,6 +1377,43 @@ restore:
 }
 #endif
 
+#if defined(WLAN_DMA_STATE) && SOC_GS201
+/* Wi-Fi DMA path, READ-ONLY (docs/research/44-cheetah-pcie-dma-and-msgbuf.md section 2): with the PCIe1 link held up, read the PCIe
+ * SysMMU sysmmu@145C0000 (iommu-whi.h:94-139), the HSI2 S2MPU s2mpu_hsi2@145E0000 (kvm_s2mpu.h / s2mpu-regs.h; L1 attr of GB 34..38 =
+ * the XNU RAM, VID 0..7), sysreg HSI2 +0x730, and the root port Command (DBI 0x14800000 +0x04) and +0x8E8. Guarded reads only;
+ * flush / select / invalidation ranges are never touched. */
+static void wlan_dma_state(void)
+{
+	static const uint32_t mmu[] = { 0x000, 0x004, 0x008, 0x030, 0x034, 0x038, 0x060, 0x070, 0x078, 0x080, 0x088,
+					0x8000, 0x8004, 0x800C, 0x9000, 0x9004, 0x900C };
+	static const uint32_t s2[] = { 0x000, 0x004, 0x010, 0x060, 0x064, 0x068, 0x100, 0x104, 0x2000 };
+	uint32_t v;
+
+	for (unsigned i = 0; i < sizeof mmu / sizeof mmu[0]; i++) {
+		v = 0xdeadbeefu;
+		con_hex2(try_read32(0x145C0000UL + mmu[i], &v) ? "DMA sysmmu" : "DMA sysmmu FAULT", "off=", mmu[i], "val=", v);
+	}
+	for (unsigned i = 0; i < sizeof s2 / sizeof s2[0]; i++) {
+		v = 0xdeadbeefu;
+		con_hex2(try_read32(0x145E0000UL + s2[i], &v) ? "DMA s2mpu" : "DMA s2mpu FAULT", "off=", s2[i], "val=", v);
+	}
+	for (unsigned vid = 0; vid < 8; vid++)
+		for (unsigned gb = 34; gb <= 38; gb++) {
+			uint32_t off = 0x4004u + vid * 0x200u + gb * 8u;
+			v = 0xdeadbeefu;
+			(void)try_read32(0x145E0000UL + off, &v);
+			con_hex2("DMA s2mpu l1attr", "vid/gb=", vid << 8 | gb, "val=", v);
+		}
+	v = 0xdeadbeefu;
+	con_hex2(try_read32(0x14420730UL, &v) ? "DMA sysreg" : "DMA sysreg FAULT", "off=", 0x730u, "val=", v);
+	v = 0xdeadbeefu;
+	con_hex2(try_read32(0x14800004UL, &v) ? "DMA rc" : "DMA rc FAULT", "cmd@4=", 0x4u, "val=", v);
+	v = 0xdeadbeefu;
+	con_hex2(try_read32(0x148008E8UL, &v) ? "DMA rc" : "DMA rc FAULT", "off=", 0x8E8u, "val=", v);
+	con_str("DMA", "done");
+}
+#endif
+
 #if defined(BATT_READ) && SOC_GS201
 /* Battery step 3 (gs201, WRITES the HSI2C controller only): register READS from the MAX77759 on hsi2c@10D60000 through shim/hsi2c.h
  * (the exynos5 polled sequence, host-tested). The controller is used in the state ABL leaves (I2C_STATE, observed 2026-11-19) and
@@ -2104,6 +2141,10 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	con_str("SECTION", "WLAN link hold");
 	wlan_hold_rc = wlan_link_hold(&wlan_held);
 	pstore_save();
+#endif
+#if defined(WLAN_DMA_STATE) && SOC_GS201 && defined(WLAN_HOLD)
+	if (wlan_hold_rc == 0)
+		wlan_dma_state();	/* read-only, link held up */
 #endif
 	{
 		const char *why = loader_boot(dtb);

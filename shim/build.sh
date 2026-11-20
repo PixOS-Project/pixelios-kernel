@@ -264,6 +264,9 @@ fi
 if [ -n "${WLAN_LINK_SLOWLOG:-}" ]; then
 	CFLAGS="$CFLAGS -DWLAN_LINK_SLOWLOG"	# diagnostic: 200 ms after every LINK line and a P line before every row from S33 on (find the row a hang is in)
 fi
+if [ -n "${WLAN_DMA_STATE:-}" ]; then
+	CFLAGS="$CFLAGS -DWLAN_DMA_STATE"	# gs201 + --wlan-hold: read-only dump of the PCIe SysMMU, HSI2 S2MPU, root port Command (shim.c wlan_dma_state, docs/research/44)
+fi
 if [ -n "${WLBT_STATE:-}" ]; then
 	CFLAGS="$CFLAGS -DWLBT_STATE"	# gs201: read-only dump of the BCM4389 Wi-Fi/BT GPIOs, USI18 mode, UART18, PCIe PHY isolation word (shim.c wlbt_state)
 fi
