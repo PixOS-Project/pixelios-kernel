@@ -617,10 +617,12 @@ sweetwdtabort	patch:0333
 sweetwdtparkfail	patch:0333
 sweetwifiirq	patch:0347
 sweetwlan	patch:0124
+sweetwlanflow	patch:0424
 sweetwlanka	patch:0313
 sweetwlankeep	patch:0268
 sweetwlanmac	patch:0174
 sweetwlanrxpost	patch:0357
+sweetwlantxage	patch:0424
 syscall_rejection_mode	xnu
 task_exc_guard_default	xnu
 task_iomon_interval_secs	xnu
