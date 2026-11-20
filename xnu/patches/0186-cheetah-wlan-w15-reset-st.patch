@@ -1,0 +1,24 @@
+cheetah wifi: W15 logs a nonzero CA7 RESET_ST after the release instead of stopping
+
+DHD reads RESET_ST only before its core-reset writes (aiutils.c:1253-1299), never after the final IOCTL. On cheetah the
+CA7 wrapper read RESET_ST 0x1 right after the W15 release (observed 2026-11-20, logs/cycle-20261120T003325Z.log) with
+IOCTL 0x1 and RESET_CTL 0 exactly as DHD leaves them, and level 7 stopped there. For row W15 only, that word is now
+logged and the run continues to W16 (whose shared-address poll shows whether the firmware runs). W4/W6 keep the
+strict check, so levels 1-6 (bluejay and cheetah) are unchanged. Hardware-writing path, unreviewed: local wip only.
+
+--- a/bsd/dev/sweet_wlan_wr.h
++++ b/bsd/dev/sweet_wlan_wr.h
+@@ -984,6 +984,13 @@
+ 	SWW_RD(x, SWW_BAR0, win, SWL_AGENT_RESET_CTL, ctl);
+ 	SWW_RD(x, SWW_BAR0, win, SWL_AGENT_RESET_ST, st);
+ 	printf("SWEET WLAN: W%u wrapper %#x after reset: ioctl %#x reset_ctl %#x reset_st %#x\n", x->row, win, io, ctl, st);
++	/* Patch 0186: DHD checks RESET_ST only BEFORE its writes (aiutils.c:1253-1299), never after the final IOCTL; on cheetah the CA7 wrapper read
++	 * RESET_ST 0x1 right after the W15 release (observed 2026-11-20, logs/cycle-20261120T003325Z.log) with IOCTL 0x1 / RESET_CTL 0 as DHD leaves them.
++	 * For W15 only that word is logged, not a stop; W16 then shows whether the firmware runs. W4/W6 (bluejay and cheetah) keep the strict check. */
++	if (x->row == 15 && st != 0 && (io & SWW_IOCTL_MASK) == end && (ctl & 1u) == 0) {
++		printf("SWEET WLAN: W15 CA7 RESET_ST %#x after the release (not checked by DHD), continuing\n", st);
++		st = 0;
++	}
+ 	if ((io & SWW_IOCTL_MASK) != end || (ctl & 1u) != 0 || st != 0) {
+ 		return swl_stop(x, SWW_E_STATE);
+ 	}
