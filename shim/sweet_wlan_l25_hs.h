@@ -826,7 +826,7 @@ swl25_go(struct swg_wx *x, unsigned lv, struct swl25h *h)
 {
 	const struct swl25_cfg *c = x->l25c;
 	uint8_t mac[6], aa[6];
-	int ex;
+	int ex, aa_fw = 0;
 
 	if (c == NULL) {
 		return swl25_gap(x, "L25 not run: no join context (the glue delivers no station MAC, BSSID, PMK, RSNE or addresses yet)");
@@ -858,10 +858,13 @@ swl25_go(struct swg_wx *x, unsigned lv, struct swl25h *h)
 				    rsp[0], rsp[1], rsp[2], rsp[3], rsp[4], rsp[5], aa[0], aa[1], aa[2], aa[3], aa[4], aa[5]);
 			}
 			memcpy(aa, rsp, 6);
+			aa_fw = 1;
 		} else {
 			swl_gap("l25", "WLC_GET_BSSID failed; the scan record's BSSID is used (a second AP BSSID would break the PTK)", "high");
 		}
 	}
+	memcpy(x->aa, aa, 6);
+	x->aa_set = (uint8_t)aa_fw;        /* patch 0421: the glue's L25 judge follows this value (the flow create must work with the real AP) */
 	if ((swl25_probe_arm & 1u) != 0u) {       /* LOWCLK B3 P1 (patch 0363): sweetprobe=1 only, once */
 		swl25_probe_arm &= ~1u;
 		ex = swl25_probe_wifi(x, "l25start");

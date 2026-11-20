@@ -1432,10 +1432,10 @@ index 00000000..eae652b2
 +#endif /* SWEET_WLAN_L25_H */
 diff --git a/bsd/dev/sweet_wlan_l25_hs.h b/bsd/dev/sweet_wlan_l25_hs.h
 new file mode 100644
-index 00000000..82c7b435
+index 00000000..67281503
 --- /dev/null
 +++ b/bsd/dev/sweet_wlan_l25_hs.h
-@@ -0,0 +1,2384 @@
+@@ -0,0 +1,2387 @@
 +/*
 + * L25 host 4-way and L26 ping of the W-D4e engine (T-38cc; SPEC-WIFI Part E TRANSPORT block s.2): the poll loop over rings 2/3/4, rx completions -> swdp_net_rx -> swj_rx (H6),
 + * M2/M4 as tx posts (H7), the key installs H8-H10 after M4 has left, then the static-IP ARP + ICMP echo run (DP13). Every bus store goes through swg_dp_exec (DP15) or swg_e_call(_secret).
@@ -2264,7 +2264,7 @@ index 00000000..82c7b435
 +{
 +	const struct swl25_cfg *c = x->l25c;
 +	uint8_t mac[6], aa[6];
-+	int ex;
++	int ex, aa_fw = 0;
 +
 +	if (c == NULL) {
 +		return swl25_gap(x, "L25 not run: no join context (the glue delivers no station MAC, BSSID, PMK, RSNE or addresses yet)");
@@ -2296,10 +2296,13 @@ index 00000000..82c7b435
 +				    rsp[0], rsp[1], rsp[2], rsp[3], rsp[4], rsp[5], aa[0], aa[1], aa[2], aa[3], aa[4], aa[5]);
 +			}
 +			memcpy(aa, rsp, 6);
++			aa_fw = 1;
 +		} else {
 +			swl_gap("l25", "WLC_GET_BSSID failed; the scan record's BSSID is used (a second AP BSSID would break the PTK)", "high");
 +		}
 +	}
++	memcpy(x->aa, aa, 6);
++	x->aa_set = (uint8_t)aa_fw;        /* patch 0421: the glue's L25 judge follows this value (the flow create must work with the real AP) */
 +	if ((swl25_probe_arm & 1u) != 0u) {       /* LOWCLK B3 P1 (patch 0363): sweetprobe=1 only, once */
 +		swl25_probe_arm &= ~1u;
 +		ex = swl25_probe_wifi(x, "l25start");

@@ -316,6 +316,8 @@ struct swg_wx {
 	int esec;                       /* L24: the payload being stored (and the shadow it replaces) carries a secret: its store lines print no value */
 	const struct swg_jcmd *jc; uint32_t njc;        /* L24: the join commands H1..H5 (swj_join_cmds output, built by the glue from the credentials blob), jc[0..njc) */
 	const struct swl25_cfg *l25c;   /* L25/L26 (sweet_wlan_l25.h): the join context the glue delivers (station MAC, AP BSSID, PMK, RSNE, addresses); NULL = L25 prints `WIFI GAP: L25 not run` and stops */
+	uint8_t aa[6];                  /* patch 0421 (cheetah): the BSSID the firmware ASSOCIATED to (WLC_GET_BSSID read in swl25_go); aa_set 0 = use the join cfg's BSSID */
+	uint8_t aa_set;
 	int (*bssget)(struct swg_wx *);        /* patch 0288: L25 hook (sweet_wlan_l25_glue.h swl25g_bss_info): the target record of a join whose AP the scan never saw, from WLC_GET_BSS_INFO; NULL = none */
 	int (*bssn)(struct swg_wx *, const struct swg_ev *, uint64_t, uint32_t, uint32_t); void *bssc;       /* L23 hook (sweet_wlan_l25_rsne.h, T-37d8): called with each parsed bss record (event buffer PA, record offset, bytes of the record); NULL = none */
 	/* patch 0292 (WIFI-COVERAGE D3/D4, Settings > Wi-Fi lists networks): the keep-phase scan (sweet_wlan_l25_hs.h swl25_sc_*). While sc_on is set, swg_ke_event hands the first bytes of every ESCAN_RESULT event of our sync id (status, the 12 B wl_escan_result header + the first
