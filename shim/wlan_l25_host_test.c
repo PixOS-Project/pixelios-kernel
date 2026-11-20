@@ -668,7 +668,7 @@ static void test_path(void)
 	D.drop_echo = 0x4u;                                                                                   /* the 3rd echo request is not answered */
 	rc = swl25_run(&x, 26u);
 	CHECK(rc == 0 && !x.d4dstop && D.ntx == 3u + SWL25_PINGS && D.badrx == 0u && x.d4dlv == 26u);
-	CHECK(LV.n == 3u && LV.shape_bad == 0u && swl25_H.live_ok == 0xFu && swl25_H.live_ssid_len == 3u && memcmp(swl25_H.live_ssid, "net", 3) == 0);    /* W-UI: the live link from the firmware */
+	CHECK(LV.n == 4u && LV.shape_bad == 0u && swl25_H.live_ok == 0xFu && swl25_H.live_ssid_len == 3u && memcmp(swl25_H.live_ssid, "net", 3) == 0);    /* W-UI: the live link from the firmware */
 	CHECK(memcmp(swl25_H.live_bssid, V_AA, 6) == 0 && swl25_H.live_chanspec == 0xE12Au && swl25_H.live_chan == 40u && swl25_H.live_rssi == -41);
 	CHECK(D.txl[0] == sizeof V_M2 && memcmp(D.txf[0], V_M2, sizeof V_M2) == 0);                           /* H7: M2 byte for byte (python reference) */
 	CHECK(D.txl[1] == sizeof V_M4 && memcmp(D.txf[1], V_M4, sizeof V_M4) == 0);                           /* M4 */
@@ -1061,7 +1061,7 @@ static void test_live(void)
 	CHECK((swl25_H.live_ok & 1u) == 0u && has("SSID element of the association request is empty"));
 	scen();                                                                                               /* L3: lv 25 reads nothing live */
 	rc = swl25_run(&x, 25u);
-	CHECK(rc == 0 && LV.n == 0u && (swl25_H.live_ok & 0xEu) == 0u);
+	CHECK(rc == 0 && LV.n == 1u && (swl25_H.live_ok & 0xEu) == 0u);       /* +1: the L25 pre-4-way WLC_GET_BSSID (patch 0422), not a live read */
 }
 
 #include "wlan_l25_host_rj.h"        /* patch 0282: the re-join state machine, the EAPOL hook and the kept secrets */
