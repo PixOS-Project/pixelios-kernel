@@ -1,0 +1,39 @@
+cheetah: keep main's Bluetooth transport off gs201
+
+main's Bluetooth stack is default-on (patch 0295) and its only backend is the gs101 UART16 with the gpp14-2 REG_ON pin
+(bsd/dev/sweet_bt_uart.c). With a /bluetooth node in the gs201 ADT (tools/mkadt.py) sweet_bt_init() attached that
+backend on cheetah: the first HCI read went to gs101 register addresses and took a kernel data abort (observed
+2026-11-20, log w7-20261120T105959Z, pc in sbu_k_rd). Cheetah's BT work is the shim's BT_HCI step over UART18 and is
+not ported to XNU yet.
+
+sweet_bt_init() now returns on gs201 with one `BT GAP` line before registering the controls or attaching the backend;
+bluejay and sweet are unchanged (sweet_is_gs201() is 0 there). No hardware access. Unreviewed.
+
+Written 2026-11-20 for the main merge (patch 0420).
+
+diff --git a/bsd/dev/sweet_bt.c b/bsd/dev/sweet_bt.c
+--- a/bsd/dev/sweet_bt.c
++++ b/bsd/dev/sweet_bt.c
+@@ -37,6 +37,8 @@
+ 
+ #include "sweet_bt.h"   /* struct sweet_bt_ops (the backend contract), sweet_bt_set_ops, sweet_bt_rx, sweet_bt_uart_attach */
+ 
++extern int sweet_is_gs201(void);        /* osfmk/arm64/sweet_early.c: the gs201 (cheetah) gate */
++
+ enum { G_CONNECT, G_BUSY, G_SETA, G_GETA, G_OPT, G_TX, G_CTS, G_IOCTL, G_SW, G_BADLEN, G_RX, G_N };
+ 
+ static struct {
+@@ -325,6 +327,13 @@
+ 		return;
+ 	}
+ 	sbt.started = true;
++	/* Patch 0420 (cheetah, gs201): the only backend is the gs101 UART16 (bsd/dev/sweet_bt_uart.c), and the gs201 one
++	 * is not ported (UART18, its own clock and pins). Attaching it on gs201 programmed gs101 addresses and took a
++	 * kernel data abort in the first HCI read (observed 2026-11-20, log w7-20261120T105959Z). Leave /bluetooth unused. */
++	if (sweet_is_gs201()) {
++		printf("BT GAP: Bluetooth transport is the gs101 UART16; not ported on gs201 (cheetah), not registering\n");
++		return;
++	}
+ 	if (SecureDTLookupEntry(NULL, "/bluetooth", &node) != kSuccess) {
+ 		printf("BT GAP: node-bluetooth no /bluetooth ADT node; BT transport (kctl, /dev/bt*) not registered\n");
+ 		return;
