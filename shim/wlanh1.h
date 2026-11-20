@@ -59,6 +59,7 @@ void wlan_h1_run(void);
  */
 static inline void wlan_h1_after_hold(int32_t hold_rc)
 {
+#if SOC_GS101
 	pstore_save();
 	if (hold_rc == 0) {
 		con_str("SECTION", "WLAN h1");
@@ -68,6 +69,12 @@ static inline void wlan_h1_after_hold(int32_t hold_rc)
 	} else {
 		con_hex("WIFI GAP: h1 skipped, wlan_link_hold rc (0=held)", (uint32_t)hold_rc);
 	}
+#else
+	/* gs201 (cheetah): the H1 probe needs the gs101 HSI2 S2MPU/SSMT/DBI words, which this board config does
+	 * not carry; the gs201 SysMMU/S2MPU state was measured read-only by WLAN_DMA_STATE (research 44). */
+	(void)hold_rc;
+	con_str("WIFI GAP: h1", "S2MPU/SSMT/DBI probe is gs101 only; skipped on this SoC");
+#endif
 }
 
 /* Fault-guarded 32-bit MMIO read (shim.c; host tests substitute a fake window). */
