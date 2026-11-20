@@ -3252,7 +3252,7 @@ swg_e(struct swg_wx *x, unsigned lv)
 	int ex;
 
 	x->elv = 21u;
-	x->emax = lv >= 24u ? SWG_E_MAX_CLM : SWG_E_MAX;
+	x->emax = lv >= 24u ? (SWG_E_MAX_CLM - (x->in.clmlen > 12u * SWG_E_CLMCHUNK ? 3u * ((((x->in.clmlen + SWG_E_CLMCHUNK - 1u) / SWG_E_CLMCHUNK)) - 12u) : 0u)) : SWG_E_MAX;
 	x->ncpl = 2u;           /* L18 and L20 completions */
 	memset(x->rpid, 0, sizeof x->rpid);
 	memset(x->epid, 0, sizeof x->epid);

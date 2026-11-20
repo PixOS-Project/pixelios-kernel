@@ -73,8 +73,8 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 +#define SW_G2K_E_WR     15      /* T-4a7f: the H2D-WR slot low half old -> old + 1 (< 128, upper half kept) over a complete expected event post for counter g2ev (all ten words read back, word 4 any of the 8 event buffers), g2ev < the event cap; the store does g2ev++ */
 +#define SW_G2_E_PAYW    355u    /* words of the payload shadow: the longest payload is a clmload chunk, 8 ("clmload" NUL) + 12 (wl_dload_data header) + 1400 = 1420 B = 355 words (L22c); before it the escan: 86 B = 22 words, 102 B = 26 words at sweetwlan=24 (T-0fdd) */
 +#define SW_G2_CLMCHUNK  1400u   /* L22c: bytes of CLM per clmload request (MAX_CHUNK_LEN), restated from the header (R107 #5) */
-+#define SW_G2_CLMMAX    12u     /* L22c: chunks at most (15,932 B = 11 x 1400 + 532 is 12) */
-+#define SW_G2_MAX   1816u
++#define SW_G2_CLMMAX    14u     /* L22c: chunks at most (bluejay 15,932 B = 12 chunks, cheetah 18,348 B = 14); every chunk past 12 costs 3 ring-0 items, taken off the event cap below (patch 0421, cheetah) */
++#define SW_G2_MAX   1872u
 +_Static_assert(SW_G2_MAX >= 180u + 14u * 12u + 11u + 10u * 12u + 14u + 12u + 11u + 12u + 24u + 8u * (44u + 24u + 44u) + SW_G2_CLMMAX * (1u + 12u + 12u) + 2u * (12u + 12u) + 5u + 5u, "SW_G2_MAX holds the 180 entries of level 20 (49 + 14 + 40 + 61 exact, 16 masked DS-round entries, 22b), the L21 posts (14 x 12), the L22 payload words (11) and requests + re-posts (10 x 12), the L23 payload words (14), the escan request (12), the event re-post entries (11, T-4a7f: 10 words + the commit, repeatable) and the L24 calls (8 x (44 payload words + request + re-post + 44 key-zeroing words), T-4a7f), the L22c chunks (12 x (1 BLOB entry + request + re-post)), clmload_status and country (request + re-post + at most 5 payload words each)");        /* W-D4e: stored in the static sw_hw (sweet_wlan_init), not on the kernel stack */
 +#define SW_G2_DS_MAX    4u       /* 22b review 0174-w-d4e-scan24-hwwrite-r1 F3a: the glue's own cap of extra DS rounds per boot (3 ring-0 items each), restated (R107 #5); equals the header's SWG_D4_DS_MAX (asserted below) */
 +_Static_assert(SW_G2_DS_MAX == SWG_D4_DS_MAX, "the glue cap of DS rounds equals the header's");
@@ -185,7 +185,7 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 +_Static_assert(SW_G2_E_NREP == SWG_E_MAX, "the glue cap of event re-posts equals the header's event cap");
 +#define SW_G2_E_NREP_CLM  48u           /* L22c: the event re-posts the E_WR entry allows under sweetwlan=24 (the shim caps events at SWG_E_MAX_CLM): 97 - (64 - 48) + 28 + 12 DS items = 121 < 128 ring-0 items */
 +_Static_assert(SW_G2_E_NREP_CLM == SWG_E_MAX_CLM, "the glue cap of event re-posts under sweetwlan=24 equals the header's");
-+#define SW_G2_E_CAP(h)  ((h)->g2clm != NULL ? SW_G2_E_NREP_CLM : SW_G2_E_NREP)      /* a checked CLM blob = the level-24 list: the lower cap */
++#define SW_G2_E_CAP(h)  ((h)->g2clm != NULL ? (SW_G2_E_NREP_CLM - ((h)->g2clmlen > 12u * SWG_E_CLMCHUNK ? 3u * ((((h)->g2clmlen + SWG_E_CLMCHUNK - 1u) / SWG_E_CLMCHUNK) - 12u) : 0u)) : SW_G2_E_NREP)      /* a checked CLM blob = the level-24 list: the lower cap, 3 less per chunk past 12 (cheetah 14 chunks: 42; bluejay 12: 48) */
 +#define SW_G2_E_BUFSZ     0x2000u       /* host_buf_len and the stride of the 8 response and 8 event buffers (SWD_RESPBUF_LEN, SWD_EVBUF_LEN) */
 +#define SW_G2_VERBIT    0x00010000u    /* W-D4e: the lowest bit of the version byte of an escan version word (2 = 0b10, 3 = 0b11): the only bit kind SW_G2K_VER leaves free */
 +
@@ -1066,7 +1066,7 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 +#define SW_G2_E_GET       262u          /* WLC_GET_VAR (WD:946) */
 +#define SW_G2_E_SET       263u          /* WLC_SET_VAR (WD:947) */
 +#define SW_G2_E_UP        2u            /* WLC_UP (WD:682) */
-+_Static_assert(SW_G2_E_RE0 + 4u + 2u + SW_G2_CLMMAX < SW_G2_E_EVID, "the response re-post ids of up to 12 + 6 requests stay below the event buffer ids");
++_Static_assert(SW_G2_E_RE0 + 4u + 2u + SW_G2_CLMMAX <= SW_G2_E_EVID, "the response re-post ids (12 + kq, kq < 4 + 2 + chunks) stay below the event buffer ids: the last one is 31 with 14 chunks, 32 is the first event id");
 +
 +/* an event buffer post (type 0x0D, the layout of the response post, MB:410-420) */
 +static void
@@ -2243,7 +2243,7 @@ diff --git a/bsd/dev/sweet_wlan_wr.h b/bsd/dev/sweet_wlan_wr.h
  	}
 diff --git a/bsd/dev/sweet_wlan_g2.h b/bsd/dev/sweet_wlan_g2.h
 new file mode 100644
-index 00000000..0e2bf7b7
+index 00000000..c67be92e
 --- /dev/null
 +++ b/bsd/dev/sweet_wlan_g2.h
 @@ -0,0 +1,3844 @@
@@ -5501,7 +5501,7 @@ index 00000000..0e2bf7b7
 +	int ex;
 +
 +	x->elv = 21u;
-+	x->emax = lv >= 24u ? SWG_E_MAX_CLM : SWG_E_MAX;
++	x->emax = lv >= 24u ? (SWG_E_MAX_CLM - (x->in.clmlen > 12u * SWG_E_CLMCHUNK ? 3u * ((((x->in.clmlen + SWG_E_CLMCHUNK - 1u) / SWG_E_CLMCHUNK)) - 12u) : 0u)) : SWG_E_MAX;
 +	x->ncpl = 2u;           /* L18 and L20 completions */
 +	memset(x->rpid, 0, sizeof x->rpid);
 +	memset(x->epid, 0, sizeof x->epid);
