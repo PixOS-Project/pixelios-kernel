@@ -1,0 +1,122 @@
+cheetah wlan: bound the tx path by age when the dongle reports no acks
+
+The BCM4389 on cheetah transmits every frame posted on the flow ring - the
+firmware's own counters say so (d_txframe == en0 tx_frames for every window,
+observed 2026-11-21, logs w27c/w27h) - but it returns neither a tx status nor
+the flow ring's H2D read index: ring 3 receives only the two L25 statuses and
+one more per boot, and the flow ring's read index stays at its hand-over value
+while the common rings' indexes advance normally.
+
+Both host books therefore stop after one lap: the 16 tx buffers are never
+freed (tx stops at exactly 16 frames) and the 64-item flow ring is declared
+full (tx stops at 63 once the buffers are freed).
+
+Two boot args bound the path instead, off by default:
+
+- sweetwlantxage=<ms>: a tx slot first seen in flight more than <ms> ago is
+  released (the counters above are the evidence that its frame is out).
+- sweetwlanflow=<n>: the flow ring is assumed to be <n> items behind, so it
+  stays open; the DP15 flow-ring full check is skipped while it is set
+  (sweet_wlan_g2d.h, SWG_DP_FLOW_ASSUME). Refused without the age-out: the
+  16-slot window is the real bound.
+
+With sweetwlantxage=50 sweetwlanflow=32 the link carries real traffic: DHCP
+lease, ARP, unicast DNS/TCP-sized frames, tx 3745 / rx 17938 frames in about
+two minutes, and a ping from a host on the same LAN is answered 4/4
+(192.168.0.x, log w27i).
+
+Not run on hardware with a board whose dongle does report the acks (bluejay is
+unchanged: both gates are off without the boot args). Root cause of the
+missing acks is open (see device/google/cheetah/docs/SESSION-2026-11-21.md).
+
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -2383,6 +2383,13 @@
+ 
+ static struct swg_bus sw_gb;            /* the engine's bus, static: it outlives the hook in the keep case */
+ static struct swg_wx sw_gx;             /* T-eabd: static, not on the kernel stack (4480 B frame of the L24 overflow, docs/reviews/T-ed1c-proof.md); zeroed by every hook call */
++/* 0424 (cheetah, boot args sweetwlantxage / sweetwlanflow): the dongle on this board transmits every posted frame (firmware
++ * counters, observed 2026-11-21) but reports neither a tx status nor the flow ring's read index. Both host books would stop after
++ * their first lap. The two gates below bound the tx path by time instead; they are off unless the boot args name them. */
++static uint32_t sw_tx_age_ms;           /* release a tx slot this many ms after it was first seen in flight (0 = off: only a tx status releases it) */
++static uint64_t sw_tx_seen[SWDP_NSLOT]; /* when a used tx slot was first seen used (0 = not used) */
++static uint32_t sw_tx_aged;             /* slots released by age */
++static uint32_t sw_flow_behind;         /* flow-ring items the dongle is assumed to be behind (0 = off: trust its read index) */
+ static struct en0 sw_keep_en;
+ static struct en0_live sw_keep_live;
+ 
+@@ -2969,6 +2976,27 @@
+ 	while (!sw_keep.go) {
+ 		delay_for_interval(10, 1000 * 1000);
+ 	}
++	{       /* 0424: see the sw_tx_age_ms comment. The flow window alone would be unsafe (it needs the age-out as its bound) */
++		uint32_t av = 0u;
++
++		if (PE_parse_boot_argn("sweetwlantxage", &av, sizeof av) && av != 0u)
++			sw_tx_age_ms = av;
++		if (PE_parse_boot_argn("sweetwlanflow", &av, sizeof av) && av != 0u) {
++			if (sw_tx_age_ms == 0u) {
++				swl_gap("keep", "sweetwlanflow without sweetwlantxage refused: the flow window needs the age-out as its bound", "high");
++				printf("WIFI GAP: keep: sweetwlanflow=%u ignored (arm sweetwlantxage too): the flow window needs the age-out as its bound\n", (unsigned)av);
++			} else {
++				sw_flow_behind = av;
++			}
++		}
++		if (sw_tx_age_ms != 0u) {
++			swl_gap("keep", "the dongle reports no tx status: tx slots are released by age, not by the firmware", "high");
++			printf("SWEET WLAN: tx status absent (measured 2026-11-21): a tx slot is released %u ms after it was posted, flow ring assumed %u items behind\n",
++			    (unsigned)sw_tx_age_ms, (unsigned)sw_flow_behind);
++			if (sw_flow_behind != 0u)
++				SWG_DP_FLOW_ASSUME(1u);
++		}
++	}
+ 	found = PE_parse_boot_argn(EN0_BOOTARG, sw_keep.bootarg, sizeof sw_keep.bootarg);
+ 	if (!found) {
+ 		swl_gap("keep", "pixos_en0_ip absent, en0 stays unaddressed", "medium");
+@@ -3027,6 +3055,37 @@
+ 			(void)swg_keep_r2(x);
+ 		}
+ 		got = en0_live_poll(e, b);
++		if (!x->stopped && !x->d4dstop && !b->dead) {       /* 0424: see the sw_tx_age_ms comment */
++			uint64_t tn = mach_absolute_time();
++
++			if (sw_tx_age_ms != 0u) {
++				uint64_t lim = 0u;
++				uint32_t si;
++
++				nanoseconds_to_absolutetime((uint64_t)sw_tx_age_ms * 1000000ull, &lim);
++				for (si = 0u; si < SWDP_NSLOT; si++) {
++					if (!e->txb.used[si]) {
++						sw_tx_seen[si] = 0u;
++						continue;
++					}
++					if (sw_tx_seen[si] == 0u) {
++						sw_tx_seen[si] = tn;
++						continue;
++					}
++					if (tn - sw_tx_seen[si] > lim) {
++						(void)swdp_book_done(&e->txb, SWDP_TX_RID + si, NULL);
++						sw_tx_seen[si] = 0u;
++						sw_tx_aged++;
++					}
++				}
++			}
++			if (sw_flow_behind != 0u && e->flow.ring.depth > sw_flow_behind + 1u && e->ifp != NULL) {
++				/* the dongle never moves the flow ring's read index (see above): assume it is `sw_flow_behind` items behind, so the
++				 * ring stays open, and post one frame per pass even when the stack's starter thread does not run */
++				e->flow.ring.rd = (e->flow.ring.wr + sw_flow_behind) % e->flow.ring.depth;
++				en0_start(e->ifp);
++			}
++		}
+ 		if (irq_on_pass) {
+ 			/* patch 0350: ring-2 items (WL_EVENTs, e.g. escan results) consumed by swg_keep_r2 in this pass are work too: without them a
+ 			 * scan with no data traffic looked like 64 idle entries and tripped c30stuck (B10c f012, resident-050206-b1, +21336 s) */
+@@ -3126,6 +3185,7 @@
+ 			l_pass = t_pass; l_link = swp_t_link; l_judge = swp_t_judge; l_cache = swp_t_cache; l_nlink = swp_n_link;
+ 			printf("SWEET WLAN: en0 poll alive polls=%u rx=%u tx=%u nquiet=%u gaps=%u r2=%u ev=%u ds=%u items=%u rx_drop=%u tx_drop=%u tx_blocked=%u tx_waits=%u kicks=%u dgaps=%u blk=%u blkw=%u plans=%u\n", polls, e->rx_frames,
+ 			       e->tx_frames, x->nquiet, swl_gap_tot + swl_gap_over, x->kr2n, x->kr2ev, x->kr2ds, items, e->rx_drop, e->tx_drop, e->tx_blocked, e->tx_waits, sw_keep.kicks, swl_dpg_tot, sw_g2_blk_n, sw_g2_blk_words, sw_plan_n);
++			printf("SWEET WLAN: en0 tx acks absent: slots released by age %u of %u (age %u ms, flow behind %u)\n", sw_tx_aged, e->tx_frames, (unsigned)sw_tx_age_ms, (unsigned)sw_flow_behind);
+ 			printf("SWEET WLAN: keep events decoded=%u undecoded=%u reposted=%u link=%s up_events_while_down=%u\n", x->kev_n, x->kev_gap, x->kev_rp, x->klink ? "DOWN" : "UP", x->kl_up_n);
+ 			printf("SWEET WLAN: keep rejoin state=%u armed=%u attempts=%u up=%u failed=%u eapol rx=%u tx=%u dropped=%u tx_failed=%u\n", (unsigned)x->rj_state, (unsigned)sw_rj.armed, sw_rj.n, sw_rj.n_up, sw_rj.n_fail, e->eapol_rx, e->eapol_tx, e->eapol_drop, e->eapol_txfail);
+ 			printf("SWEET WLAN: keep scan state=%u off=%u requests=%u started=%u done=%u timeout=%u link_lost=%u failed=%u refused=%u stray_events=%u\n", (unsigned)sw_sc.state, (unsigned)sw_sc.off, sw_sc.n_req, sw_sc.n_start, sw_sc.n_done, sw_sc.n_timeout, sw_sc.n_lost, sw_sc.n_failed, sw_sc.n_refused, x->sc_stray);
