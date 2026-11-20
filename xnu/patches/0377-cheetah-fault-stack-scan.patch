@@ -1,0 +1,54 @@
+Ported onto main as 0377 (2026-11-20) from wip/cheetah-usb-wdt 0142: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -470,6 +470,48 @@ panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss)
+ 
+ 	os_atomic_cmpxchg(&original_faulting_state, NULL, state, seq_cst);
+ 
++#if defined(SWEET)
++	/* BRING-UP (cheetah): panic_trap_to_debugger()'s stack scan starts at the
++	 * handler's own frame and therefore reports its own call chain. Walk the
++	 * *faulting* stack instead: state->fp is the frame pointer of the code that
++	 * faulted and each frame starts with (saved fp, saved lr). This is what found
++	 * the arm_init_cpu() debug print that killed every secondary core. Print through
++	 * PE_kputc, the only sink that gets through here. gs201 only. */
++	extern int sweet_is_gs201(void);        /* osfmk/arm64/sweet_early.c */
++	if (sweet_is_gs201()) {
++		uint64_t fp = state->fp;
++		int hits = 0;
++
++		for (const char *p = "\nSWEET FAULT STACK:"; *p; p++) {
++			PE_kputc(*p);
++		}
++		for (int depth = 0; depth < 32 && fp >= 0xfffffe0000000000ULL && hits < 16; depth++) {
++			uint64_t *frame = (uint64_t *)(uintptr_t)fp;
++			uint64_t lr;
++
++			if (!ml_validate_nofault((vm_offset_t)frame, 16)) {
++				break;
++			}
++			lr = frame[1];
++			if (lr >= 0xfffffe0007000000ULL && lr < 0xfffffe0009000000ULL) {
++				PE_kputc(' ');
++				PE_kputc('0');
++				PE_kputc('x');
++				for (int b = 60; b >= 0; b -= 4) {
++					int d = (int)((lr >> b) & 0xf);
++					PE_kputc((char)(d < 10 ? '0' + d : 'a' + d - 10));
++				}
++				hits++;
++			}
++			if (frame[0] <= fp) {
++				break;
++			}
++			fp = frame[0];
++		}
++		PE_kputc('\n');
++	}
++#endif
++
+ 	// rdar://80659177
+ 	// Read SoCD tracepoints up to twice — once the first time we call panic and
+ 	// another time if we encounter a nested panic after that.

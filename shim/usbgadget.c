@@ -18,10 +18,16 @@
 #include <stdint.h>
 
 #include "console.h"
+#include "usbprobe.h"
 #include "usbproto.h"
 #include "usbgadget.h"
 
-#define USBG_DWC3_BASE		0x11110000UL	/* usbprobe.c */
+/* The controller base is the board's (soc.json usb_base -> USB_BASE): gs101
+ * 0x11110000, gs201 0x11210000 (device/google/cheetah/hardware/
+ * kernel-devicetree.dts usb@11210000). It used to be a second hardcoded gs101
+ * copy here, so the gadget kept reading a foreign block after usbprobe.h was
+ * fixed. */
+#define USBG_DWC3_BASE		USBPROBE_DWC3_BASE
 
 /* Whitelist for w32(): the DWC3 device register window (stage-2 task). */
 #define USBG_DEP_LO		0xC800u	/* DEPCMD blocks of phys eps 0..3 */
@@ -1078,6 +1084,14 @@ size_t usbgadget_write(const char *buf, size_t len)
 	g.bulk_trb = (g.bulk_trb + 1) & (USBG_N_BULK_TRB - 1);
 	return len;
 }
+
+#if SOC_GS201
+int
+usbgadget_busy(void)
+{
+	return g.inited && !g.fault && g.bulk_busy;
+}
+#endif
 
 int usbgadget_ready(void)
 {

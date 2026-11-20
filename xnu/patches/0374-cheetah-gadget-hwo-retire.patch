@@ -1,0 +1,52 @@
+Ported onto main as 0374 (2026-11-20) from wip/cheetah-usb-wdt 0139: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -912,6 +912,7 @@ sg_busy(void)
+ }
+ 
+ static int sg_inflight;
++static unsigned int sg_inflight_trb;
+ static unsigned int sg_stuck;
+ 
+ /* Never wait here: kprintf runs with locks held (and in panic context), so a
+@@ -924,16 +925,27 @@ static unsigned int sg_stuck;
+ static int
+ sg_retire(void)
+ {
++	volatile uint32_t *t = (volatile uint32_t *)(sg_pool + SG_TRB_OFF + sg_inflight_trb * 16u);
+ 	uint32_t ev;
+ 
+ 	if (!sg_inflight) {
++		ev = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
++		if (ev) {
++			sg_wr(SG_GEVNTCOUNT, ev);
++		}
+ 		return 1;
+ 	}
+-	ev = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
+-	if (ev) {
+-		sg_wr(SG_GEVNTCOUNT, ev);
++	/* The controller clears HWO in the TRB once the host has taken the data and
++	 * the transfer is retired. That is the only reliable signal here: counting
++	 * events (which also carry ep0 and device events) reuses the DMA buffer while
++	 * a transfer is still pending and shreds the log. */
++	if ((t[3] & 1u) == 0) {
+ 		sg_inflight = 0;
+ 		sg_stuck = 0;
++		ev = sg_rd(SG_GEVNTCOUNT) & 0xffffu;
++		if (ev) {
++			sg_wr(SG_GEVNTCOUNT, ev);
++		}
+ 		return 1;
+ 	}
+ 	if (++sg_stuck >= 64) {
+@@ -962,6 +974,7 @@ sg_flush(void)
+ 	sg_ack_events();
+ 	dp = sg_pool + SG_DATA_OFF;
+ 	tp = sg_pool + SG_TRB_OFF + sg_trb * 16u;
++	sg_inflight_trb = sg_trb;
+ 	t = (volatile uint32_t *)tp;
+ 	t[0] = (uint32_t)dp;
+ 	t[1] = (uint32_t)(dp >> 32);

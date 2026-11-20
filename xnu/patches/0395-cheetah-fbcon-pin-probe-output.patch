@@ -1,0 +1,73 @@
+cheetah: pin the renderer probe's whole output, not just its last line
+
+Observed on hardware 2026-11-09: the launchd job and the /dev/console channel work - the
+pinned status slot showed "SWEETPROBE: done" - but a status slot only keeps the newest line,
+so the seven lines before it (dlopen results, MTLCreateSystemDefaultDevice, EAGLContext,
+initWithAPI:3) had scrolled out of the ring.
+
+The probe's lines now get their own append-only block of 8 below the crash block: the first
+eight "SWEETPROBE" lines of the boot are kept, so the whole output survives on the panel.
+Layout: 40 ring + 12 selector + 5 status + 15 crash + 8 probe = 80 of 97 rows on cheetah
+(and fbcon_glyph_at() still refuses to draw outside a shorter panel).
+
+Ported onto main as 0395 (2026-11-20) from wip/cheetah-usb-wdt 0162: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -999,7 +999,7 @@ static unsigned int fbcon_sel_n;
+ /* Status lines are pinned one slot per topic and always show the latest value: on a long
+  * unattended run the ring scrolls away within minutes, and these are the lines that say
+  * whether the UI still swaps frames and whether those frames are empty. */
+-#define FBCON_STAT_MAX 6
++#define FBCON_STAT_MAX 5
+ static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
+ static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
+ static const struct {
+@@ -1011,9 +1011,16 @@ static const struct {
+ 	{ "SWEET FB: swap", 14 },
+ 	{ "SWEET FB: AppleCLCD", 20 },
+ 	{ "SWEET JETSAM", 12 },
+-	{ "SWEETPROBE", 10 },
+ };
+ 
++/* The renderer probe prints a fixed set of lines once, early in the boot; the ring has
++ * scrolled past them long before anyone looks. Keep the first FBCON_PROBE_MAX of them:
++ * append-only, so the whole output survives, not just the last line. (fbcon_probe is the
++ * console's own probe routine, hence the _lines suffix.) */
++#define FBCON_PROBE_MAX 8
++static char fbcon_probe_lines[FBCON_PROBE_MAX][FBCON_LINE];
++static unsigned int fbcon_probe_lines_n;
++
+ static int
+ fbcon_stat_slot(const char *line, unsigned int len)
+ {
+@@ -1103,6 +1110,15 @@ sweet_fb_overlay(void)
+ 			    (unsigned char)line[col]);
+ 		}
+ 	}
++	for (unsigned int p = 0; p < fbcon_probe_lines_n; p++) {
++		const char *line = fbcon_probe_lines[p];
++
++		for (unsigned int col = 0; line[col] != 0 && col < fbcon_cols; col++) {
++			fbcon_glyph_at(col * 8 * FBCON_SCALE,
++			    (FBCON_RING + FBCON_SEL_MAX + FBCON_STAT_MAX + FBCON_CRASH_MAX + p) *
++			    16 * FBCON_SCALE, (unsigned char)line[col]);
++		}
++	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
+@@ -1150,6 +1166,12 @@ fbcon_transmit_data(uint8_t c)
+ 					fbcon_sel_n++;
+ 				}
+ 			}
++			if (fbcon_cur_len >= 10 && __builtin_memcmp(fbcon_cur, "SWEETPROBE", 10) == 0 &&
++			    fbcon_probe_lines_n < FBCON_PROBE_MAX) {
++				memcpy(fbcon_probe_lines[fbcon_probe_lines_n], fbcon_cur, fbcon_cur_len);
++				fbcon_probe_lines[fbcon_probe_lines_n][fbcon_cur_len] = 0;
++				fbcon_probe_lines_n++;
++			}
+ 			{
+ 				int slot = fbcon_stat_slot(fbcon_cur, fbcon_cur_len);
+ 

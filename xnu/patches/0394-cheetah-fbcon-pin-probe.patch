@@ -1,0 +1,30 @@
+cheetah: pin the SWEETPROBE lines in the panel overlay
+
+Observed on hardware 2026-11-09: the renderer probe's output is written early in the boot and
+the 40-line ring had long scrolled past it by the time the panel was photographed, so whether
+the probe ran at all could not be read. One extra status slot keeps the newest line with the
+"SWEETPROBE" prefix on the panel (73 of 97 rows pinned on cheetah, 73 of 75 on a 2400 px
+panel; fbcon_glyph_at() refuses to draw outside the panel).
+
+Ported onto main as 0394 (2026-11-20) from wip/cheetah-usb-wdt 0161: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -999,7 +999,7 @@ static unsigned int fbcon_sel_n;
+ /* Status lines are pinned one slot per topic and always show the latest value: on a long
+  * unattended run the ring scrolls away within minutes, and these are the lines that say
+  * whether the UI still swaps frames and whether those frames are empty. */
+-#define FBCON_STAT_MAX 5
++#define FBCON_STAT_MAX 6
+ static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
+ static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
+ static const struct {
+@@ -1011,6 +1011,7 @@ static const struct {
+ 	{ "SWEET FB: swap", 14 },
+ 	{ "SWEET FB: AppleCLCD", 20 },
+ 	{ "SWEET JETSAM", 12 },
++	{ "SWEETPROBE", 10 },
+ };
+ 
+ static int

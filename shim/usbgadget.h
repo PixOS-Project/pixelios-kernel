@@ -73,6 +73,11 @@ size_t usbgadget_write(const char *buf, size_t len);
 /* Streaming is possible: configured AND DTR set AND no fault. */
 int usbgadget_ready(void);
 
+/* Non-zero while a bulk IN transfer is still in flight (or the gadget faulted
+ * and will never drain). Callers that are about to stop polling - e.g. the
+ * handoff to a kernel - wait on this so the last console lines reach the host. */
+int usbgadget_busy(void);
+
 /* Halt the core (clear RUN_STOP, wait <= 500 ms) and make the gadget
  * inert. Call when the window ends. Safe if never initialised. */
 void usbgadget_stop(void);

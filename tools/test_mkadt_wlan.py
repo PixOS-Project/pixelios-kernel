@@ -153,6 +153,12 @@ class SweetWlanNode(unittest.TestCase):
         self.assertIsNone(wlan_node("sweet"))
         self.assertIsNone(wlan_node("bluejay", qemu=True))
 
+    def test_gs201_has_no_wlan_node_yet(self):
+        # the driver pins the gs101 values; gs201 (cheetah) gets neither /sweet-wlan nor the launchd wlan node until its Wi-Fi port
+        # (device/google/cheetah/docs/PORT-TO-MAIN-2026-11-20.md)
+        self.assertIsNone(wlan_node("cheetah"))
+        self.assertFalse(mkadt.wlan_node_default("cheetah", False))
+
 
 if __name__ == "__main__":
     ok = unittest.main(exit=False).result.wasSuccessful()

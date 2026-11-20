@@ -1,0 +1,55 @@
+Ported onto main as 0386 (2026-11-20) from wip/cheetah-usb-wdt 0152: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -877,11 +877,16 @@ fbcon_transmit_ready(void)
+ 	return 1;
+ }
+ 
+-#define FBCON_RING 24
++#define FBCON_RING 40
+ #define FBCON_LINE 96
+ static char fbcon_ring[FBCON_RING][FBCON_LINE];
+ static char fbcon_cur[FBCON_LINE];
+ static unsigned int fbcon_ring_n, fbcon_cur_len;
++/* Crash lines are pinned: they stay on the panel even after the ring has scrolled past,
++ * so a photo always shows why a process died. */
++#define FBCON_CRASH_MAX 3
++static char fbcon_crash[FBCON_CRASH_MAX][FBCON_LINE];
++static unsigned int fbcon_crash_n;
+ static int fbcon_log_overlay = -1;
+ 
+ static void
+@@ -921,6 +926,18 @@ sweet_fb_overlay(void)
+ 			    (unsigned char)line[col]);
+ 		}
+ 	}
++	{
++		unsigned int cn = fbcon_crash_n < FBCON_CRASH_MAX ? fbcon_crash_n : FBCON_CRASH_MAX;
++
++		for (unsigned int r = 0; r < cn; r++) {
++			const char *line = fbcon_crash[(fbcon_crash_n - cn + r) % FBCON_CRASH_MAX];
++
++			for (unsigned int col = 0; line[col] != 0 && col < fbcon_cols; col++) {
++				fbcon_glyph_at(col * 8 * FBCON_SCALE,
++				    (FBCON_RING + r) * 16 * FBCON_SCALE, (unsigned char)line[col]);
++			}
++		}
++	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
+@@ -951,6 +968,12 @@ fbcon_transmit_data(uint8_t c)
+ 			memcpy(fbcon_ring[fbcon_ring_n % FBCON_RING], fbcon_cur, fbcon_cur_len);
+ 			fbcon_ring[fbcon_ring_n % FBCON_RING][fbcon_cur_len] = 0;
+ 			fbcon_ring_n++;
++			if (fbcon_cur_len >= 5 && __builtin_memcmp(fbcon_cur, "CRASH", 5) == 0) {
++				memcpy(fbcon_crash[fbcon_crash_n % FBCON_CRASH_MAX], fbcon_cur,
++				    fbcon_cur_len);
++				fbcon_crash[fbcon_crash_n % FBCON_CRASH_MAX][fbcon_cur_len] = 0;
++				fbcon_crash_n++;
++			}
+ 			fbcon_cur_len = 0;
+ 		}
+ 	} else if (c != '\r' && fbcon_cur_len + 1 < FBCON_LINE) {

@@ -188,6 +188,16 @@ def lab_markers(adt_blob, cmdline):
     return found
 
 
+def banks_cover(banks, phys, size):
+    """True when [phys, phys + size) lies in physically contiguous DRAM banks (cheetah: 0x880000000, 0x900000000, ... each 2 GiB): a window
+    spanning several adjacent banks is one contiguous range. Used only after the single-bank check failed, so a window one bank holds is judged as before."""
+    covered = phys
+    for base, bsize in sorted(banks):
+        if base <= covered < base + bsize:
+            covered = base + bsize
+    return phys + size <= covered
+
+
 def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet', wlanfw_path=None, wlancred_path=None, lab=False):
     buf = bytearray(open(kernel_path, 'rb').read())
     if KERNEL_TAG not in buf:
@@ -213,7 +223,7 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet', wlan
     # The ADT decides where the kernel's RAM is (mkadt.py --highmem).
     PHYS_BASE, MEM_SIZE = adt_dram(adt_blob)
     if not any(PHYS_BASE >= base and PHYS_BASE + MEM_SIZE <= base + size
-               for base, size in boards.BOARDS[board]['dram_banks']):
+               for base, size in boards.BOARDS[board]['dram_banks']) and not banks_cover(boards.BOARDS[board]['dram_banks'], PHYS_BASE, MEM_SIZE):
         raise SystemExit(f'ADT RAM range does not fit board {board}')
     pieces = [(s['vmaddr'], s['vmsize'], buf[s['fileoff']:s['fileoff'] + s['filesize']]) for s in segs]
     ramdisk = None
@@ -287,7 +297,7 @@ if __name__ == '__main__':
     ap.add_argument('--ramdisk', help='root image for md0 (boot with rd=md0)')
     ap.add_argument('--wlanfw', help='BCM4389 firmware container (tools/pack_wlanfw.py) -> /chosen/memory-map WLANFW')
     ap.add_argument('--wlancred', help='credential blob (tools/mkwlancred.py) -> /chosen/memory-map WLANCRED')
-    ap.add_argument('--board', choices=('sweet', 'bluejay'), default='sweet')
+    ap.add_argument('--board', choices=('sweet', 'bluejay', 'cheetah'), default='sweet')
     a = ap.parse_args()
     blob, info = build(a.kernel, a.adt, a.cmdline, a.ramdisk, a.board, a.wlanfw, a.wlancred)
     open(a.out, 'wb').write(blob)

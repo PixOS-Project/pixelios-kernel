@@ -143,6 +143,11 @@ static void uart_text(const char *s)
 
 void con_set_video(uintptr_t base, unsigned width, unsigned height, unsigned stride)
 {
+	/* gs201: base == 0 means "no framebuffer for this board" (device/google/cheetah
+	 * board.json: the splash buffer is unmeasured). Every paint path below
+	 * then stays off because con_fb is NULL, so the probe cannot write to
+	 * physical address 0; the RAM log, pstore, USB and UART output are
+	 * unaffected. */
 	con_fb = (volatile uint32_t *)base;
 	fb_w = width;
 	fb_h = height;
@@ -152,6 +157,13 @@ void con_set_video(uintptr_t base, unsigned width, unsigned height, unsigned str
 
 void con_clear(uint32_t bg)
 {
+#if SOC_GS201
+	if (!con_fb) {
+		con_bg = bg;
+		row = 0;
+		return;
+	}
+#endif
 	for (unsigned y = 0; y < fb_h; y++) {
 		volatile uint32_t *line = con_fb + (uintptr_t)y * (fb_stride / 4);
 		for (unsigned x = 0; x < fb_w; x++)
@@ -163,6 +175,10 @@ void con_clear(uint32_t bg)
 
 static void put_char(int col, char ch, uint32_t fg)
 {
+#if SOC_GS201
+	if (!con_fb)
+		return;		/* no framebuffer: log/pstore/UART only */
+#endif
 	if (ch < 0x20 || ch > 0x7e)
 		ch = '?';
 	const unsigned char *g = font8x16[ch - 0x20];
@@ -367,6 +383,10 @@ static char qr_frame[QRLOG_CHUNK + QRLOG_HDR_MAX + 1];
 
 static void qr_replay(void)
 {
+#if SOC_GS201
+	if (!con_fb)
+		return;		/* nothing to draw the codes on */
+#endif
 	unsigned lines = ramlog_lines(), first = 0, bytes = 0;
 	char line[RAMLOG_LINE_MAX];
 	/* drop oldest whole lines until the rest fits in QRLOG_TAIL */
@@ -400,6 +420,13 @@ static void qr_replay(void)
  * pager never logs its own pages. */
 void pager_replay(void)
 {
+	/* Nothing to photograph without a framebuffer: skip the ~10 min loop
+	 * (a cheetah build has no measured fb_base yet) and return at once so
+	 * the caller's pstore save + reset follow immediately. */
+#if SOC_GS201
+	if (!con_fb)
+		return;
+#endif
 	unsigned rows = pager_content_rows();
 	unsigned pages = ramlog_page_count(rows);
 	char line[RAMLOG_LINE_MAX];

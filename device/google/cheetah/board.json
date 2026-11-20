@@ -1,0 +1,131 @@
+{
+  "name": "Pixel 7 Pro",
+  "codename": "cheetah",
+  "soc": "google/gs201",
+  "status": "porting: iOS root mounted on userdata, launchd loads; panel console live; multi-block UFS reads still fail (ufs1blk workaround)",
+  "dram_banks": [
+    [
+      "0x80000000",
+      "0x80000000"
+    ],
+    [
+      "0x880000000",
+      "0x80000000"
+    ],
+    [
+      "0x900000000",
+      "0x80000000"
+    ],
+    [
+      "0x980000000",
+      "0x80000000"
+    ],
+    [
+      "0xa00000000",
+      "0x80000000"
+    ],
+    [
+      "0xa80000000",
+      "0x80000000"
+    ]
+  ],
+  "fb_base": "0xfac00000",
+  "fb_size": "0x1124a00",
+  "fb_width": 1440,
+  "fb_height": 3120,
+  "fb_stride": 5760,
+  "usb_dma_range": [
+    "0xf8800000",
+    "0x1000000"
+  ],
+  "pstore_base": "0xfd3ff000",
+  "pstore_size": "0x400000",
+  "pstore_console_size": "0x200000",
+  "notes": {
+    "status": "Phase 1 measured 2026-10-30 (Android 17 CP3A.261005.002.A1): the probe runs end to end and logs over the USB CDC-ACM gadget (tools/usb-log.py capture). pstore is not usable as a cross-boot channel on this phone: the bootloader rewrites the ramoops zone with its own ~30 KB log at every boot. There is NO framebuffer: the bootloader hands over no video node and its DECON windows are torn down (an exhaustive read-only dump of the whole 0x6000-byte DECON window at 0x1c240000 contains no DRAM address at all), so fb_base stays 0 and the screen console stays off. logs/ holds the captured probe logs.",
+    "dram_banks": "READ FROM SOURCE: the six /memory nodes of the device DT (hardware/kernel-devicetree.dts) are 0x80000000, 0x880000000, 0x900000000, 0x980000000, 0xa00000000 and 0xa80000000, each 0x80000000 (2 GiB) = 12 GiB total. The low bank contains all the carve-outs (tpu_fw@93000000, aoc@94000000, xhci_dma@97000000, gxp_fw@98000000, gsa@90200000, ...). The high range 0x880000000..0xb00000000 is contiguous (10 GiB) and has no reserved-memory node with a reg inside it. NOT measured on hardware.",
+    "xnu_ram": "MEASURED on hardware, not derived: the high bank 0x880000000..0x9be800000 is contiguous System RAM with no reserved-memory node inside it (probe 'FDT memory'/'FDT reserved' dump; the first carve-out in the high bank is faceauth_tpu at 0x9be800000, then vscaler/famodel/vstream/faprev/farawimg/vframe up to 0xa0000000). 0x13E000000 = 4.97 GiB, base and size are 32 MiB multiples (tools/pix check). Nothing in it is the framebuffer (there is none) and the shim image runs from the low bank, so the window does not overlap either.",
+    "fb": "MEASURED on hardware 2026-11-01: the bootloader clears its DECON window (WINCON0 = 0) but leaves its read channel armed and pointing at 0xFAC00000 - the DPP0 register RCD_BASEADDR_P0 (0x1C0B0040) reads 0xFAC00000 with RCD_SRC_WIDTH/RCD_IMG_SIZE = 0x0C3005A0 (1440x3120). Re-enabling window 0 (WIN_CHMAP = DPP id 0) and unmasking the HW trigger makes the pipe push frames again, and the shim console renders on the panel at 0xFAC00000, stride 5760, a8r8g8b8. The panel is samsung,s6e3hc4 (DSIM0, driver symlink on the running device). DSIM/DPHY and the DECON DSC encoder keep the bootloader's configuration; see soc/google/gs201/docs/09-gs201-display.md for every register and citation.",
+    "usb_dma_range": "READ FROM SOURCE: the device DT's reserved-memory node abl@f8800000 is reg = <0 0xf8800000 0x1000000> with no-map. On bluejay ABL's DWC3 event buffer (GEVNTADR) lies inside that range; that is unverified on cheetah, so XNU's usbpool (xnu patch 0082) must keep refusing if GEVNTADR falls outside it. Same base/size as bluejay, which is expected (same bootloader generation) but not proven here.",
+    "pstore": "READ FROM SOURCE: /reserved-memory/ramoops_mem@fd3ff000 in the device DT is reg = <0 0xfd3ff000 0x400000> with console-size = 0x200000 and pmsg-size = 0x200000 and no record-size, i.e. the console zone starts at the region base with 2 MiB capacity (the same rule shim/pstore.c mirrors from fs/pstore/ram.c). pstore_init_fixed() writes the first checkpoint there before the FDT is parsed; pstore_init() still runs the full FDT gates and wins when they pass. Observed on hardware: the Linux side attaches the very same node (dmesg 'OF: reserved mem ... ramoops_mem@fd3ff000', 4096 KiB).",
+    "not_derived": "No key_pins, touch_*: the cheetah GPIO banks and the touch controller (gs201-cheetah-touch.dtsi) have not been read from this phone yet. Do not copy bluejay's values - gs201's pinctrl bases and the S2MPG12/13 rails differ.",
+    "userdata_mib": "MEASURED on hardware: the kernel reads the GPT through sweet_ufs and logs \"userdata\" on LUN 0: first block 0x245de6, 112550 MiB (device/google/cheetah/docs/XNU-BRINGUP-2026-10-31.md). The iOS root image must fit in that, so tools/fflash-userdata.sh and the userland check use it instead of a computed guess."
+  },
+  "userdata_mib": 112550,
+  "xnu_ram": [
+    "0x880000000",
+    "0x13E000000"
+  ],
+  "wdt_pet": 1,
+  "wdt_pet_note": "cluster-0 watchdog kept armed (WDT_ARMED shim) and petted by xnu patch 0175 (bsd/dev/sweet_wdt.c); ABL state measured 2026-11-18, see soc/google/gs201/soc.json watchdogs",
+  "key_pins": [
+    [
+      1,
+      "0x180E0000",
+      "0x40",
+      5
+    ],
+    [
+      2,
+      "0x180D0000",
+      "0xE0",
+      1
+    ]
+  ],
+  "key_active_low": 1,
+  "key_pins_note": "OBSERVED ON HARDWARE 2026-11-18 (shim c35752f KEY_PROBE, logs/cycle-20261118T213837Z.log): vol+ = bank 0x180E0040 bit 5, vol- = bank 0x180D00E0 bit 1, both 1 when released (active low); matches the DT gpio-keys gpa8 pin 5 / gpa10 pin 1 (hardware/kernel-devicetree.dts l. 2715-2735). Power is a PMIC key (s2mpg12-keys), not a GPIO: not listed.",
+  "tcm_spi": [
+    "0x10D10000",
+    "0x100"
+  ],
+  "tcm_usi_mode": [
+    "0x10C21000",
+    "0x2",
+    "0x7"
+  ],
+  "tcm_clk_mux": [
+    "0x10C00620",
+    4
+  ],
+  "tcm_clk_div": [
+    "0x10C01808",
+    "0x5",
+    "0xF"
+  ],
+  "tcm_spi_pins": [
+    "0x10C40000",
+    "0xFFFF",
+    "0x1333"
+  ],
+  "tcm_misc": [
+    0,
+    2
+  ],
+  "tcm_pin_cs": [
+    "0x10C40000",
+    3
+  ],
+  "tcm_pin_reset": [
+    "0x10C40060",
+    2
+  ],
+  "tcm_pin_irq": [
+    "0x180E0020",
+    0
+  ],
+  "tcm_pin_sel": [
+    "0x11840020",
+    0
+  ],
+  "tcm_note": "ADT /sweet-tcm for bsd/dev/sweet_touch_tcm.c (xnu patch 0179), Synaptics S3908 TouchComm v1 on spi@10D10000 (captured DT l. 16572-16640). All values OBSERVED working on the device 2026-11-19 with the shim (device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md steps 2-5, shim b06f935/2dd8fe6). tcm_spi = SPI engine base, size; tcm_usi_mode = USI mode register (syscon 0x10C21000 + samsung,usi-offset 0), value USI_SPI_SW_CONF 2, mask 7 (Google spi-s3c64xx.c:150-152); tcm_clk_mux = CMU_PERIC1 PLL_CON0_MUX_CLKCMU_PERIC1_USI0_USI_USER and its select bit (cleared = OSCCLK_PERIC1 26 MHz; cal-if/gs201 cmucal-sfr.c:595,5744); tcm_clk_div = DIV_CLK_PERIC1_USI0_USI, value 5, mask 0xF (cmucal-sfr.c:980,6687) -> SCK 26/6/4 = 1.08 MHz; tcm_spi_pins = gpp20 bank (pinctrl-gs201.c:130), CON mask, value 0x1333 (pins 0-2 function 3 spi0-bus, pin 3 GPIO output ts_spi_cs_active: DT l. 10085-10090, 10325-10331); tcm_misc = FB_CLK feedback delay 0 (samsung,spi-feedback-delay), cs-clock-delay 2 us (DT controller-data); pins (bank base, pin): cs gpp20-3, reset gpp23-2 (bank +0x60, pinctrl-gs201.c:133; DT synaptics,reset-gpio), irq gpa7-0 (FAR_ALIVE 0x180E0000 + 0x20, pinctrl-gs201.c:87; DT ts-irq), sel = ap2aoc-spi-sel gph1-0 (0x11840000 + 0x20, pinctrl-gs201.c:143), driven low = AP. Bank layout CON +0, DAT +4 (pinctrl-gs201.c bank_type_6/7). The touch rails LDO25M/LDO26M are on as ABL leaves them (read through ACPM 2026-11-19); the driver does not touch the PMIC.",
+  "battery": {
+    "i2c_base": "0x10D60000",
+    "i2c_size": "0x1000",
+    "fg_addr": "0x36",
+    "chg_addr": "0x69",
+    "pmic_addr": "0x66",
+    "pmic_id": "0x3B",
+    "rsense_10uohm": 500,
+    "note": "MAX77759 on hsi2c@10D60000 (USI13): hardware/kernel-devicetree.dts l. 5581 (reg 0x1000), max77759chrg@69 l. 5591, max77759fg@36 l. 5627 with maxim,rsense-default 0x1f4 (10 uOhm units = 5 mOhm) l. 5635, max77729pmic@66 (PMIC_ID 0x3B = MAX77759, google-modules/bms 0dc346205b6b max77759.h:30). OBSERVED 2026-11-19 (shim I2C_STATE/BATT_READ, logs/cycle-20261119T143138Z.log, -175052Z.log): controller idle in auto mode after ABL, PMIC_ID 0x3B, DevName 0x6200, TaskPeriod 0x2D00. Used by xnu patch 0183 (ADT /sweet-battery)."
+  }
+}

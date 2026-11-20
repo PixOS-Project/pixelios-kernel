@@ -1,0 +1,181 @@
+Ported onto main as 0378 (2026-11-20) from wip/cheetah-usb-wdt 0143: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -7,6 +7,7 @@
+ 
+ #if defined(SWEET)
+ #include <IOKit/IOCPU.h>
++#include <arm64/sweet_early.h>
+ #include <IOKit/IOLib.h>
+ #include <libkern/c++/OSData.h>
+ #include <libkern/c++/OSNumber.h>
+@@ -238,8 +239,12 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 		}
+ 		/* processor_start() is asynchronous for secondaries in this XNU. */
+ 		nanoseconds_to_deadline(5 * NSEC_PER_SEC, &deadline);
++		unsigned int redraw = 0;
+ 		while (__atomic_load_n(&cpu->initialized, __ATOMIC_ACQUIRE) == 0 ||
+ 		    !sweet_cpu_signal_is_enabled(i)) {
++			if ((redraw++ % 200) == 0) {
++				sweet_fb_redraw();   /* console overwrites it; keep it current */
++			}
+ 			if (mach_absolute_time() > deadline) {
+ 				IOLog("SWEET CPU: cpu=%u mpidr=0x%x NOT alive after 5s\n",
+ 				    i, topology->cpus[i].phys_id);
+@@ -418,6 +423,7 @@ SweetCPU::initCPU(bool boot)
+ 	 * Waiting here with DAIF.I set would deadlock every secondary. */
+ 	signalCPU(this);
+ 	setCPUState(kIOCPUStateRunning);
++	sweet_fb_stage(getCPUNumber(), 6);
+ 	kprintf("SWEET CPU: cpu=%u entered initCPU mpidr=0x%llx EL%llu IRQs=%u\n",
+ 	    getCPUNumber(), __builtin_arm_rsr64("MPIDR_EL1") & 0xffffULL,
+ 	    __builtin_arm_rsr64("CurrentEL") >> 2, ml_get_interrupts_enabled());
+@@ -461,6 +467,7 @@ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 	IOLog("SWEET CPU: cpu=%u CPU_ON target=0x%x entry_pa=0x%llx context=%u\n",
+ 	    getCPUNumber(), cpu->phys_id, (uint64_t)entry, getCPUNumber());
+ 	__builtin_arm_dsb(DSB_SY);
++	sweet_fb_stage(getCPUNumber(), 0);
+ 	int32_t rc = sweet_psci_cpu_on(cpu->phys_id, entry, getCPUNumber());
+ 	IOLog("SWEET CPU: cpu=%u PSCI CPU_ON rc=%d\n", getCPUNumber(), rc);
+ 	/* cpu_start() discards PE_cpu_start's return; do not silently carry on. */
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -348,6 +348,11 @@ arm_init(
+ 	unsigned int dt_entry_size = 0;
+ 
+ #if defined(SWEET)
++	{
++		uint64_t mpidr;
++		__asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
++		sweet_fb_stage((unsigned int)((mpidr >> 8) & 7u), 1);
++	}
+ 	sweet_gs201_init(args->bootFlags);      /* gs201 gate (sweet_early.h): before the first mark */
+ #endif
+ 	sweet_early_mark(1, "arm_init entered (MMU on)");
+@@ -728,6 +733,7 @@ void
+ arm_init_cpu(
+ 	cpu_data_t      *cpu_data_ptr)
+ {
++	sweet_fb_stage(cpu_data_ptr->cpu_number, 5);
+ #if __ARM_PAN_AVAILABLE__
+ 	__builtin_arm_wsr("pan", 1);
+ #endif
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -25,8 +25,14 @@ int sweet_is_gs201(void);
+ }
+ #endif
+ #define sweet_gs201 (sweet_gs201_word == SWEET_GS201_ON)
++#ifdef __cplusplus
++extern "C" {
++#endif
+ void sweet_early_mark(unsigned int stage, const char *label);
+ void sweet_early_putc(char c);
++/* panel progress raster: row = cpu, column = stage (defined in pe_serial.c) */
++void sweet_fb_stage(unsigned int cpu, unsigned int stage);
++void sweet_fb_redraw(void);
+ void sweet_early_panic(const char *fmt, va_list *args);
+ void sweet_early_relocate(uint64_t base);
+ void sweet_early_disable(void);
+@@ -38,6 +44,10 @@ void sweet_early_gadget_attach(volatile void *regs);
+ void sweet_early_rewire(void);
+ void sweet_early_set_windows(uint64_t dwc_va, uint64_t pool_va);
+ void sweet_early_report64(const char *label, uint64_t v);
++#ifdef __cplusplus
++}
++#endif
++
+ void sweet_cntvct_stamp(unsigned int idx);
+ void sweet_cntvct_dump(unsigned int from, unsigned int to, int serial);
+ #else
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -719,6 +719,83 @@ extern unsigned char iso_font[256 * 16];
+ 
+ static volatile uint32_t *fbcon_base;
+ static uint32_t fbcon_width, fbcon_height, fbcon_stride;
++
++/* BRING-UP (cheetah): a progress raster that does not go through the console.
++ * One row per CPU, one column per stage; a filled block means "this core reached
++ * this stage". The console drops bursts, and kprintf from a starting secondary is
++ * itself dangerous, so a photo of the panel is the only trustworthy channel while
++ * the SMP bring-up is being worked out.
++ *
++ *   stage 0  boot CPU is about to start this core   (dark grey)
++ *   stage 1  core reached arm_init()                (orange)
++ *   stage 2  core reached arm_init_cpu()            (yellow)
++ *   stage 3  core reached SweetCPU::initCPU()       (green)
++ */
++#define SWEET_STAGE_CPUS 16
++#define SWEET_STAGE_MAX  8
++static unsigned char sweet_stage_max[SWEET_STAGE_CPUS];   /* highest stage reached */
++
++/* BRING-UP (cheetah): a progress raster that does not go through the console (it drops
++ * bursts). One row per CPU, one bar per row; the bar length is the highest stage that
++ * core reached, so a photo only has to be counted, not colour-matched:
++ *   1 = core released     2 = arm_init entry   3 = after thread_bootstrap
++ *   4 = after PE_init_platform                  5 = before machine_startup
++ *   6 = arm_init_cpu      7 = initCPU */
++void
++sweet_fb_redraw(void)
++{
++	const uint32_t block = 32, gap = 6;
++	const uint32_t colour = 0xff00ff00u;
++
++	if (!sweet_gs201 || fbcon_base == NULL) {	/* gs201 (cheetah) bring-up raster only */
++		return;
++	}
++	for (unsigned int cpu = 0; cpu < SWEET_STAGE_CPUS; cpu++) {
++		for (unsigned int st = 0; st < sweet_stage_max[cpu]; st++) {
++			uint32_t x0 = 6 + st * (block + gap);
++			uint32_t y0 = 6 + cpu * (block + gap);
++
++			if (x0 + block > fbcon_width || y0 + block > fbcon_height) {
++				continue;
++			}
++			for (uint32_t y = y0; y < y0 + block; y++) {
++				volatile uint32_t *line = fbcon_base + y * (fbcon_stride / 4) + x0;
++				for (uint32_t x = 0; x < block; x++) {
++					line[x] = colour;
++				}
++			}
++		}
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++void
++sweet_fb_stage(unsigned int cpu, unsigned int stage)
++{
++	const uint32_t block = 32, gap = 6;
++	const uint32_t colour = 0xff00ff00u;
++	uint32_t x0, y0;
++
++	if (!sweet_gs201 || fbcon_base == NULL || stage >= SWEET_STAGE_MAX || cpu >= SWEET_STAGE_CPUS) {	/* gs201 only */
++		return;
++	}
++	if (stage + 1 > sweet_stage_max[cpu]) {
++		sweet_stage_max[cpu] = (unsigned char)(stage + 1);
++	}
++	x0 = 6 + stage * (block + gap);
++	y0 = 6 + cpu * (block + gap);
++	if (x0 + block > fbcon_width || y0 + block > fbcon_height) {
++		return;
++	}
++	for (uint32_t y = y0; y < y0 + block; y++) {
++		volatile uint32_t *line = fbcon_base + y * (fbcon_stride / 4) + x0;
++		for (uint32_t x = 0; x < block; x++) {
++			line[x] = colour;
++		}
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
+ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
+ 
+ static void

@@ -67,3 +67,7 @@ fps-wholerun	allowlisted		whole-run fps scorer of the T-54 heavy bench, called b
 pixnet.c	allowlisted		source of /usr/local/bin/pixnet (DNS, TCP, TLS and HTTP proof over en0, SecureTransport trust evaluation, optional clock set from the HTTP Date header), built only by tools/pixping-stage; run as root by a resident job or tools/hot run	lowclk 2026-11-13 wifinet; tools/test_pixnet.py	2026-11-13
 cputop_host_test.c	allowlisted		compiled and run by tools/test_cputop.py (a unit test, outside the census graph); host model (fake processes and kernel threads) for xnu/patches/0341 sweet_cputop.c	lowclk cpu-witness; tools/test_cputop.py	2026-11-13
 recores_host_test.c	allowlisted		compiled and run by tools/test_recores.py (a unit test, outside the census graph); host model of the scheduler's recommended-cores request/apply rule for xnu/patches/0344 sweet_recores_point	lowclk recores-late; tools/test_recores.py	2026-11-13
+cam-frame.py	allowlisted		human-run: one webcam frame of the phone screen (cheetah bring-up); no gate caller	cheetah merge onto main	2026-11-20
+cheetah-cycle	allowlisted		human-run cheetah (Pixel 7 Pro) boot cycle (device/google/cheetah/docs/RUNBOOK.md); refuses any other product	cheetah merge onto main	2026-11-20
+gen-ufsphy-tables-gs201.py	allowlisted		maintainer: regenerates soc/google/gs201/shim/ufsphy_tables.h from the gs201 UFS PHY source	cheetah merge onto main	2026-11-20
+symbolicate-cache.py	allowlisted		human-run: maps a dyld shared cache runtime address to image+offset (cheetah userland debugging)	cheetah merge onto main	2026-11-20

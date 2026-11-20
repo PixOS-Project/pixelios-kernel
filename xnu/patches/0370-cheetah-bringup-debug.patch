@@ -1,0 +1,129 @@
+Ported onto main as 0370 (2026-11-20) from wip/cheetah-usb-wdt 0135: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -354,14 +354,35 @@ arm_init(
+ 	sweet_cntvct_stamp(0);
+ 
+ 	arm_setup_pre_sign();
++	if (sweet_gs201) {
++		sweet_early_mark(11, "pre_sign done");
++	}
+ 
+ 	arm_slide_rebase_and_sign_image();
++	if (sweet_gs201) {
++		sweet_early_mark(12, "slide rebase done");
++	}
+ 
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
++	if (sweet_gs201) {
++		sweet_early_mark(15, "before boot_args copy");
++	}
+ 	const_boot_args = *args;
++	if (sweet_gs201) {
++		sweet_early_mark(16, "boot_args copied");
++	}
+ 	BootArgs = args = &const_boot_args;
++	if (sweet_gs201) {
++		sweet_early_mark(17, "BootArgs set");
++	}
+ 
++	if (sweet_gs201) {
++		sweet_early_mark(14, "before cpu_data_init");
++	}
+ 	cpu_data_init(&BootCpuData);
++	if (sweet_gs201) {
++		sweet_early_mark(13, "cpu_data_init done");
++	}
+ #if defined(HAS_APPLE_PAC)
+ 	/* bootstrap cpu process dependent key for kernel has been loaded by start.s */
+ 	BootCpuData.rop_key = ml_default_rop_pid();
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -35,6 +35,7 @@
+ #include <mach/vm_prot.h>
+ #include <mach/vm_map.h>
+ #include <mach/machine/vm_param.h>
++#include <arm64/sweet_early.h>
+ #include <mach/machine/vm_types.h>
+ 
+ #include <mach/boolean.h>
+@@ -2097,7 +2098,13 @@ pmap_bootstrap(
+ {
+ 	vm_map_offset_t maxoffset;
+ 
++	if (sweet_gs201) {
++		sweet_early_mark(20, "pmap_bootstrap entered");
++	}
+ 	lck_grp_init(&pmap_lck_grp, "pmap", LCK_GRP_ATTR_NULL);
++	if (sweet_gs201) {
++		sweet_early_mark(20, "pmap lck_grp ready");
++	}
+ 
+ #if XNU_MONITOR
+ 
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2270,6 +2270,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	vm_page_kernelcache_count = (unsigned int) (atop_64(arm_vm_kernelcache_phys_end - arm_vm_kernelcache_phys_start));
+ 
+ 	if (arm_vm_auxkc_init()) {
++		if (sweet_gs201) {
++			sweet_early_mark(18, "auxkc init returned true");
++		}
+ 		if (segLOWESTROAuxKC < segLOWESTRO) {
+ 			segLOWESTRO = segLOWESTROAuxKC;
+ 		}
+@@ -2329,6 +2332,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+     }
+ #endif
+ #endif
++	if (sweet_gs201) {
++		sweet_early_mark(18, "after auxkc block");
++	}
+ 	sweet_early_mark(12, "calling pmap_bootstrap");
+ 	sweet_cntvct_stamp(8);
+ 	pmap_bootstrap(dynamic_memory_begin);
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -946,6 +946,25 @@ cpu_start(int cpu)
+ 			CleanPoC_Dcache();
+ 		}
+ 		__builtin_arm_dsb(DSB_SY);
++		if (sweet_gs201) {
++			extern tt_entry_t *cpu_tte;
++			kprintf("SWEET SMP: cpu_ttep=0x%llx tte0=0x%llx idx=%d tte1=0x%llx\\n",
++			    (uint64_t)cpu_ttep, (uint64_t)cpu_tte[0],
++			    (int)L1_TABLE_INDEX(0xfffffe0007000000ULL),
++			    (uint64_t)cpu_tte[L1_TABLE_INDEX(0xfffffe0007000000ULL)]);
++			kprintf("SWEET SMP: cpu=%d data=%p intstack=0x%llx excep=0x%llx active=%p\\n",
++			    cpu, cpu_data_ptr, (uint64_t)cpu_data_ptr->intstack_top,
++			    (uint64_t)cpu_data_ptr->excepstack_top,
++			    cpu_data_ptr->cpu_active_thread);
++			{
++				extern tt_entry_t *cpu_tte;
++				tt_entry_t l1 = cpu_tte[L1_TABLE_INDEX(cpu_data_ptr->intstack_top)];
++				kprintf("SWEET SMP: intstack L1=0x%llx (mapped=%d) topword=0x%llx\\n",
++				    (uint64_t)l1,
++				    (int)((l1 & ARM_TTE_VALID) != 0),
++				    *(volatile uint64_t *)(cpu_data_ptr->intstack_top - 8));
++			}
++		}
+ #endif
+ #if defined(KERNEL_INTEGRITY_CTRR)
+ 
+diff --git a/osfmk/kern/lock_group.c b/osfmk/kern/lock_group.c
+--- a/osfmk/kern/lock_group.c
++++ b/osfmk/kern/lock_group.c
+@@ -57,6 +57,7 @@
+ #define LOCK_PRIVATE 1
+ 
+ #include <mach_ldebug.h>
++#include <arm64/sweet_early.h>
+ #include <debug.h>
+ 
+ #include <mach/mach_host_server.h>

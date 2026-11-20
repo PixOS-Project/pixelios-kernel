@@ -1,0 +1,240 @@
+Ported onto main as 0371 (2026-11-20) from wip/cheetah-usb-wdt 0136: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. The fDeviceInit query and its wait run only on gs201 (sweet_is_gs201()); the rest keeps main's command path (irq wait of 0354 included).
+
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -167,6 +167,7 @@ static struct {
+ 	uint8_t lun;
+ 	uint8_t tag;
+ 	bool gs101;                             /* Pixel 6a: ADT compatible google,gs101-ufs */
++	bool byte_gran;                         /* PRDT in bytes (gs101); cheetah uses DWORD */
+ 	uint64_t first_block, nblocks;          /* partition, in 4 KiB device blocks */
+ 	uint32_t secsize;                       /* logical sector size for the BSD layer */
+ 	bool writable;                          /* boot-arg ufsrw=1 */
+@@ -504,41 +505,28 @@ sweet_ufs_irq_ie_off(void)
+ }
+ 
+ /*
+- * One SCSI command in slot 0, data (if any) to/from the bounce buffer
+- * (to the device when write is set). Returns 0 or an errno.
++ * Submit the prepared UPIU in ucd[slot] and wait for completion (shared by the
++ * SCSI and query paths). upiu_len is how much of the command UPIU to clean.
++ * expect_rsp is the UPIU response type (0x21 command, 0x36 query).
++ * Returns 0 or an errno.
+  */
++extern int sweet_is_gs201(void);      /* osfmk/arm64/sweet_early.c: the gs201 (cheetah) gate */
++
+ static int
+-ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
++ufs_go(unsigned slot, uint32_t len, bool write, uint8_t cmd0, unsigned upiu_len, uint8_t expect_rsp)
+ {
+-	/* gs101: HCI_UTRL_NEXUS_TYPE is 0xFFFFFFFE, slot 0 is device management only: SCSI uses slot 1 */
+-	const unsigned slot = su.gs101 ? 1 : 0;
+ 	const uint32_t slot_bit = 1u << slot;
+ 	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
+ 	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
+ 	uint64_t ucd_pa = su.dma_pa + DMA_UCD, bounce_pa = su.dma_pa + DMA_BOUNCE;
+ 
+-	assert(len <= BOUNCE_SIZE);
+-	bzero(utrd, sizeof(*utrd));
+-	bzero(ucd, sizeof(*ucd));
+-
+-	ucd->cmd[0] = 0x01;                     /* COMMAND UPIU */
+-	ucd->cmd[1] = len ? (write ? 0x20 : 0x40) : 0x00;      /* W: data out, R: data in */
+-	ucd->cmd[2] = su.lun;
+-	ucd->cmd[3] = su.gs101 ? (uint8_t)slot : ++su.tag;
+-	ucd->cmd[12] = (uint8_t)(len >> 24);
+-	ucd->cmd[13] = (uint8_t)(len >> 16);
+-	ucd->cmd[14] = (uint8_t)(len >> 8);
+-	ucd->cmd[15] = (uint8_t)len;
+-	memcpy(&ucd->cmd[16], cdb, cdb_len);
+-
+ 	/* DD: 1 = memory to device, 2 = device to memory. */
+ 	utrd->dw0 = (1u << 28) | ((len ? (write ? 1u : 2u) : 0u) << 25) | (1u << 24);
+ 	utrd->dw2 = 0x0f;                       /* OCS invalid until updated */
+ 	utrd->ucdba = (uint32_t)ucd_pa;
+ 	utrd->ucdbau = (uint32_t)(ucd_pa >> 32);
+-	/* gs101 (UFSHCD_QUIRK_PRDT_BYTE_GRAN): response/PRDT offsets and lengths in bytes. */
+-	const uint32_t gran = su.gs101 ? 1 : 4;
+-	const uint32_t prdt_chunk = su.gs101 ? PRDT_CHUNK_GS : PRDT_CHUNK;
++	const uint32_t gran = su.byte_gran ? 1 : 4;
++	const uint32_t prdt_chunk = su.byte_gran ? PRDT_CHUNK_GS : PRDT_CHUNK;
+ 	utrd->resp = (512u / gran) << 16 | (512u / gran);
+ 	if (len) {
+ 		uint32_t n = 0;
+@@ -548,12 +536,12 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ 			ucd->prdt[n].addr_hi = (uint32_t)((bounce_pa + done) >> 32);
+ 			ucd->prdt[n].dbc = chunk - 1;
+ 		}
+-		utrd->prdt = (1024u / gran) << 16 | (su.gs101 ? 16 * n : n);
++		utrd->prdt = (1024u / gran) << 16 | (su.byte_gran ? 16 * n : n);
+ 	}
+ 
+ 	if (su.cache) {
+ 		dma_clean(DMA_UTRL + slot * sizeof(*utrd), sizeof(*utrd));
+-		dma_clean(DMA_UCD, 16 + cdb_len);
++		dma_clean(DMA_UCD, upiu_len);
+ 		dma_sync(DMA_UCD + offsetof(struct ucd, resp), sizeof(ucd->resp));
+ 		if (len) {
+ 			dma_clean(DMA_UCD + offsetof(struct ucd, prdt),
+@@ -598,7 +586,7 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ 		irqw = sui_wait(&sui, &sui_kops, slot_bit, CMD_SPIN_NS, deadline_ns);
+ 		if (irqw == SUI_W_TIMEOUT) {
+ 			ufs_wr(REG_UTRLCLR, su.gs101 ? slot_bit : ~slot_bit);
+-			printf("SWEET UFS: command 0x%02x timed out\n", cdb[0]);
++			printf("SWEET UFS: command 0x%02x timed out\n", cmd0);
+ 			return ETIMEDOUT;
+ 		}
+ 	}
+@@ -607,7 +595,11 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ 		if (now > deadline) {
+ 			/* gs101 has an inverted UTRLCLR (write the slot mask); standard hosts want ~mask */
+ 			ufs_wr(REG_UTRLCLR, su.gs101 ? slot_bit : ~slot_bit);
+-			printf("SWEET UFS: command 0x%02x timed out\n", cdb[0]);
++			printf("SWEET UFS: command 0x%02x timed out (slot %u dbr 0x%x hce 0x%x hcs 0x%x "
++			    "is 0x%x cap 0x%x utrlba 0x%x/%x rsr 0x%x ocs 0x%x)\n",
++			    cmd0, slot, ufs_rd(REG_UTRLDBR), ufs_rd(REG_HCE), ufs_rd(REG_HCS),
++			    ufs_rd(REG_IS), ufs_rd(REG_CAP), ufs_rd(REG_UTRLBA), ufs_rd(REG_UTRLBAU),
++			    ufs_rd(REG_UTRLRSR), utrd->dw2 & 0xff);
+ 			return ETIMEDOUT;
+ 		}
+ 		if (sleepable && now >= spin_until) {
+@@ -651,14 +643,93 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ 	if (su.gs101 && ocs == 7 && (ucd->resp[6] || ucd->resp[7])) {
+ 		ocs = 0;        /* BROKEN_OCS_FATAL_ERROR: OCS 7 with a response present is a normal completion */
+ 	}
+-	if (ocs || ucd->resp[0] != 0x21 || ucd->resp[6] || ucd->resp[7]) {
+-		printf("SWEET UFS: command 0x%02x failed: ocs 0x%x upiu 0x%x response 0x%x status 0x%x\n",
+-		    cdb[0], ocs, ucd->resp[0], ucd->resp[6], ucd->resp[7]);
++	if (ocs || ucd->resp[0] != expect_rsp || ucd->resp[6] || ucd->resp[7]) {
++		printf("SWEET UFS: command 0x%02x failed: ocs 0x%x upiu 0x%x response 0x%x status 0x%x "
++		    "[%02x %02x %02x %02x %02x %02x %02x %02x | %02x %02x %02x %02x %02x %02x %02x %02x]\n",
++		    cmd0, ocs, ucd->resp[0], ucd->resp[6], ucd->resp[7],
++		    ucd->resp[0], ucd->resp[1], ucd->resp[2], ucd->resp[3],
++		    ucd->resp[4], ucd->resp[5], ucd->resp[6], ucd->resp[7],
++		    ucd->resp[8], ucd->resp[9], ucd->resp[10], ucd->resp[11],
++		    ucd->resp[12], ucd->resp[13], ucd->resp[14], ucd->resp[15]);
+ 		return EIO;
+ 	}
+ 	return 0;
+ }
+ 
++/*
++ * One SCSI command, data (if any) to/from the bounce buffer (to the device when
++ * write is set). Query/device-management UPIUs use slot 0 (HCI_UTRL_NEXUS_TYPE
++ * 0xFFFFFFFE), SCSI uses slot 1.
++ */
++static int
++ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
++{
++	const unsigned slot = su.gs101 ? 1 : 0;
++	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
++	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
++
++	assert(len <= BOUNCE_SIZE);
++	bzero(utrd, sizeof(*utrd));
++	bzero(ucd, sizeof(*ucd));
++
++	ucd->cmd[0] = 0x01;                     /* COMMAND UPIU */
++	ucd->cmd[1] = len ? (write ? 0x20 : 0x40) : 0x00;      /* W: data out, R: data in */
++	ucd->cmd[2] = su.lun;
++	ucd->cmd[3] = su.gs101 ? (uint8_t)slot : ++su.tag;
++	ucd->cmd[12] = (uint8_t)(len >> 24);
++	ucd->cmd[13] = (uint8_t)(len >> 16);
++	ucd->cmd[14] = (uint8_t)(len >> 8);
++	ucd->cmd[15] = (uint8_t)len;
++	memcpy(&ucd->cmd[16], cdb, cdb_len);
++	return ufs_go(slot, len, write, cdb[0], 16 + cdb_len, 0x21);
++}
++
++/* UFS Query Request (0x16). For SET FLAG: opcode 0x06, idn (e.g. 0x01 fDeviceInit),
++ * query_func STANDARD WRITE at byte 5 (ufshcd.c ufshcd_prepare_utp_query_req). */
++static int
++ufs_query_set_flag(uint8_t idn)
++{
++	/* Query/device-management UPIUs go to slot 0 (HCI_UTRL_NEXUS_TYPE 0xFFFFFFFE:
++	 * slot 0 = device management, slots 1+ = SCSI). */
++	const unsigned slot = 0;
++	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
++	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
++
++	bzero(utrd, sizeof(*utrd));
++	bzero(ucd, sizeof(*ucd));
++	ucd->cmd[0] = 0x16;                     /* QUERY REQUEST UPIU */
++	ucd->cmd[1] = 0x00;
++	ucd->cmd[2] = su.lun;
++	ucd->cmd[3] = su.gs101 ? (uint8_t)slot : ++su.tag;
++	ucd->cmd[5] = 0x81;                     /* query_func = STANDARD WRITE */
++	ucd->cmd[12] = 0x06;                    /* UPIU_QUERY_OPCODE_SET_FLAG */
++	ucd->cmd[13] = idn;                     /* QUERY_FLAG_IDN_* */
++	return ufs_go(slot, 0, false, 0x16, 32, 0x36);
++}
++
++/* READ FLAG (ufshcd.c UPIU_QUERY_OPCODE_READ_FLAG), returns the flag value or -1. */
++static int
++ufs_query_get_flag(uint8_t idn, uint32_t *out)
++{
++	const unsigned slot = 0;
++	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL) + slot;
++	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
++
++	bzero(utrd, sizeof(*utrd));
++	bzero(ucd, sizeof(*ucd));
++	ucd->cmd[0] = 0x16;
++	ucd->cmd[2] = su.lun;
++	ucd->cmd[3] = su.gs101 ? (uint8_t)slot : ++su.tag;
++	ucd->cmd[5] = 0x01;                     /* query_func = STANDARD READ */
++	ucd->cmd[12] = 0x05;                    /* UPIU_QUERY_OPCODE_READ_FLAG */
++	ucd->cmd[13] = idn;
++	if (ufs_go(slot, 0, false, 0x16, 32, 0x36))
++		return -1;
++	*out = ((uint32_t)ucd->resp[24] << 24) | ((uint32_t)ucd->resp[25] << 16) |
++	    ((uint32_t)ucd->resp[26] << 8) | ucd->resp[27];
++	return 0;
++}
++
+ /* READ(10) of count device blocks at lba into the bounce buffer. */
+ static int
+ ufs_read_blocks(uint64_t lba, uint32_t count)
+@@ -1096,6 +1167,20 @@ sweet_ufs_init(void)
+ 			su.gs101 = true;
+ 		}
+ 	}
++	su.byte_gran = su.gs101;
++	{
++		/* gs201 has fixed-prdt-req_list-ocs: standard DWORD PRDT, not gs101's byte layout. */
++		int dword = 0;
++		if (PE_parse_boot_argn("ufsdword", &dword, sizeof(dword)) && dword) {
++			su.byte_gran = false;
++		}
++		/* The ADT says google,gs101-ufs for cheetah, but the real DT is
++		 * samsung,exynos-ufs (standard exynos quirks). Override for testing. */
++		int gs = 1;
++		if (PE_parse_boot_argn("ufsgs101", &gs, sizeof(gs))) {
++			su.gs101 = gs != 0;
++		}
++	}
+ 	PE_parse_boot_argn("ufsroot", want, sizeof(want));
+ 	uint32_t rw = 0;
+ 	PE_parse_boot_argn("ufsrw", &rw, sizeof(rw));
+@@ -1131,6 +1216,20 @@ sweet_ufs_init(void)
+ 	lck_mtx_lock(&sweet_ufs_lock);
+ 	error = ufs_take_over_host();
+ 	if (!error) {
++		/* cheetah's device is not left initialised by ABL (unlike gs101): set
++		 * fDeviceInit and give it time, as Linux does (FDEVICEINIT_COMPL_TIMEOUT 1500 ms). */
++		int init_e = sweet_is_gs201() ? ufs_query_set_flag(0x01) : -1;   /* QUERY_FLAG_IDN_FDEVICEINIT; gs201 (cheetah) only */
++		if (sweet_is_gs201()) {
++			printf("SWEET UFS: fDeviceInit set -> %d\n", init_e);
++		}
++		for (int i = 0; sweet_is_gs201() && i < 40; i++) {
++			uint32_t v = 0xffffffff;
++			if (ufs_query_get_flag(0x01, &v) || v == 0) {
++				printf("SWEET UFS: fDeviceInit done after %d ms (v=0x%x)\n", i * 50, v);
++				break;
++			}
++			delay(50);
++		}
+ 		static const uint8_t tur[6] = { 0x00 };
+ 		/* The first command after the bootloader may report a unit attention. */
+ 		for (int i = 0; i < 3 && (error = ufs_scsi(tur, sizeof(tur), 0, false)); i++) {

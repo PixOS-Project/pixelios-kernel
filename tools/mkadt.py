@@ -148,13 +148,13 @@ def audio_node(ph, mode, path=D22AP_ADT):
 
 def wlan_node_default(board, qemu):
     """The iOS-root boot (tools/xrun runs mkadt.py with no flag) carries the wlan node on a board that is not sweet (its tree stays unchanged) and not on a qemu tree."""
-    return board != 'sweet' and not qemu
+    return board != 'sweet' and not qemu and boards._DEVICES[board][2]['soc'] == 'google/gs101'  # gs201 (cheetah): no Wi-Fi driver yet (device/google/cheetah/docs/PORT-TO-MAIN-2026-11-20.md)
 
 
-def product_overrides(props, config):
+def product_overrides(props, config, board='bluejay'):
     """/product edits of the Pixel boards: product-description (About > Model Name, MG ArtworkTraits) and, from soc.json wifi_chipset, wifi-chipset (MobileGestalt WifiChipset,
     research 110 s.7 row WifiChipset 0x19c56d18c; SPEC-WIFI Part F W2). The D22AP tree says 4357 (iPhone X); a board without the soc.json key keeps it (nothing invented)."""
-    out = [(k, v) for k, v in props if k != 'product-description'] + [('product-description', cstr('Pixel 6a'))]
+    out = [(k, v) for k, v in props if k != 'product-description'] + [('product-description', cstr('Pixel 6a' if board == 'sweet' else boards.device_name(board)))]
     if config.get('wifi_chipset'):
         out = [(k, v) for k, v in out if k != 'wifi-chipset'] + [('wifi-chipset', cstr(str(config['wifi_chipset'])))]
     return out
@@ -373,7 +373,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
     ufs = node('sweet-ufs', [
         ph(),
         ('compatible', cstr('qcom,ufshc' if board == 'sweet' else 'google,gs101-ufs')),
-        ('reg', u64(config['ufs_base'], config['ufs_size'])),
+        ('reg', u64(config['ufs_base'], config.get('ufs_map_size', config['ufs_size']))),  # cheetah: ufs_map_size (board.json)
     ])
 
     # pmap_compute_max_asids requires the node even when no overrides are set.
@@ -394,7 +394,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
     product_props = d22ap_product()
     # About > Model Name reads /product product-description (MG ArtworkTraits, docs about-identity report)
     if product_props:
-        product_props = product_overrides(product_props, config)
+        product_props = product_overrides(product_props, config, board)
     product = [node('product', [ph()] + product_props)] if product_props else []
 
     # bsd/dev/sweet_usb.c (patch 0082): the gs101 DWC3 and the DRAM range ABL keeps its event
@@ -496,7 +496,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         if all(k in w for k in ('tcm', 'tcm_bytes', 'atu_r2_off')) else []) + (
         # xnu patch 0174 (Wi-Fi G2, docs/research/107 #3): RC DBI for the Command store, pinned by the driver.
         [('dbi', u64(int(w['dbi'], 0), 0x1000))] if 'dbi' in w else [])
-    ) if w and all(k in w for k in ('mem', 'cfg', 'atu', 'elbi', 'pmu_pcie1_iso')) and not qemu else None
+    ) if w and all(k in w for k in ('mem', 'cfg', 'atu', 'elbi', 'pmu_pcie1_iso')) and not qemu and boards._DEVICES[board][2]['soc'] == 'google/gs101' else None  # the driver pins gs101 values
 
     # Identity of the iPhone X whose userland runs here: compatible[0] is
     # hw.model/hw.target (D22AP), model is hw.machine/hw.product
@@ -508,7 +508,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         # About > Serial Number / Model Number: IOPlatformExpert serial-number -> IOPlatformSerialNumber,
         # MG ModelNumber = root model-number (region-info stays absent so the row is exactly this text). Fake serial, never a real one.
         ('serial-number', cstr('PixOS-Project/pixelios')),
-        ('model-number', cstr('bluejay')),
+        ('model-number', cstr('bluejay' if board == 'sweet' else board)),  # the board codename (bluejay unchanged)
         ('target-type', cstr('D22')),
         ('target-sub-type', cstr('D22AP')),
         ('manufacturer', cstr('Apple Inc.')),
@@ -535,11 +535,17 @@ if __name__ == '__main__':
     parser.add_argument('--cpu-order', help='comma list of physical core numbers in /cpus DT order (a permutation starting with 0 = boot CPU); '
                        'only the child order changes, every property keeps its value. --intent gpu passes 0,6,7,4,5,1,2,3 (sprint-gpu nav19+: with cpus=5 the kernel picks '
                        'the boot A55 + the two A76 + the two X1 first)')
+    parser.add_argument('--allow-no-product', action='store_true', help='gs201: build a phone ADT without /product (SpringBoard then aborts in a loop, observed on cheetah 2026-11-18)')
     args = parser.parse_args()
+    from tools import mkadt_gs201  # noqa: E402  (imports this module: only after it is complete)
+    why = mkadt_gs201.product_required(args.board, args.qemu, D22AP_ADT, args.allow_no_product)
+    if why:
+        sys.exit(why)
     root = build(qemu=args.qemu, highmem=args.highmem, board=args.board, no_ufs=args.no_ufs,
                  wlan_node=wlan_node_default(args.board, args.qemu) and not args.no_wlan_node, bt_node=not args.no_bt_node, audio=audio_mode())
     add_wdt_node(root, args.board, args.qemu)
     add_chg_node(root, args.board, args.qemu)
+    mkadt_gs201.add_gs201_nodes(root, args.board, args.qemu)
     for line in bt_gap_lines(not args.no_bt_node) + audio_gap_lines(audio_mode()):
         print(line)
     if args.cpu_order:

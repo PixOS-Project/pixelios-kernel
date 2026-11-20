@@ -1,0 +1,45 @@
+cheetah: make the unknown-selector answer a boot-arg choice (bluejay parity)
+
+ios-bluejay, which reaches the real lock screen on the Pixel 6a with the same 20H392 userland
+and software rendering, accepts unknown IOMobileFramebuffer selectors (kIOReturnSuccess with
+zeroed outputs; its patch 0046: "Everything else is accepted and logged once"). Patch 0154
+changed ours to kIOReturnUnsupported, and that answer was only ever combined with the old
+(1440x3120) geometry, so the proven combination was never tested here.
+
+Default is now bluejay's behaviour; sweetfb_strict=1 restores 0154's kIOReturnUnsupported.
+
+Ported onto main as 0402 (2026-11-20) from wip/cheetah-usb-wdt 0169: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Main answers unknown selectors with kIOReturnUnsupported (0289); gs201 keeps the cheetah answer (kIOReturnSuccess, zero-filled) unless sweetfb_strict=1. Our 0154 (unsupported) is not ported: main already does it.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -2480,11 +2480,28 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 	case kSweetFBSupportedFrameInfo:
+ 	case kSweetFBSetBlock:
+ 	case kSweetFBGetBlock:            /* no display data blocks (gamut etc.): "absent", not "present and zero" */
+-	default:
++	default: {
++		/*
++		 * gs201 (cheetah): accept and zero-fill unknown selectors (backboardd asks 27/50/68/84/79), as the
++		 * cheetah UI ran with (ios-bluejay parity, its patch 0046); sweetfb_strict=1 gives the
++		 * kIOReturnUnsupported answer every other board uses (patch 0289).
++		 */
++		static int strict = -1;
++
++		if (strict < 0) {
++			int v = 0;
++
++			strict = (PE_parse_boot_argn("sweetfb_strict", &v, sizeof(v)) && v != 0) ? 1 : 0;
++		}
++		if (sweet_gs201 && strict == 0) {
++			ret = kIOReturnSuccess;
++			break;
++		}
+ 		ret = kIOReturnUnsupported;
+ 		gap = true;
+ 		break;
+ 	}
++	}
+ 
+ 	for (uint32_t i = 0; i < args->scalarOutputCount; i++) {
+ 		args->scalarOutput[i] = i < outCount ? out[i] : 0;

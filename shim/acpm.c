@@ -28,7 +28,15 @@
 #include <stdint.h>
 #include "acpm.h"
 
-#if SOC_GS101 && defined(ACPM_MBOX_BASE)
+/* gs201 (S2MPG12) is READ-ONLY: its LDO26M enable is bits 7:6 (google-modules/soc/gs 057ab18a s2mpg12-regulator.c:284-285), not the bit 7
+ * acpm_pmic_update builds, and no gs201 writer has been reviewed. An image that could build any UPDATE / FREQ_REQ must not exist for it.
+ * (GPU_RAIL_ON is compiled on every build for the audit copy acpm_railon.o; on gs201 its writer is absent because soc.json has no
+ * acpm.s2mpg11 block, so ACPM_S11_ON_KNOWN is undefined.) */
+#if SOC_GS201 && (defined(TOUCH_RAILS_WRITE) || defined(TOUCH_DVFS_WRITE) || defined(GPU_CLK))
+#error "shim/acpm.c: gs201 is read-only (FUNC_READ of the two touch rails only)"
+#endif
+
+#if (SOC_GS101 || SOC_GS201) && defined(ACPM_MBOX_BASE)
 
 /* Layout of struct acpm_framework at SRAM + initdata_off: GK fw_header/framework.h:36-133 [src]; offsets hand-derived from the
  * struct (doc 23 section 2: "verify against a SRAM dump before trusting them") = [guess] until layout_verified. */
@@ -209,7 +217,7 @@ int acpm_unsure(uint32_t why)
 	return why == ACPM_W_LAYOUT || why == ACPM_W_UNIT || why == ACPM_W_VSEL;
 }
 
-#if SOC_GS101 && defined(ACPM_MBOX_BASE)
+#if (SOC_GS101 || SOC_GS201) && defined(ACPM_MBOX_BASE)
 
 static int overlap(uintptr_t a, uintptr_t an, uintptr_t b, uintptr_t bn)
 {
@@ -579,6 +587,26 @@ int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct
 {
 	t->n = 0;
 	return read1(c, reg, val, t, &t->a);
+}
+
+/* S2MPG12 PM STATUS1 (soc.json gs201 acpm.pwrkey, ACPM_PWRKEY_REG) READ for PWRKEY_READ: the same FUNC_READ transaction as acpm_pmic_read
+ * above (same channel, PM block pmic_addr), for this one status register only. Never the INT registers 0x00-0x04 (read-to-clear,
+ * s2mpg12-irq.c). Without the macro every call refuses. */
+int acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
+{
+#ifdef ACPM_PWRKEY_REG
+	int e;
+
+	t->n = 1;
+	e = xfer(c, XM_PMIC, pmic_w0(c, ACPM_PWRKEY_REG), FUNC_READ, 0, 0, t, &t->a);
+	if (!e)
+		*val = t->a.value;
+	return e;
+#else
+	(void)c; (void)val;
+	t->n = 1;
+	return refuse(&t->a, ACPM_E_UNSURE, ACPM_W_ARG);
+#endif
 }
 
 /* S2MPG11 (sub PMIC, speedy channel 1, GPU rails) READ for --gpu-rails (docs/research/27): the same transaction as the S2MPG10 read above
@@ -1121,6 +1149,12 @@ int acpm_pmic_update(const struct acpm_cfg *c, uint32_t reg, uint32_t val, uint3
 int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
 	(void)c; (void)reg; (void)val; (void)t;
+	return ACPM_E_UNSURE;
+}
+
+int acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
+{
+	(void)c; (void)val; (void)t;
 	return ACPM_E_UNSURE;
 }
 

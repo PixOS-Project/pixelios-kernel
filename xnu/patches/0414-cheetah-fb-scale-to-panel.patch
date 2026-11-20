@@ -1,0 +1,310 @@
+cheetah: scale the logical screen up to fill the panel
+
+Observed on hardware 2026-11-19 (0179 build, user photo): iOS ran in a 1125x2436 window
+centred 1:1 on the 1440x3120 panel, with 157 px black borders left/right and 342 px
+top/bottom (patch 0165 kept the iPhone X size for userland, patch 0176 cleared the border).
+
+Userland still sees 1125x2436 (its layouts are written for 375x812 points). The present
+blit now scales that image uniformly by min(panel/logical) onto the panel: 1440/1125 = 32/25
+on cheetah, i.e. 1440x3119 at 0,0 (one black row at the bottom), nearest neighbour.
+SweetHID maps touches back with the same arithmetic (new pure header
+iokit/Kernel/arm/sweet_display_scale.h, host test shim/display_scale_host_test.c).
+
+Only taken when the panel is larger than the logical screen (cheetah); sweet/bluejay
+(panel smaller) and sweetfb_native=1 are unchanged. sweetfb_scale=0 gives back the 1:1
+centred image. Writes framebuffer RAM only, no display registers.
+
+Ported onto main as 0414 (2026-11-20) from wip/cheetah-usb-wdt 0181: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -35,6 +35,7 @@
+  * the first swap on (it still reaches the persistent log; panics draw).
+  */
+ #include "SweetSurface.h"
++#include "sweet_display_scale.h"
+ #include "../../../bsd/dev/sweet_mali.h"   /* patch 0186: sweet_mali_seq_peek for SWEET SWAPT */
+ 
+ extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
+@@ -434,6 +435,11 @@ public:
+ 	uint32_t      fWidth, fHeight, fRowBytes;
+ 	uint32_t      fLogicalW, fLogicalH;     /* size reported to userland */
+ 	int32_t       fOffX, fOffY;             /* logical origin of the panel */
++	/* 0181: logical screen scaled up to fill a larger panel (fScaled); fColMap/fRowMap: panel offset from
++	 * the pan origin -> logical coordinate, fScale.sw / fScale.sh entries */
++	struct sweet_display_scale fScale;
++	bool          fScaled;
++	uint16_t     *fColMap, *fRowMap;
+ 	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
+ 	IOMemoryMap  *fMap;
+ 	SweetSurface *fSurface;         /* the panel memory as an IOSurface */
+@@ -659,6 +665,45 @@ AppleCLCD::start(IOService *provider)
+ 	}
+ 	fOffX = (int32_t)(fLogicalW - fWidth) / 2;
+ 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
++	/*
++	 * 0181: fill the panel. Observed on hardware 2026-11-19 (cheetah, 0179): the 1125x2436 logical screen sat 1:1 in
++	 * the middle of the 1440x3120 panel with 157/342 px black borders. A panel larger than the logical screen now
++	 * shows it scaled uniformly by min(panel/logical) = 32/25 on cheetah (1440x3119, nearest neighbour, see
++	 * sweet_display_scale.h); userland still sees 1125x2436 and hid/SweetHID.cpp maps touches back with the same
++	 * arithmetic. Framebuffer RAM only. sweetfb_scale=0 keeps the 1:1 centred image of 0165.
++	 */
++	fScaled = false;
++	fColMap = fRowMap = NULL;
++	{
++		int scale = 1;
++		PE_parse_boot_argn("sweetfb_scale", &scale, sizeof(scale));
++		if (scale != 0 && fOffX <= 0 && fOffY <= 0 &&
++		    sweet_display_scale_init(&fScale, fWidth, fHeight, fLogicalW, fLogicalH)) {
++			fColMap = IONew(uint16_t, fScale.sw);
++			fRowMap = IONew(uint16_t, fScale.sh);
++			if (fColMap != NULL && fRowMap != NULL) {
++				for (uint32_t i = 0; i < fScale.sw; i++) {
++					fColMap[i] = (uint16_t)sweet_display_to_logical(&fScale, (int32_t)i, 0, fLogicalW);
++				}
++				for (uint32_t i = 0; i < fScale.sh; i++) {
++					fRowMap[i] = (uint16_t)sweet_display_to_logical(&fScale, (int32_t)i, 0, fLogicalH);
++				}
++				fScaled = true;
++				IOLog("SWEET FB: logical %ux%u scaled %u/%u to %ux%u at %d,%d on the %ux%u panel\n",
++				    fLogicalW, fLogicalH, fScale.num, fScale.den, fScale.sw, fScale.sh, fScale.panx, fScale.pany,
++				    fWidth, fHeight);
++			} else {
++				if (fColMap != NULL) {
++					IODelete(fColMap, uint16_t, fScale.sw);
++				}
++				if (fRowMap != NULL) {
++					IODelete(fRowMap, uint16_t, fScale.sh);
++				}
++				fColMap = fRowMap = NULL;
++				IOLog("SWEET FB: no memory for the scale maps, presenting 1:1\n");
++			}
++		}
++	}
+ 	fLock = IOLockAlloc();
+ 	sweet_panel_register(this);   /* patch 0276 */
+ 	fClients = OSArray::withCapacity(4);
+@@ -2096,9 +2141,12 @@ AppleCLCD::present(const uint8_t *rec)
+ 		if (dx < 0 || dy < 0) {
+ 			dx = dy = 0;
+ 		}
+-		/* Logical (presented) display coordinates -> panel coordinates. */
+-		dx -= fOffX;
+-		dy -= fOffY;
++		/* Logical (presented) display coordinates -> panel coordinates (1:1 only; the scaled
++		 * path keeps logical coordinates and maps per panel pixel below). */
++		if (!fScaled) {
++			dx -= fOffX;
++			dy -= fOffY;
++		}
+ 		if (dx < 0) {
+ 			sx -= dx;
+ 			w += dx;
+@@ -2115,11 +2163,12 @@ AppleCLCD::present(const uint8_t *rec)
+ 		if (h > (int32_t)s->height - sy) {
+ 			h = (int32_t)s->height - sy;
+ 		}
+-		if (w > (int32_t)fWidth - dx) {
+-			w = (int32_t)fWidth - dx;
++		/* destination bounds: the logical screen when scaled, else the panel */
++		if (w > (int32_t)(fScaled ? fLogicalW : fWidth) - dx) {
++			w = (int32_t)(fScaled ? fLogicalW : fWidth) - dx;
+ 		}
+-		if (h > (int32_t)fHeight - dy) {
+-			h = (int32_t)fHeight - dy;
++		if (h > (int32_t)(fScaled ? fLogicalH : fHeight) - dy) {
++			h = (int32_t)(fScaled ? fLogicalH : fHeight) - dy;
+ 		}
+ 		uint64_t last = (uint64_t)s->offset + (uint64_t)(sy + h - 1) * s->bytesPerRow +
+ 		    (uint64_t)(sx + w) * 4;
+@@ -2152,7 +2201,47 @@ AppleCLCD::present(const uint8_t *rec)
+ 				int v = sweet_gs201 ? 1 : 0;
+ 				alpha = PE_parse_boot_argn("sweetfb_alpha", &v, sizeof(v)) ? (v != 0) : (sweet_gs201 ? 1 : 0);
+ 			}
+-			for (int32_t y = 0; y < h; y++) {
++			if (fScaled) {
++				/*
++				 * 0181: logical rect [dx, dx+w) x [dy, dy+h) covers panel pixels [to_panel(dx), to_panel(dx+w)) from
++				 * the pan origin (sweet_display_scale.h); each shows source pixel sx + map[X] - dx (map[X] lies in
++				 * [dx, dx+w) there, so the source bounds checked above hold). Same alpha rule as the 1:1 copy.
++				 */
++				int32_t X0 = sweet_display_to_panel(&fScale, dx), X1 = sweet_display_to_panel(&fScale, dx + w);
++				int32_t Y0 = sweet_display_to_panel(&fScale, dy), Y1 = sweet_display_to_panel(&fScale, dy + h);
++				if (X1 > (int32_t)fScale.sw) {
++					X1 = (int32_t)fScale.sw;
++				}
++				if (Y1 > (int32_t)fScale.sh) {
++					Y1 = (int32_t)fScale.sh;
++				}
++				for (int32_t Y = Y0; Y < Y1; Y++) {
++					volatile uint32_t *dst = (volatile uint32_t *)(fPixels +
++					    (uint64_t)(fScale.pany + Y) * fRowBytes + (uint64_t)fScale.panx * 4);
++					const uint8_t *srow = (const uint8_t *)(src + s->offset +
++					    (uint64_t)(sy + (int32_t)fRowMap[Y] - dy) * s->bytesPerRow + (uint64_t)sx * 4);
++
++					for (int32_t X = X0; X < X1; X++) {
++						uint32_t sp;
++
++						memcpy(&sp, srow + (uint64_t)((int32_t)fColMap[X] - dx) * 4, 4);
++						uint32_t a = alpha ? sp >> 24 : 255;
++						if (a == 0) {
++							continue;
++						}
++						if (a == 255) {
++							dst[X] = sp;
++							continue;
++						}
++						uint32_t dp = dst[X];
++						uint32_t r = (((sp & 0xff) * a) + ((dp & 0xff) * (255 - a))) / 255;
++						uint32_t g = ((((sp >> 8) & 0xff) * a) + (((dp >> 8) & 0xff) * (255 - a))) / 255;
++						uint32_t b = ((((sp >> 16) & 0xff) * a) + (((dp >> 16) & 0xff) * (255 - a))) / 255;
++						dst[X] = (0xffu << 24) | (b << 16) | (g << 8) | r;
++					}
++				}
++			}
++			for (int32_t y = 0; !fScaled && y < h; y++) {
+ 				volatile uint32_t *dst = (volatile uint32_t *)(fPixels +
+ 				    (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4);
+ 				const uint8_t *srow = (const uint8_t *)(src + s->offset +
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -28,6 +28,7 @@
+ #include "IOHIDKeys.h"
+ #include "IOHIDPrivateKeys.h"
+ #include "IOHIDUsageTables.h"
++#include "../sweet_display_scale.h"
+ #include <sys/sysctl.h>
+ 
+ /* Patch 0275 (sprint GPU 2026-11-09, frame capture): after the measured repetitions of sweetnav, a CAPTURE repetition (sweetnav bit 0x100) walks the
+@@ -387,6 +388,8 @@ private:
+ 	int fLogicalW, fLogicalH, fOffX, fOffY;
+ 	int fPanelW, fPanelH;		/* digitizer coordinate range = panel pixels; 1080x2400 (sweet) unless panel() */
+ 	bool fPanelSet, fNative;
++	bool fScaled;			/* 0181: the framebuffer scales the logical screen up to the panel */
++	struct sweet_display_scale fScale;
+ 	bool fDown[SWEET_TOUCH_FINGERS];
+ 	bool fEdge[SWEET_TOUCH_FINGERS];
+ 	IOFixed fX[SWEET_TOUCH_FINGERS];
+@@ -1602,7 +1605,11 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ 	 * clamped onto the visible image's edge, so a swipe from the panel border is an edge swipe.
+ 	 */
+ 	int lx = x + fOffX, ly = y + fOffY;
+-	if (fPanelSet) {
++	if (fScaled) {
++		/* 0181: the inverse of SweetFramebuffer's scaled present (same sweet_display_scale.h arithmetic, clamped) */
++		lx = sweet_display_to_logical(&fScale, x, fScale.panx, fScale.lw);
++		ly = sweet_display_to_logical(&fScale, y, fScale.pany, fScale.lh);
++	} else if (fPanelSet) {
+ 		lx = lx < 0 ? 0 : (lx > fLogicalW - 1 ? fLogicalW - 1 : lx);
+ 		ly = ly < 0 ? 0 : (ly > fLogicalH - 1 ? fLogicalH - 1 : ly);
+ 	}
+@@ -1748,8 +1755,18 @@ SweetHIDTouch::panel(int w, int h)
+ 	fOffX = (fLogicalW - w) / 2;
+ 	fOffY = (fLogicalH - h) / 2;
+ 	fPanelSet = true;
++	/* 0181: same decision as AppleCLCD::start (sweetfb_scale, default on; panel larger than the logical screen) */
++	int scale = 1;
++	PE_parse_boot_argn("sweetfb_scale", &scale, sizeof(scale));
++	fScaled = !fNative && scale != 0 && fOffX <= 0 && fOffY <= 0 &&
++	    sweet_display_scale_init(&fScale, (uint32_t)w, (uint32_t)h, (uint32_t)fLogicalW, (uint32_t)fLogicalH);
+ 	IOLockUnlock(fLock);
+-	IOLog("SWEET HID: touch panel %dx%d -> logical %dx%d, offset %d,%d\n", w, h, fLogicalW, fLogicalH, fOffX, fOffY);
++	if (fScaled) {
++		IOLog("SWEET HID: touch panel %dx%d -> logical %dx%d, scaled %u/%u at %d,%d\n", w, h, fLogicalW, fLogicalH,
++		    fScale.num, fScale.den, fScale.panx, fScale.pany);
++	} else {
++		IOLog("SWEET HID: touch panel %dx%d -> logical %dx%d, offset %d,%d\n", w, h, fLogicalW, fLogicalH, fOffX, fOffY);
++	}
+ }
+ 
+ extern "C" void
+diff --git a/iokit/Kernel/arm/sweet_display_scale.h b/iokit/Kernel/arm/sweet_display_scale.h
+new file mode 100644
+--- /dev/null
++++ b/iokit/Kernel/arm/sweet_display_scale.h
+@@ -0,0 +1,83 @@
++/*
++ * Uniform scaling of the logical screen onto a larger panel (patch 0181): the pure arithmetic shared by
++ * SweetFramebuffer.cpp (the present blit) and hid/SweetHID.cpp (touch mapping), so both use the same panel <-> logical
++ * relation. No kernel headers: shim/display_scale_host_test.c builds this file with plain cc.
++ *
++ * The logical screen (lw x lh, what userland is told) is scaled by num/den = min(pw/lw, ph/lh) and centred at
++ * (panx, pany) on the panel (pw x ph). Panel pixel P (relative to the pan origin) shows logical pixel
++ * floor(P * den / num); logical pixels [l0, l1) cover exactly the panel pixels [ceil(l0 * num / den), ceil(l1 * num / den)).
++ * Cheetah (read from source, numbers checked by the host test): 1125x2436 on 1440x3120 -> 32/25, 1440x3119 at 0,0.
++ */
++#ifndef SWEET_DISPLAY_SCALE_H
++#define SWEET_DISPLAY_SCALE_H
++
++#include <stdint.h>
++
++struct sweet_display_scale {
++	uint32_t num, den;      /* panel pixels per logical pixel = num / den (num >= den) */
++	uint32_t sw, sh;        /* panel size of the scaled image: ceil(lw * num / den), ceil(lh * num / den) */
++	uint32_t lw, lh;        /* logical size */
++	int32_t panx, pany;     /* panel origin of the scaled image */
++};
++
++static inline uint32_t
++sweet_display_ceil_scale(uint64_t l, uint32_t num, uint32_t den)
++{
++	return (uint32_t)((l * num + den - 1) / den);
++}
++
++/*
++ * 1 and *g filled when the panel is at least as large as the logical screen in both dimensions and larger in one
++ * (the case scaling is for); 0 otherwise (sizes zero, or a panel smaller than the logical screen: not scaled).
++ */
++static inline int
++sweet_display_scale_init(struct sweet_display_scale *g, uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh)
++{
++	if (pw == 0 || ph == 0 || lw == 0 || lh == 0 || pw > 0xffff || ph > 0xffff || lw > 0xffff || lh > 0xffff) {
++		return 0;
++	}
++	if (pw < lw || ph < lh || (pw == lw && ph == lh)) {
++		return 0;
++	}
++	/* the smaller ratio: pw/lw <= ph/lh  <=>  pw*lh <= ph*lw */
++	if ((uint64_t)pw * lh <= (uint64_t)ph * lw) {
++		g->num = pw;
++		g->den = lw;
++	} else {
++		g->num = ph;
++		g->den = lh;
++	}
++	g->lw = lw;
++	g->lh = lh;
++	g->sw = sweet_display_ceil_scale(lw, g->num, g->den);
++	g->sh = sweet_display_ceil_scale(lh, g->num, g->den);
++	if (g->sw > pw || g->sh > ph) {
++		return 0;
++	}
++	g->panx = (int32_t)(pw - g->sw) / 2;
++	g->pany = (int32_t)(ph - g->sh) / 2;
++	return 1;
++}
++
++/* Logical coordinate shown at panel coordinate p along one axis (pan = panx or pany, lsize = lw or lh), clamped
++ * to [0, lsize - 1] so a contact on the black border lands on the image edge. */
++static inline int32_t
++sweet_display_to_logical(const struct sweet_display_scale *g, int32_t p, int32_t pan, uint32_t lsize)
++{
++	int64_t r = (int64_t)p - pan;
++
++	if (r < 0) {
++		return 0;
++	}
++	r = r * g->den / g->num;
++	return r > (int64_t)lsize - 1 ? (int32_t)lsize - 1 : (int32_t)r;
++}
++
++/* First panel coordinate (relative to the pan origin) that shows logical coordinate l or later, 0 <= l <= lsize. */
++static inline int32_t
++sweet_display_to_panel(const struct sweet_display_scale *g, int32_t l)
++{
++	return l <= 0 ? 0 : (int32_t)sweet_display_ceil_scale((uint64_t)l, g->num, g->den);
++}
++
++#endif /* SWEET_DISPLAY_SCALE_H */

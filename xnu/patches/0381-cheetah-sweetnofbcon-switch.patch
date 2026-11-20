@@ -1,0 +1,25 @@
+Ported onto main as 0381 (2026-11-20) from wip/cheetah-usb-wdt 0146: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1276,8 +1276,17 @@ serial_init(void)
+ 	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
+ 
+ 	int sweet_no_gadget = 0;
+-
+-	fbcon_probe();
++	int sweet_no_fbcon = 0;
++
++	/* BRING-UP (cheetah): the console owns the panel and overwrites whatever the UI
++	 * draws. sweetnofbcon=1 leaves the framebuffer to IOMobileFramebuffer/backboardd
++	 * so a real UI can be seen (at the cost of the kernel log on the panel). */
++	if (PE_parse_boot_argn("sweetnofbcon", &sweet_no_fbcon, sizeof(sweet_no_fbcon)) &&
++	    sweet_no_fbcon) {
++		sweet_no_fbcon = 1;
++	} else {
++		fbcon_probe();
++	}
+ 	/* BRING-UP (cheetah): the gadget console is the complex sink and is suspected of
+ 	 * hanging the boot inside kprintf. sweetnogadget=1 leaves the panel only, so the
+ 	 * two can be compared. */

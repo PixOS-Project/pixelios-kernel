@@ -1,0 +1,26 @@
+cheetah: one more crash slot (15 lines = five processes)
+
+Observed on hardware 2026-11-09: with 12 slots (four processes) AegirPoster was evicted as
+soon as four poster extensions had crashed (CollectionsPoster, PridePosterExtension,
+UnityPosterExtension, WeatherPoster). 15 slots keep five processes; the pinned block is then
+72 of the 97 panel rows (fbcon_glyph_at() already refuses to draw outside the panel, so a
+2400 px panel stays safe).
+
+Ported onto main as 0393 (2026-11-20) from wip/cheetah-usb-wdt 0160: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -887,8 +887,10 @@ static unsigned int fbcon_ring_n, fbcon_cur_len;
+  * so a plain ring of the last N lines only ever showed the most recent crash - the earlier
+  * ones (driverkitd, ...) were pushed out while the last one repeated. One slot per
+  * (process, line kind): a process that crashes again replaces its own slot, a new process
+- * gets its own. 12 slots = the last four processes with their sig, pc and reason lines. */
+-#define FBCON_CRASH_MAX 12
++ * gets its own. 15 slots = the last five processes with their sig, pc and reason lines
++ * (12 was one process too few: AegirPoster was evicted once four poster extensions had
++ * crashed on cheetah, 2026-11-09). */
++#define FBCON_CRASH_MAX 15
+ static char fbcon_crash[FBCON_CRASH_MAX][FBCON_LINE];
+ static char fbcon_crash_key[FBCON_CRASH_MAX][20];
+ static unsigned int fbcon_crash_tick[FBCON_CRASH_MAX];

@@ -9,6 +9,8 @@ __pycache__/
 backup/
 dtb/
 recovery/
+# local downloads at the repo root: APKs, patched boot images (never commit firmware or rooted boot images)
+/Download/
 # Apple artifacts and local research
 /research
 *.ipsw

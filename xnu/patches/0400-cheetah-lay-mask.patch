@@ -1,0 +1,25 @@
+cheetah: include the layer mask in the SWEET LAY summary
+
+Observed on hardware 2026-11-10: the summary lists one layer (id2/id3, 1125x2436, opaque
+black) but an id list alone cannot tell "the record enables only one layer" from "three more
+layers are disabled". The summary now starts with the record's mask, e.g. "mask0x1 id2 ...",
+which says exactly which of the four layer slots CoreAnimation hands the display. Read-only.
+
+Ported onto main as 0400 (2026-11-20) from wip/cheetah-usb-wdt 0167: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Placed in main's AppleCLCD::present() after `lay[0] = 0;`.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1867,6 +1867,12 @@ AppleCLCD::present(const uint8_t *rec)
+ 	bool lay_due = sweet_gs201 && ((lay_tick++ % 30) == 0);    /* gs201 (cheetah) only */
+ 
+ 	lay[0] = 0;
++	if (lay_due) {
++		/* The mask says which of the four layer slots the record enables: an id-only
++		 * summary cannot tell "no second layer" from "disabled second layer". */
++		snprintf(lay, sizeof(lay), "mask0x%x ", mask);
++		laylen = (unsigned int)__builtin_strlen(lay);
++	}
+ 	if (ct_on) {
+ 		ct_t0 = mach_absolute_time();
+ 	}

@@ -9,7 +9,7 @@ Every value is read from the fetched Google sources (default ~/pixelios-artifact
   * the block base addresses come from gs101-pcie.dtsi (cross-checked against soc.json "wlan").
 Hand-written rows (the GPIO, SMC, delay and wait steps) carry an ANCHOR: the generator fails if the cited source line does not contain the expected text, so a stale cite is a build error.
 The output is deterministic; tools/test_wlan_seq.py regenerates it and compares (skipped when the refs are not on the machine); the table hash is pinned in tools/test-bluejay-boot.py.
-Usage: tools/gen_wlan_seq.py [--check]   (writes the file, or with --check compares)."""
+Usage: tools/gen_wlan_seq.py [--soc gs201] [--check]   (writes the file, or with --check compares; --soc gs201: tools/gen_wlan_seq_gs201.py)."""
 import ast
 import hashlib
 import json
@@ -44,7 +44,7 @@ KINDS = ("gpio_dat", "gpio_con", "mmio_rmw", "mmio_write", "smc_iso", "delay", "
 BLOCKS = ("GPP14", "GPH2", "PMA", "PCS", "ELBI", "IA", "DBI", "PMU", "ATU", "CFG", "MEM")
 FULL = 0xFFFFFFFF
 TAG_SRC, TAG_GUESS = "read from source", "guess"
-
+globals().update(__import__("gen_wlan_seq_gs201").gs201_globals(sys.argv, ROOT))	# --soc gs201 (cheetah): its reference paths, before any helper reads a file
 _lines_cache = {}
 
 
@@ -962,7 +962,7 @@ def dump(doc):
 
 
 if __name__ == "__main__":
-    text = dump(finish())
+    text = dump(__import__("gen_wlan_seq_gs201").finish_gs201(globals(), sys.argv) or finish())	# --soc gs201: tools/gen_wlan_seq_gs201.py
     if "--check" in sys.argv:
         if OUT.read_text() != text:
             raise SystemExit(f"{OUT} differs from the regenerated table")

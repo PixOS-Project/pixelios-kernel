@@ -18,6 +18,21 @@ _head:
 _start:
 	msr	daifset, #0xf
 	mov	x19, x0			/* DTB pointer from ABL */
+#if SOC_GS201
+	/*
+	 * gs201: turn the MMU (and caches) off for EL1 unconditionally, before the first
+	 * load or store: the Linux arm64 boot protocol promises MMU-off entry, but
+	 * an ABL that enters at EL1 instead of EL2 leaves SCTLR_EL1 as it was, and
+	 * every physical write (the pstore zone, the framebuffer, the watchdogs)
+	 * would then run through the bootloader's page tables and fault. The same
+	 * value is written again in the EL2 path below, where it is harmless.
+	 * Bits: ARMv8.2 RES1 11/20/22/23/28/29 = 0x30d00800; M/A/C/I/WXN/EE = 0.
+	 */
+	mov	x2, #0x0800
+	movk	x2, #0x30d0, lsl #16
+	msr	sctlr_el1, x2
+	isb
+#endif
 	mrs	x21, CurrentEL
 	lsr	x21, x21, #2
 	msr	spsel, #1

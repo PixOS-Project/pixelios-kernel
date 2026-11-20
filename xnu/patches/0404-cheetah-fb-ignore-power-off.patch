@@ -1,0 +1,33 @@
+cheetah: boot arg to ignore the display power-off request
+
+Observed on hardware 2026-11-11: the kernel fades the panel to black when the window server
+asks for "display off" (selector 12), and that fade erases the panel memory - including the
+log overlay - so a working system looks dead and "no new log lines" appear, although the ring
+keeps collecting. sweetfb_ignorepower=1 keeps the panel lit and logs the ignored request once
+per event, so the next boot can tell "UI turned the panel off" from "the system stalled".
+
+Ported onto main as 0404 (2026-11-20) from wip/cheetah-usb-wdt 0171: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -2430,6 +2430,19 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 	case kSweetFBRequestPowerChange:
+ 		if (args->scalarInputCount >= 1) {
+ 			bool off = args->scalarInput[0] == 0;
++			static int ignore = -1;
++
++			if (ignore < 0) {
++				int v = 0;
++
++				ignore = (PE_parse_boot_argn("sweetfb_ignorepower", &v, sizeof(v)) && v != 0) ? 1 : 0;
++			}
++			if (ignore && off) {
++				/* Keep the panel lit: the fade to black also erases the log overlay, which
++				 * makes a working system look dead (2026-11-11). */
++				IOLog("SWEET FB: display off ignored (sweetfb_ignorepower)\n");
++				break;
++			}
+ 			IOLockLock(fFB->fLock);
+ 			if (off != fFB->fPowerOff) {
+ 				fFB->fPowerOff = off;

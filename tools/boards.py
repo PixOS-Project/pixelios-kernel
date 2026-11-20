@@ -57,6 +57,11 @@ _DEVICES = load_devices()
 BOARDS = {name: v[3] for name, v in _DEVICES.items()}
 
 
+def device_name(board):
+    """Marketing name from board.json "name" (e.g. "Pixel 7 Pro"): the About page's Model Name (tools/mkadt.py)."""
+    return _DEVICES[board][2]["name"]
+
+
 def device_dir(board):
     return os.path.relpath(_DEVICES[board][0], ROOT)
 
@@ -110,6 +115,20 @@ _ACPM_PINS = {
     "desc_stride": 0x48,                                                     # framework.h:97-133 (guess until layout_verified)
 }
 _ACPM_RAIL_REGS = (0x5C, 0x5D)  # S2MPG10_PM_L25M_CTRL / L26M_CTRL, enable = bit 7 (gk_s2mpg10-register.h:108-109, regulator.c:275-278)
+# gs201 (Pixel 7 / 7 Pro): addresses from the captured cheetah DT (device/google/cheetah/hardware/kernel-devicetree.dts acpm_ipc
+# l. 6180-6195; s2mpg12mfd acpm-ipc-channel = 2 l. 11510); speedy/i2c channel 0 and PMIC address 1 = google-modules/soc/gs 057ab18a
+# drivers/mfd/s2mpg12-core.c:30,63 (I2C_ADDR_PMIC, u8 channel = 0); mailbox offsets acpm_ipc.h:105-117 (same as gs101); stride
+# 0x48 OBSERVED on cheetah 2026-11-19 (device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md, ACPM_PROBE).
+_ACPM_PINS_GS201 = {
+    "mbox_base": 0x18210000, "sram_base": 0x18500000, "sram_size": 0x48000, "initdata_off": 0xA000,
+    "ch_id": 2, "speedy_ch": 0, "pmic_addr": 1,
+    "intgr1": 0x40, "intcr0": 0x24, "intsr0": 0x2c,
+    "desc_stride": 0x48,
+}
+# S2MPG12_PM_L25M_CTRL / L26M_CTRL (s2mpg12-register.h:112-113). NOTE: LDO26M's enable is bits 7:6 (s2mpg12-regulator.c:284-285),
+# so the bit-7 UPDATE of acpm_pmic_update is wrong for it: gs201 images are read-only (shim/acpm.c refuses TOUCH_RAILS_WRITE on gs201).
+_ACPM_RAIL_REGS_GS201 = (0x44, 0x45)
+_ACPM_BY_SOC = {"GS101": (_ACPM_PINS, _ACPM_RAIL_REGS), "GS201": (_ACPM_PINS_GS201, _ACPM_RAIL_REGS_GS201)}
 
 
 _GPU_PINS = {"mali": 0x1C500000, "id_expect": 0x92020010, "shader_present": 0x779FFF, "tiler_present": 0x1, "l2_present": 0x1, "stack_present": 0x7F,
@@ -148,19 +167,22 @@ def _gpu_check(g):
             raise ValueError(f"gpu.{k} = {g.get(k)!r}: pinned to {want:#x} (tools/boards.py _GPU_PINS, observed in docs/research/27); change the pin and its citation together")
 
 
-def _acpm_check(a):
+def _acpm_check(a, soc="GS101"):
     """Fail the build if the acpm block moved a pinned constant, or if a rail's voltage-code window is unknown or wrong while
     layout_verified / elem_unit_verified is 1. The window must equal what the regulator group (min + step * code) and the device-tree
     limits give: code = (uV - group_min_uv) / step_uv, 0..63 (vsel_mask 63)."""
-    for k, want in _ACPM_PINS.items():
+    if soc not in _ACPM_BY_SOC:
+        raise ValueError(f"acpm: no pinned ACPM constants for SoC {soc} (tools/boards.py _ACPM_BY_SOC)")
+    pins, rail_regs = _ACPM_BY_SOC[soc]
+    for k, want in pins.items():
         if _num(a[k]) != want:
             raise ValueError(f"acpm.{k} = {a[k]!r}: pinned to {want:#x} (tools/boards.py _ACPM_PINS, cited there); change the pin and its citation together")
     if _num(a["elem_unit"]) not in (1, 4) or _num(a["layout_verified"]) not in (0, 1) or _num(a["elem_unit_verified"]) not in (0, 1):
         raise ValueError("acpm.elem_unit must be 1 (bytes) or 4 (words); the verified flags 0 or 1")
-    if len(a["rails"]) != len(_ACPM_RAIL_REGS):
+    if len(a["rails"]) != len(rail_regs):
         raise ValueError("acpm.rails: expected the two touch rails LDO25M and LDO26M")
     armed = _num(a["layout_verified"]) or _num(a["elem_unit_verified"])
-    for r, reg in zip(a["rails"], _ACPM_RAIL_REGS):
+    for r, reg in zip(a["rails"], rail_regs):
         if _num(r["reg"]) != reg:
             raise ValueError(f"acpm.rails {r['name']}: reg {r['reg']!r}, pinned to {reg:#x}")
         lo, hi = r["vsel_min"], r["vsel_max"]
@@ -364,10 +386,10 @@ def dvfs_requests(board, csv):
     return vals
 
 
-def _acpm_macros(v):
+def _acpm_macros(v, soc="GS101"):
     """ACPM_* macros for shim/acpm.c (soc.json "acpm", docs/research/23). null vsel_min/vsel_max = unknown (VSEL_KNOWN 0)."""
     a = v["acpm"]
-    _acpm_check(a)
+    _acpm_check(a, soc)
     out = []
 
     def n(name, value):
@@ -388,6 +410,9 @@ def _acpm_macros(v):
     n("LAYOUT_VERIFIED", a["layout_verified"])
     n("ELEM_UNIT", a["elem_unit"])
     n("ELEM_UNIT_VERIFIED", a["elem_unit_verified"])
+    if "pwrkey" in a:	# gs201: S2MPG12 PM STATUS1 power-key level (READ only, shim PWRKEY_READ / acpm_pwrkey_read)
+        n("PWRKEY_REG", a["pwrkey"]["reg"])
+        n("PWRKEY_BIT", a["pwrkey"]["bit"])
     for i, r in enumerate(a["rails"]):
         n(f"RAIL{i}_REG", r["reg"])
         known = r["vsel_min"] is not None and r["vsel_max"] is not None
@@ -547,11 +572,18 @@ def c_header(board: str) -> str:
         "FB_BASE": "fb_base", "FB_SIZE": "fb_size", "FB_W": "fb_width",
         "FB_H": "fb_height", "FB_STRIDE": "fb_stride", "UFS_BASE": "ufs_base",
         "UFS_PRDT_BYTE_GRAN": "ufs_prdt_byte_gran", "UART_BASE": "uart_base",
+        "USB_BASE": "usb_base",
         "DECON_BASE": "decon_base", "NR_CPUS": "cpu_count",
         "PSCI_SYSTEM_RESET": "psci_system_reset",
     }
+    # Optional: the board's ramoops window, so the probe can write its first pstore
+    # checkpoint before it parses the FDT (device DT, e.g. ramoops_mem@fd3ff000).
+    names.update({"PSTORE_BASE": "pstore_base", "PSTORE_SIZE": "pstore_size",
+                  "PSTORE_CONSOLE_SIZE": "pstore_console_size"})
     lines = ["/* Generated from tools/boards.py; do not edit. */", "#pragma once"]
     for macro, key in names.items():
+        if key in ("pstore_base", "pstore_size", "pstore_console_size", "usb_base") and key not in values:
+            continue        # optional: sweet (sm7150) has no usb_base; shim/usbprobe.h falls back without it
         value = 8 if key == "cpu_count" else values[key]
         lines.append(f"#define {macro} {value}" if key == "cpu_count" else f"#define {macro} {value:#x}UL")
     for i, mpidr in enumerate(values["cpu_mpidrs"]):
@@ -578,7 +610,7 @@ def c_header(board: str) -> str:
     if "touch_chip_id" in values:
         lines += _touch_macros(values)
     if "acpm" in values:
-        lines += _acpm_macros(values)
+        lines += _acpm_macros(values, this_soc)
     lines += _el2_macros(values)
     lines.append(f"#define BOARD_BLUEJAY {1 if this_soc == 'GS101' else 0}")
     lines.append(f"#define BOOT_HEADER_VERSION {values['boot_header_version']}")
@@ -622,7 +654,8 @@ def wlan_seq_render(doc, path="wlan_seq.json") -> str:
         blk = "WLB_NONE" if r["blk"] is None else "WLB_" + r["blk"]
         return f"\t{{ {step}u, WLK_{r['kind'].upper()}, {blk}, {r['off']:#x}u, {r['mask']:#x}u, {r['value']:#x}u, {a}u, {b}u }},"
 
-    out = ["/* Generated from soc/google/gs101/wlan_seq.json by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
+    src = os.path.relpath(path, ROOT) if os.path.isabs(path) else "soc/google/gs101/wlan_seq.json"	# the gs101 header text is unchanged (byte-identical bluejay output)
+    out = [f"/* Generated from {src} by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
            f'#define WLAN_SEQ_SHA256 "{sha}"', f"#define WLAN_SEQ_NROWS {len(rows)}u", f"#define WLAN_SEQ_NTEAR {len(tear)}u", f"#define WLAN_SEQ_LAST {last}u",
            f"#define WLAN_SEQ_DEFAULT_N {int(doc['default_last_step'])}u", "",
            "enum { " + ", ".join(f"WLK_{k.upper()}" for k in _WLAN_SEQ_KINDS) + " };",

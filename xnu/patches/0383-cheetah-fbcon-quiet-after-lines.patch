@@ -1,0 +1,32 @@
+Ported onto main as 0383 (2026-11-20) from wip/cheetah-usb-wdt 0148: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -880,6 +880,26 @@ fbcon_transmit_ready(void)
+ static void
+ fbcon_transmit_data(uint8_t c)
+ {
++	/* BRING-UP (cheetah): drawing the panel log is expensive (every line at the bottom
++	 * copies the whole text area through a write-combined mapping; a full boot took
++	 * 9 minutes with it). sweetfbquiet=N stops drawing after N lines, so the early
++	 * boot stays visible and the panel is free for the UI afterwards. */
++	static uint32_t lines_drawn, quiet_after;
++	static int quiet_parsed;
++
++	if (!quiet_parsed) {
++		int n = 0;
++		quiet_parsed = 1;
++		if (PE_parse_boot_argn("sweetfbquiet", &n, sizeof(n)) && n > 0) {
++			quiet_after = (uint32_t)n;
++		}
++	}
++	if (quiet_after != 0 && lines_drawn >= quiet_after) {
++		return;
++	}
++	if (c == '\n') {
++		lines_drawn++;
++	}
+ 	if (c == '\r') {
+ 		fbcon_col = 0;
+ 		return;

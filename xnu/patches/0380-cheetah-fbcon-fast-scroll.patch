@@ -1,0 +1,65 @@
+Ported onto main as 0380 (2026-11-20) from wip/cheetah-usb-wdt 0145: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Also carries the scrolling fbcon (newest line at the bottom) that wip/cheetah-usb-wdt had put into patch 0003; both are gs201-only, 0003 stays as on main.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -801,6 +801,19 @@ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
+ static void
+ fbcon_clear_row(uint32_t row)
+ {
++	if (sweet_gs201) {
++		/* gs201 (cheetah): two pixels per store: the panel is write-combined, and at 32 bits
++		 * per store a full-screen scroll was visible as a slow roll rather than a jump. */
++		const uint64_t bg2 = ((uint64_t)FBCON_BG << 32) | (uint64_t)FBCON_BG;
++
++		for (uint32_t y = row * 16 * FBCON_SCALE; y < (row + 1) * 16 * FBCON_SCALE; y++) {
++			volatile uint64_t *line = (volatile uint64_t *)(fbcon_base + y * (fbcon_stride / 4));
++			for (uint32_t x = 0; x < fbcon_width / 2; x++) {
++				line[x] = bg2;
++			}
++		}
++		return;
++	}
+ 	for (uint32_t y = row * 16 * FBCON_SCALE; y < (row + 1) * 16 * FBCON_SCALE; y++) {
+ 		volatile uint32_t *line = fbcon_base + y * (fbcon_stride / 4);
+ 		for (uint32_t x = 0; x < fbcon_width; x++) {
+@@ -809,10 +822,39 @@ fbcon_clear_row(uint32_t row)
+ 	}
+ }
+ 
++/* gs201 (cheetah): move the whole text area up by one line and blank the last one
++ * (the newest line is always the bottom one; the other boards wrap to the top). */
++static void
++fbcon_scroll_one(void)
++{
++	uint32_t lines = 16 * FBCON_SCALE;
++	uint32_t stride = fbcon_stride / 4;
++	uint32_t total = fbcon_rows * lines;
++
++	for (uint32_t y = 0; y + lines < total; y++) {
++		volatile uint64_t *dst = (volatile uint64_t *)(fbcon_base + y * stride);
++		volatile uint64_t *src = (volatile uint64_t *)(fbcon_base + (y + lines) * stride);
++		for (uint32_t x = 0; x < fbcon_width / 2; x++) {
++			dst[x] = src[x];
++		}
++	}
++	fbcon_clear_row(fbcon_rows - 1);
++}
++
+ static void
+ fbcon_newline(void)
+ {
+ 	fbcon_col = 0;
++	if (sweet_gs201) {
++		fbcon_row++;
++		if (fbcon_row >= fbcon_rows) {
++			fbcon_row = fbcon_rows - 1;
++			fbcon_scroll_one();
++		} else {
++			fbcon_clear_row(fbcon_row);
++		}
++		return;
++	}
+ 	fbcon_row = (fbcon_row + 1) % fbcon_rows;
+ 	fbcon_clear_row(fbcon_row);
+ 	fbcon_clear_row((fbcon_row + 1) % fbcon_rows);
