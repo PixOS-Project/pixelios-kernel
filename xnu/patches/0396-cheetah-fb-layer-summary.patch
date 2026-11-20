@@ -12,6 +12,10 @@ summary changes, and pins it ("SWEET LAY") so a photo shows it. Read-only.
 
 Ported onto main as 0396 (2026-11-20) from wip/cheetah-usb-wdt 0163: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. The layer summary is sampled on gs201 only.
 
+Regenerated 2026-11-20 (build fix): the first port added the per-layer accumulation inside the
+sweetdpudump block, before `id`/`s` exist; it now sits in the layer loop after surfFor(id),
+where the summary is accumulated, and the log stays after the loop.
+
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
@@ -46,9 +50,9 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  void
  AppleCLCD::present(const uint8_t *rec)
  {
-@@ -1821,6 +1845,18 @@ AppleCLCD::present(const uint8_t *rec)
- 		ct_on = (PE_parse_boot_argn("sweetfb_copytime", &v, sizeof(v)) && v != 0) ? 1 : 0;
- 		IOLog("SWEET FB: sweetfb_copytime %s\n", ct_on ? "on: panel copy time logged every 40 presents" : "off");
+@@ -1824,6 +1848,18 @@ AppleCLCD::present(const uint8_t *rec)
+ 	if (ct_on) {
+ 		ct_t0 = mach_absolute_time();
  	}
 +	/*
 +	 * Layer summary (0163): every presented layer with its id, size and a non-zero pixel
@@ -62,13 +66,13 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 +	bool lay_due = sweet_gs201 && ((lay_tick++ % 30) == 0);    /* gs201 (cheetah) only */
 +
 +	lay[0] = 0;
- 	if (ct_on) {
- 		ct_t0 = mach_absolute_time();
- 	}
-@@ -1833,6 +1869,16 @@ AppleCLCD::present(const uint8_t *rec)
- 			IOLog("SWEET DPU: sweetdpudump %s\n", dd_mask ? "armed: one read-only dump at the 30th present (no dump/GAP line later = never reached)" : "off");
+ 	{
+ 		static int dd_mask = -1;
+ 		static uint32_t dd_calls;
+@@ -2000,6 +2036,16 @@ AppleCLCD::present(const uint8_t *rec)
+ 			continue;
  		}
- 		if (dd_mask && dd_calls < 31) {
+ 		SweetSurface *s = surfFor(id);   /* patch 0368: was sweet_surface_copy */
 +		if (lay_due) {
 +			int n = snprintf(lay + laylen, sizeof(lay) - laylen, "%sid%u %s%ux%u nz%u",
 +			    laylen != 0 ? " | " : "", id, s != NULL ? "" : "unk ",
@@ -79,9 +83,9 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 +				laylen += (unsigned int)n;
 +			}
 +		}
- 			dd_calls++;
- 			if (dd_calls == 10 || dd_calls == 20) {
- 				IOLog("SWEET DPU: present %u of 30 before the dump\n", dd_calls);
+ 		if (sweet_fb_swaps_logged < 16) {
+ 			sweet_fb_swaps_logged++;
+ 			IOLog("SWEET FB: swap %u layer %u surface %u %ux%u fmt 0x%x bpr %u a %d,%d %ux%u b %d,%d %dx%d\n",
 @@ -2141,6 +2187,12 @@ AppleCLCD::present(const uint8_t *rec)
  		s->release();
  	}
@@ -95,6 +99,7 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  	/* UI as the background, kernel log on top (sweetfblog=1). */
  	sweet_fb_overlay();
  	if (sk_decided && !skip) {      /* patch 0361: remember what this copy saw; clean = the GPU was idle before it and no job was submitted during it */
+
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
