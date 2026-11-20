@@ -393,3 +393,28 @@ phone reset.
 | S34 | `skip: SRPWR request, domain 1 already up (no write)` (powerctl 0x00030300) |
 | S35 | SYS_MEM reset + sizing; ROM banks present, so bankidx write skipped (coreinfo 0x00000115, bankinfo 0x0F00039F) |
 | S36 | ARM CA7 halt ok |
+
+## Observed: XNU sweet-wlan levels 1-6 on cheetah (2026-11-19/20)
+Setup for every level:
+- Kernel with 0183 + 0184; ADT `mkadt --sweet-wlan`.
+- Shim `--wlan-hold` (`LINK summary reached=S30 stopped=none restore=held`).
+- `sweetwdt_stop=90`.
+- All runs returned to fastboot.
+
+| Level | Log | Result |
+|---|---|---|
+| 1 | `cycle-20261119T233646Z` | EROM cores (ARM CA7 0x847, SYS_MEM 0x849 rev 9, PMU 0x827 rev 40, ...). PMU pmucontrol 0x180, caps 0xc4565f28, status 0x412a, min 0x060800ed, max 0x0e4fffff. ARM/SYS_MEM wrappers in reset. "stage 1 done level 1" |
+| 2 | `-234241Z` | Wrapper reads extended. "stage 1 done level 2" |
+| 3 | `-234836Z` | Run A: 21 RAM banks of 0x20000 → RAM 0x2a0000, ram_end 0x4a0000; CA7 halted (ioctl 0x21); BAR2 mapped. "stage 3 level 3 done" |
+| 4 | `-235432Z` | Run B: firmware image written in 27 chunks, each chunk CRC equal to the source; whole read-back CRC **0x1153ccff**, 441005 words |
+| 5 | `cycle-20261120T000159Z` | Run C: NVRAM vars 23852 B at bp 0x49a2d0, token 0xe8b4174b, rTLV 0xfeedc0de, all read back |
+| 6 | `-000754Z` | Run D: backplane 0 was 0xba3ef000, set to the image's first word **0xbbbef214**, read back |
+
+**NVRAM fit.** Cheetah's `bcmdhd.cal` (27237 B) exceeds the input bound of 0127 (SWW_NV_VARS_MAX 27068). The container
+therefore uses a copy with column-0 `#` comment lines and empty lines removed (23848 B; kept outside git at
+`~/pixelios-artifacts/cheetah-fw/bcmdhd.cal.stripped`). A Python port of `swl_nv_process` / `swl_nv_dhd` (patch 0127 lines
+248-315) gives byte-identical processed output for both files (varsz 23849, checked 2026-11-20). DHD drops exactly those
+lines itself.
+
+**Where this leaves us.** Cheetah is now at bluejay's furthest point. Neither device has released the ARM core yet (W-C3:
+firmware alive, shared-info and console ring).
