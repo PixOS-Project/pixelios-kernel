@@ -153,11 +153,26 @@ class SweetWlanNode(unittest.TestCase):
         self.assertIsNone(wlan_node("sweet"))
         self.assertIsNone(wlan_node("bluejay", qemu=True))
 
-    def test_gs201_has_no_wlan_node_yet(self):
-        # the driver pins the gs101 values; gs201 (cheetah) gets neither /sweet-wlan nor the launchd wlan node until its Wi-Fi port
-        # (device/google/cheetah/docs/PORT-TO-MAIN-2026-11-20.md)
-        self.assertIsNone(wlan_node("cheetah"))
+    def test_gs201_node_matches_soc_json(self):
+        # patch 0417: cheetah (gs201) has the same pinned addresses and its own PHY isolation word; the launchd /wlan node stays off
+        p = wlan_node("cheetah")
+        w = boards.BOARDS["cheetah"]["wlan"]
+        self.assertIsNotNone(p)
+        self.assertEqual(p["compatible"], b"google,gs201-bcm4389-pcie\0")
+        self.assertEqual(p["pmu-iso"], mkadt.u64(int(w["pmu_pcie1_iso"], 0), 4))
+        # every other pinned value is gs101's (soc.json): the driver checks them against the same SW_/SWW_ constants
+        b = boards.BOARDS["bluejay"]["wlan"]
+        for k in ("mem", "cfg", "atu", "elbi", "tcm", "tcm_bytes", "atu_r2_off", "dbi"):
+            self.assertEqual(int(w[k], 0), int(b[k], 0), k)
         self.assertFalse(mkadt.wlan_node_default("cheetah", False))
+
+    def test_gs201_iso_pin_matches_soc_json(self):
+        # xnu patch 0417 pins the gs201 PHY isolation word like gs101's SW_ISO; the pin equals soc.json wlan.pmu_pcie1_iso
+        w = boards.BOARDS["cheetah"]["wlan"]
+        patch = open(os.path.join(ROOT, "xnu", "patches", "0417-cheetah-wlan-gs201.patch")).read()
+        pins = {k: int(v, 16) for k, v in re.findall(r"^\+#define (SW_ISO_GS201) +(0x[0-9A-Fa-f]+)ull", patch, re.M)}
+        self.assertEqual(pins, {"SW_ISO_GS201": int(w["pmu_pcie1_iso"], 0)})
+        self.assertIn('"google,gs201-bcm4389-pcie"', patch)
 
 
 if __name__ == "__main__":

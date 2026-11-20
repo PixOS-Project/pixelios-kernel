@@ -1,0 +1,101 @@
+cheetah: sweet-wlan on gs201 (ADT compatible google,gs201-bcm4389-pcie, pinned PHY isolation word)
+
+The BCM4389 driver on the Pixel 7 Pro (gs201): the same PCIe1 RC (pcie-exynos-rc.c/.h byte-identical to bluejay's), the
+same chip (endpoint 14E4:4441, subsystem 4389, observed on cheetah run cycle-20261119T214112Z), and the same
+CFG / MEM / ATU / ELBI / TCM / DBI values as gs101 (soc/google/gs201/soc.json wlan, pcie_1 of
+device/google/cheetah/hardware/kernel-devicetree.dts), so every one of them stays pinned exactly as for gs101. The only
+SoC fact that differs is the PHY isolation word: on gs201 it is PMU syscon 0x18060000 + pcie_1 pmu-offset 0x3ec4
+(gs201-pcie.dtsi:116), pinned here as SW_ISO_GS201 (soc.json wlan.pmu_pcie1_iso) and selected when /sweet-wlan carries
+compatible "google,gs201-bcm4389-pcie" (tools/mkadt.py from soc.json). A gs101 node takes exactly the old path (same
+checks, same messages): bluejay and sweet behaviour is unchanged. Needs the shim flavor --wlan-hold on cheetah.
+Unreviewed; no hardware result yet (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md, "Wi-Fi stage 2/3 on gs201").
+
+Ported onto main as 0417 (2026-11-20) from wip/cheetah-usb-wdt 0184: regenerated against main's stack 0001-0368 plus the
+ports before it. Difference to the wip patch: that one read the isolation word from the ADT's pmu-iso property without
+pinning it and only for levels <= 6; here the word is pinned (SW_ISO_GS201, like gs101's SW_ISO) and any level up to 26 is
+accepted, so cheetah can run main's level 7+ stack. The wip 0185 (level 7 "alive": shared area, console, trap) and 0186
+(RESET_ST tolerance after the release) are not ported: main's 0133 releases the CA7 and already tolerates a nonzero
+RESET_ST after the release (swl_st_spin; only the IOCTL and RESET_CTL read-backs decide), W17 polls the shared address and
+version, and the firmware console dump exists in 0134 (run F1).
+
+HW-WRITE path, unreviewed: local wip only.
+
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -182,6 +182,7 @@ extern int sweet_probe_on(void);   /* patch 0363: bsd/dev/sweet_probe.c, boot-ar
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   /* osfmk/arm/machine_routines.h, XNU-private */
+ 
+ #define SW_COMPAT   "google,gs101-bcm4389-pcie"
++#define SW_COMPAT_GS201 "google,gs201-bcm4389-pcie"     /* patch 0417 (cheetah, Pixel 7 Pro, gs201): same PCIe1 RC, same BCM4389, same CFG/MEM/ATU/ELBI/TCM/DBI values; only the PHY isolation word differs */
+ #define SW_MEM      0x60000000ull   /* soc.json wlan.mem: ATU region 1 outbound, BAR0 */
+ #define SW_MEM_LEN  0x10000ull
+ #define SW_CFG      0x60FFE000ull   /* soc.json wlan.cfg: ATU region 0, config space of the endpoint */
+@@ -189,6 +190,7 @@ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   /* osfmk/arm/machine_rou
+ #define SW_ELBI     0x14520000ull   /* soc.json wlan.elbi: PCIe1 ELBI, +0x2C8 RDLH_LINKUP (rc.h:50-51), &0x3F == 0x11 is L0 */
+ #define SW_DBI      0x14800000ull   /* soc.json wlan.dbi: the root port's DBI space, page 0 = its config header (patch 0174, R106 s.2: the RC Command store) */
+ #define SW_ISO      0x17463EC4ull   /* soc.json wlan.pmu_pcie1_iso: PCIe1 PHY isolation, bit 0 = de-isolated (always-on PMU block) */
++#define SW_ISO_GS201 0x18063EC4ull  /* soc.json wlan.pmu_pcie1_iso (gs201): PMU syscon 0x18060000 + pcie_1 pmu-offset 0x3ec4 (gs201-pcie.dtsi:116); pinned like gs101 */
+ 
+ /* patch 0174: one word sw3_wr takes while G2 runs (h->g2): space/window/offset, the value under vmask, the old value under omask (read through the same pointer before the store), ONCE, and the
+  * entry that must have been stored first (need, -1 none) */
+@@ -3386,7 +3388,8 @@ sweet_wlan_init(void)
+ 	char const *compat = NULL;
+ 	unsigned int csize = 0;
+ 	uint32_t level = 0, iso, ltssm, a0[7], a1[7];
+-	int bad;
++	uint64_t iso_pa = SW_ISO;
++	int bad, gs201 = 0;
+ 	unsigned i;
+ 	static struct sw_hw hw;     /* W-D4e: static (zero filled), not on the kernel stack: it holds the list of up to SW_G2_MAX entries (about 60 KiB); this function runs once (started) */
+ 	struct swl_bus bus;
+@@ -3404,15 +3407,23 @@ sweet_wlan_init(void)
+ 	}
+ 	if (level > 26 || SecureDTLookupEntry(NULL, "/sweet-wlan", &node) != kSuccess ||
+ 	    SecureDTGetProperty(node, "compatible", (void const **)&compat, &csize) != kSuccess ||
+-	    compat == NULL || csize < sizeof(SW_COMPAT) || strncmp(compat, SW_COMPAT, sizeof(SW_COMPAT)) != 0) {
++	    compat == NULL || csize < sizeof(SW_COMPAT) ||
++	    (strncmp(compat, SW_COMPAT, sizeof(SW_COMPAT)) != 0 &&
++	     (csize < sizeof(SW_COMPAT_GS201) || strncmp(compat, SW_COMPAT_GS201, sizeof(SW_COMPAT_GS201)) != 0))) {
+ 		swl_gap("adt", "no usable /sweet-wlan node, chip not touched", "high");
+ 		printf("SWEET WLAN: sweetwlan=%u without a usable /sweet-wlan node, not touched\n", level);
+ 		swl_gap_summary();
+ 		return;
+ 	}
++	/* patch 0417: a gs201 node (cheetah) takes the same path with its own pinned PHY isolation word; every other pinned value is identical (soc.json wlan) */
++	gs201 = strncmp(compat, SW_COMPAT_GS201, sizeof(SW_COMPAT_GS201)) == 0;
++	iso_pa = gs201 ? SW_ISO_GS201 : SW_ISO;
++	if (gs201) {
++		printf("SWEET WLAN: gs201 node, PCIe1 PHY isolation word %#llx\n", iso_pa);
++	}
+ 	sweet_wlan_fwcheck();
+ 	if (!sw_prop_is(node, "reg", SW_MEM, SW_MEM_LEN) || !sw_prop_is(node, "cfg", SW_CFG, 0x1000) ||
+-	    !sw_prop_is(node, "atu", SW_ATU, 0x1000) || !sw_prop_is(node, "elbi", SW_ELBI, 0x2000) || !sw_prop_is(node, "pmu-iso", SW_ISO, 4)) {
++	    !sw_prop_is(node, "atu", SW_ATU, 0x1000) || !sw_prop_is(node, "elbi", SW_ELBI, 0x2000) || !sw_prop_is(node, "pmu-iso", iso_pa, 4)) {
+ 		swl_gap_summary();
+ 		return;
+ 	}
+@@ -3424,12 +3435,12 @@ sweet_wlan_init(void)
+ 		swl_gap_summary();
+ 		return;
+ 	}
+-	volatile uint32_t *isop = sw_map(SW_ISO & ~0xFFFull, 0x1000);
++	volatile uint32_t *isop = sw_map(iso_pa & ~0xFFFull, 0x1000);
+ 	if (isop == NULL) {
+ 		swl_gap_summary();
+ 		return;
+ 	}
+-	iso = isop[(SW_ISO & 0xFFFull) / 4];
++	iso = isop[(iso_pa & 0xFFFull) / 4];
+ 	printf("SWEET WLAN: PCIe1 PHY isolation word %#x\n", iso);
+ 	if (!(iso & 1u)) {
+ 		swl_gap("link", "PCIe1 PHY still isolated, chip not touched", "high");
+@@ -3465,7 +3476,7 @@ sweet_wlan_init(void)
+ 	hw.level = level > 2 ? 2 : (int)level;
+ 	hw.atu = atu;
+ 	hw.elbi = elbi;
+-	hw.iso = &isop[(SW_ISO & 0xFFFull) / 4];
++	hw.iso = &isop[(iso_pa & 0xFFFull) / 4];
+ 	hw.tcm = NULL;
+ 	printf("SWEET WLAN: EP Command/Status %#x BAR0 %#x %#x window %#x\n", hw.cfg[0x04 / 4], hw.cfg[0x10 / 4], hw.cfg[0x14 / 4], hw.win);
+ 	bad = swl_pre_ep(hw.cfg[0x04 / 4], hw.cfg[0x10 / 4], hw.cfg[0x14 / 4], 0x2u);

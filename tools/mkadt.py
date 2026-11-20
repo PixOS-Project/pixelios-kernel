@@ -148,7 +148,7 @@ def audio_node(ph, mode, path=D22AP_ADT):
 
 def wlan_node_default(board, qemu):
     """The iOS-root boot (tools/xrun runs mkadt.py with no flag) carries the wlan node on a board that is not sweet (its tree stays unchanged) and not on a qemu tree."""
-    return board != 'sweet' and not qemu and boards._DEVICES[board][2]['soc'] == 'google/gs101'  # gs201 (cheetah): no Wi-Fi driver yet (device/google/cheetah/docs/PORT-TO-MAIN-2026-11-20.md)
+    return board != 'sweet' and not qemu and boards._DEVICES[board][2]['soc'] == 'google/gs101'  # the launchd /wlan match node; gs201 (cheetah) has /sweet-wlan (patch 0417), not this one
 
 
 def product_overrides(props, config, board='bluejay'):
@@ -480,10 +480,13 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
     # bsd/dev/sweet_wlan.c (patches 0124, 0129): the BCM4389 behind the PCIe1 link the shim left up (--wlan-hold). All addresses come from soc.json
     # wlan (sources cited there): reg = BAR0 ATU window (mem, 64 KiB), cfg = endpoint config space, atu = DBI ATU block, elbi = PCIe1 ELBI (link state), pmu-iso = PHY isolation word.
     # Only boards whose soc.json has a wlan block with mem/cfg get the node; the driver additionally refuses addresses other than the pinned ones.
+    # patch 0417: gs201 (cheetah) has the same pinned addresses and only a different PHY isolation word; the compatible selects it in the driver.
     w = config.get('wlan')
+    sw_compat = {'google/gs101': 'google,gs101-bcm4389-pcie', 'google/gs201': 'google,gs201-bcm4389-pcie'}
+    soc = boards._DEVICES[board][2]['soc']
     wlan = node('sweet-wlan', [
         ph(),
-        ('compatible', cstr('google,gs101-bcm4389-pcie')),
+        ('compatible', cstr(sw_compat[soc])),
         ('reg', u64(int(w['mem'], 0), 0x10000)),
         ('cfg', u64(int(w['cfg'], 0), 0x1000)),
         ('atu', u64(int(w['atu'], 0), 0x1000)),
@@ -496,7 +499,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', no_ufs=False, wla
         if all(k in w for k in ('tcm', 'tcm_bytes', 'atu_r2_off')) else []) + (
         # xnu patch 0174 (Wi-Fi G2, docs/research/107 #3): RC DBI for the Command store, pinned by the driver.
         [('dbi', u64(int(w['dbi'], 0), 0x1000))] if 'dbi' in w else [])
-    ) if w and all(k in w for k in ('mem', 'cfg', 'atu', 'elbi', 'pmu_pcie1_iso')) and not qemu and boards._DEVICES[board][2]['soc'] == 'google/gs101' else None  # the driver pins gs101 values
+    ) if w and all(k in w for k in ('mem', 'cfg', 'atu', 'elbi', 'pmu_pcie1_iso')) and not qemu and soc in sw_compat else None  # patch 0417: gs101 and gs201 (cheetah); the driver pins every value
 
     # Identity of the iPhone X whose userland runs here: compatible[0] is
     # hw.model/hw.target (D22AP), model is hw.machine/hw.product
