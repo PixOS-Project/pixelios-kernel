@@ -672,6 +672,11 @@ else
 	awk '$0=="+++ b/bsd/dev/sweet_max77759.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0183-cheetah-battery-max77759.patch > $O/sweet_max77759.h
 	chk "max77759_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/max77759_host_test max77759_host_test.c
 	chk "max77759_host_test" $O/max77759_host_test
+	# pure READ-ONLY part of sweetwlan=7 (shared pointer poll, pciedev_shared / console ring parsing, CR-20 range checks): extracted from xnu patch 0185
+	awk '$0=="+++ b/bsd/dev/sweet_wlan_alive.h"{on=1;next} on&&/^--- /{exit} on&&/^new file/{exit} on&&/^diff --git/{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0185-cheetah-wlan-alive.patch > $O/sweet_wlan_alive.h
+	chk "sweet_wlan_alive.h extracted from 0185" grep -q '^#endif /\* SWEET_WLAN_ALIVE_H \*/$' $O/sweet_wlan_alive.h
+	chk "wlan_alive_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/wlan_alive_host_test wlan_alive_host_test.c
+	chk "wlan_alive_host_test" $O/wlan_alive_host_test
 	awk '$0=="+++ b/bsd/dev/sweet_mali_pt.h"{on=1;next} on&&/^--- /{exit} on&&/^diff /{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0104-sweet-mali-driver-core.patch > $O/sweet_mali_pt.h
 	chk "mali_pt_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/mali_pt_host_test mali_pt_host_test.c
 	chk "mali_pt_host_test" $O/mali_pt_host_test

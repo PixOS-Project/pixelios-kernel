@@ -1,0 +1,745 @@
+sweet-wlan level 7: release the CA7 as DHD does and read the firmware's shared area and console (read-only)
+
+Boot-arg sweetwlan=7 = level 6 (patches 0121, 0124-0128, 0184) plus rows W15 and W16 (run E). W15 releases the CA7 exactly
+as the bcm4389 DHD does right after the reset vector: si_core_reset(sih, 0, 0) on the CA7 = _ai_core_reset(0, 0)
+(RESET_CTL := 1, IOCTL := FGC|CLOCK_EN, RESET_CTL := 0, IOCTL := CLOCK_EN), with the same waits as the W6 halt; four new
+deny-by-default run-5 tuples, once each, only after W14. W16 is read-only on the chip: it polls the last RAM word for up to
+2 s (DHD's MAX_READ_TIMEOUT) until the firmware replaces the NVRAM token with the pciedev_shared address, reads the struct
+(flags/protocol version, trap/assert fields, console_addr, fwid, flags2), the trap record when the TRAP flag is set, and
+the hnd_cons_t ring (5 polls over about 2 s), printing the console text bounded and printable only. Every firmware-provided
+address is range-checked against the chip RAM before any read through it (new pure header sweet_wlan_alive.h, host-tested
+by shim/wlan_alive_host_test.c). Its only stores are cfg 0x84 (BAR2 window) moves between 0 and 0x400000 (two reusable
+run-5 tuples, restore to 0 armed). No ring, doorbell, mailbox or MSI register is written; bus master stays off (cfg
+Command low half 0x0002, checked before the release and before every store and poll). x->done becomes 64-bit (34 tuples).
+Every outcome ends with one line "SWEET WLAN: stage 3 level 7 done alive ..." or "... level 7 stopped at W<n> why=...".
+The chip is left as it is (running, or in reset after a stop inside W15). Levels 1-6 are unchanged. Citations and the
+OPEN list: device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md "Level 7 design". Unreviewed; no hardware result yet.
+
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -12,6 +12,9 @@
+  * all through the same swl_wr(); the glue adds only the NVRM entry, a scratch buffer and sw3_rng() (read_random()).
+  * Patch 0132 (run D, sweetwlan=6 = run C + row W14): the image's first dword at backplane address 0 (BAR2 window 0, offset 0). The glue only allows that one word, at level 6, with the value the container
+  * entry holds (sw3_wr, independent of the header's tuple).
++ * Patch 0185 (run E, sweetwlan=7 = run D + rows W15, W16): the CA7 release (four once-only stores on the CA7 wrapper, already inside sw3_wr's BAR0 set) and a READ-ONLY
++ * check that the firmware runs: the pciedev_shared pointer at ram_end - 4, the struct and the console ring (sweet_wlan_alive.h), cfg 0x84 moves only (already inside
++ * sw3_wr's cfg set). sw3_wr is unchanged; the glue only lets level 7 through. Bus master stays off. Levels 1-6 are unchanged.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+@@ -331,7 +334,7 @@ sweet_wlan_stage3(struct sw_hw *hw, int level)
+ 	x.nv_src_crc = sw_nv.crc;
+ 	x.nv = sw_nvbuf;
+ 	x.nv_cap = sizeof sw_nvbuf;
+-	printf("SWEET WLAN: stage 3 level %d starts (chip WRITES, run %s, docs/research/43)\n", level, level > 5 ? "D" : level > 4 ? "C" : level > 3 ? "B" : "A");
++	printf("SWEET WLAN: stage 3 level %d starts (chip WRITES, run %s, docs/research/43)\n", level, level > 6 ? "E" : level > 5 ? "D" : level > 4 ? "C" : level > 3 ? "B" : "A");
+ 	(void)swl_stage3(&x);
+ 	memset(x.rtlv, 0, sizeof x.rtlv);      /* the random bytes of the rTLV do not stay on the stack */
+ }
+@@ -358,11 +361,11 @@ sweet_wlan_init(void)
+ 	if (!PE_parse_boot_argn("sweetwlan", &level, sizeof(level)) || level == 0) {
+ 		return;
+ 	}
+-	if (level <= 6 && SecureDTLookupEntry(NULL, "/sweet-wlan", &node) == kSuccess &&
++	if (level <= 7 && SecureDTLookupEntry(NULL, "/sweet-wlan", &node) == kSuccess &&
+ 	    SecureDTGetProperty(node, "compatible", (void const **)&compat, &csize) == kSuccess && compat != NULL &&
+ 	    csize >= sizeof(SW_COMPAT_GS201) && strncmp(compat, SW_COMPAT_GS201, sizeof(SW_COMPAT_GS201)) == 0) {
+ 		gs201 = 1;              /* patch 0184 */
+-	} else if (level > 6 || SecureDTLookupEntry(NULL, "/sweet-wlan", &node) != kSuccess ||
++	} else if (level > 7 || SecureDTLookupEntry(NULL, "/sweet-wlan", &node) != kSuccess ||
+ 	    SecureDTGetProperty(node, "compatible", (void const **)&compat, &csize) != kSuccess ||
+ 	    compat == NULL || csize < sizeof(SW_COMPAT) || strncmp(compat, SW_COMPAT, sizeof(SW_COMPAT)) != 0) {
+ 		printf("SWEET WLAN: sweetwlan=%u without a usable /sweet-wlan node, not touched\n", level);
+diff --git a/bsd/dev/sweet_wlan_alive.h b/bsd/dev/sweet_wlan_alive.h
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_wlan_alive.h
+@@ -0,0 +1,317 @@
++/*
++ * BCM4389 Wi-Fi stage 3 level 7 (patch 0185, boot-arg sweetwlan=7): the pure, READ-ONLY part after the CA7 release. Host-tested by
++ * shim/wlan_alive_host_test.c (extracted from this patch by shim/build.sh). No libc, no device access of its own: every chip read goes
++ * through struct swa_bus (rd = one 4-byte RAM word at a backplane address), which sweet_wlan_wr.h backs with swl_rd() + the BAR2 window.
++ *
++ * Reference (the 4389 DHD, read only): kernel/google-modules/wlan/bcmdhd/bcm4389, branch android-gs-bluejay-5.10-android13 @ 865527ee
++ * (same commit as research 37's D: dhd_pcie.c sha256 prefix 20c572fed3265e2c), local copies ~/pixelios-artifacts/refs/wlan-l7 (SOURCE.txt).
++ *  - the shared pointer: after the release DHD polls the last RAM word (dongle_ram_base + ramsize - 4) while it is 0 or the NVRAM length
++ *    token (dhd_pcie.c:13613, :13639-13646), all-ones is a dead link (:13652), and an address below the RAM base or above that word is
++ *    "dongle is not ready" (:13695-13696); then it reads sizeof(pciedev_shared_t) bytes there (:13743-13744).
++ *  - pciedev_shared_t (include_bcmpcie.h:358-433, PHYS_ADDR_N(x) = x :281-282, sh_addr_t = two uint32 :35-38): the words below.
++ *  - hnd_cons_t (include_hnd_cons.h:73-88: vcons_in, vcons_out, then hnd_log_t log :60-71 = buf (uint32 under BCMDONGLEHOST :61-62,
++ *    which Kbuild:95 defines), buf_size, idx, out_idx, dump_idx); DHD reads log at console_addr + OFFSETOF(hnd_cons_t, log) (dhd_pcie.c:4717),
++ *    refuses idx > buf_size (:4732), reads last..idx or, when idx < last, last..buf_size then 0..idx (:4750-4774), last starts at 0, and cuts
++ *    lines at '\n' or CONSOLE_LINE_MAX - 2 characters, dropping one trailing '\r' (:4779-4792, dhd_pcie.h:55).
++ * Stricter than DHD (CR-20): every firmware-provided address and the whole object behind it must lie in [ram base, ram end - 4) and be
++ * 4-aligned where it is read as words; a console buffer larger than the largest LOG_BUF_LEN of hnd_cons.h (16 KiB, :41,:45,:57) is refused;
++ * the console text is printed bounded (budget) and printable only.
++ */
++#ifndef SWEET_WLAN_ALIVE_H
++#define SWEET_WLAN_ALIVE_H
++
++#include <stdint.h>
++
++#define SWA_SH_FLAGS        0x00u   /* pciedev_shared_t (include_bcmpcie.h:360-370): flags, version in 7:0 */
++#define SWA_SH_TRAP         0x04u   /* trap_addr */
++#define SWA_SH_ASSERT_EXP   0x08u   /* assert_exp_addr */
++#define SWA_SH_ASSERT_FILE  0x0Cu   /* assert_file_addr */
++#define SWA_SH_ASSERT_LINE  0x10u   /* assert_line */
++#define SWA_SH_CONSOLE      0x14u   /* console_addr = address of hnd_cons_t */
++#define SWA_SH_MSGTRACE     0x18u   /* msgtrace_addr */
++#define SWA_SH_FWID         0x1Cu   /* fwid; 0x20 two uint16 (:373-374) */
++#define SWA_SH_DMA_RXOFF    0x24u   /* dma_rxoffset (:376); 0x28 h2d_mb_data_ptr, 0x2C d2h_mb_data_ptr (:379-380) */
++#define SWA_SH_RINGS_INFO   0x30u   /* rings_info_ptr (:384); 0x34 scratch len, 0x38 scratch sh_addr_t, 0x40 scb sh_addr_t, 0x48 scb size, 0x4C union (:387-403) */
++#define SWA_SH_FLAGS2       0x50u   /* flags2 (:405), the last word DHD byte-swaps (dhd_pcie.c:13750-13759) */
++#define SWA_SH_WORDS        21u     /* 0x00..0x50 */
++#define SWA_SH_BYTES        (SWA_SH_WORDS * 4u)
++#define SWA_F_VERSION       0xFFu   /* PCIE_SHARED_VERSION_MASK (include_bcmpcie.h:54) */
++#define SWA_F_ASSERT_BUILT  0x100u  /* :55 */
++#define SWA_F_ASSERT        0x200u  /* :56 */
++#define SWA_F_TRAP          0x400u  /* :57 */
++#define SWA_HOST_VER        7u      /* PCIE_SHARED_VERSION = PCIE_SHARED_VERSION_7 (dhd_pcie.h:38) */
++#define SWA_CO_BUF          0x08u   /* hnd_cons_t.log.buf */
++#define SWA_CO_SIZE         0x0Cu   /* .log.buf_size */
++#define SWA_CO_IDX          0x10u   /* .log.idx (write index) */
++#define SWA_CO_BYTES        0x1Cu   /* through .log.dump_idx */
++#define SWA_CON_MAX         16384u  /* the largest LOG_BUF_LEN (include_hnd_cons.h:41,45,57) */
++#define SWA_LINE_MAX        192u    /* CONSOLE_LINE_MAX (dhd_pcie.h:55); a line holds at most SWA_LINE_MAX - 2 characters (dhd_pcie.c:4780) */
++#define SWA_TR_BYTES        0x50u   /* trap_t: type, epc, cpsr, spsr, r0..r15 (include_hnd_armtrap.h:41-52, :61-82) */
++#define SWA_TR_LR           0x48u   /* TR_LR (:48) */
++#define SWA_TR_PC           0x4Cu   /* TR_PC (:49) */
++#define SWA_TR_N            6u      /* words logged: type, epc, cpsr, spsr, lr, pc */
++
++enum { SWA_WAIT, SWA_OK, SWA_DEAD, SWA_BAD, SWA_RDERR, SWA_PRE };
++
++struct swa_bus {
++	int (*rd)(void *ctx, uint32_t bp, uint32_t *v);         /* one RAM word at 4-aligned backplane address bp; nonzero = refused or failed */
++	int (*pre)(void *ctx);                                  /* link / endpoint preconditions before each poll of the pointer; nonzero = gone */
++	void (*delay_us)(void *ctx, unsigned us);
++	void (*line)(void *ctx, const char *s, unsigned n);    /* one console line: printable ASCII only, NUL-terminated, n characters */
++	void *ctx;
++};
++
++struct swa_ram { uint32_t base, end; };   /* chip RAM [base, end); end - 4 is the word that carries the shared pointer */
++
++struct swa_con {
++	uint32_t addr, buf, size, idx, last;    /* console_addr, log.buf, log.buf_size, log.idx as last read, DHD's read index */
++	uint32_t bytes, dropped, budget;        /* bytes fed to lines, bytes beyond the budget, the budget */
++	uint32_t wa, wv;                        /* one-word read cache (address, value), wa = 1 = empty */
++	unsigned n;
++	char line[SWA_LINE_MAX];
++};
++
++static inline int
++swa_ram_ok(const struct swa_ram *r)
++{
++	return (r->base & 3u) == 0 && (r->end & 3u) == 0 && r->end > r->base && r->end - r->base > 4u;
++}
++
++/* [a, a + len) lies inside [base, end - 4) (CR-20: the room is compared with len, a + len is never formed) */
++static inline int
++swa_span_ok(const struct swa_ram *r, uint32_t a, uint32_t len)
++{
++	uint32_t lim;
++
++	if (!swa_ram_ok(r)) {
++		return 0;
++	}
++	lim = r->end - 4u;
++	return a >= r->base && a < lim && len <= lim - a;
++}
++
++/* the word at end - 4: SWA_WAIT (0 or the token: not yet written, dhd_pcie.c:13639), SWA_DEAD (all-ones, :13652), SWA_BAD (not a usable
++ * address for the whole struct, :13695-13696 plus CR-20), SWA_OK */
++static inline int
++swa_shared_kind(uint32_t a, uint32_t tok, const struct swa_ram *r)
++{
++	if (a == 0 || a == tok) {
++		return SWA_WAIT;
++	}
++	if (a == 0xFFFFFFFFu) {
++		return SWA_DEAD;
++	}
++	if ((a & 3u) != 0 || !swa_span_ok(r, a, SWA_SH_BYTES)) {
++		return SWA_BAD;
++	}
++	return SWA_OK;
++}
++
++/* at most polls reads of the last RAM word, us apart, each after b->pre(); *a = the last word read, *n = reads done. Returns the first kind
++ * that is not SWA_WAIT, SWA_WAIT on timeout, SWA_PRE / SWA_RDERR when a precondition or a read failed. */
++static inline int
++swa_wait_shared(const struct swa_bus *b, const struct swa_ram *r, uint32_t tok, unsigned polls, unsigned us, uint32_t *a, unsigned *n)
++{
++	unsigned i;
++	int k;
++
++	*a = 0;
++	*n = 0;
++	if (!swa_ram_ok(r)) {
++		return SWA_BAD;
++	}
++	for (i = 0; i < polls; i++) {
++		if (b->pre(b->ctx)) {
++			return SWA_PRE;
++		}
++		*n = i + 1u;
++		if (b->rd(b->ctx, r->end - 4u, a)) {
++			return SWA_RDERR;
++		}
++		k = swa_shared_kind(*a, tok, r);
++		if (k != SWA_WAIT) {
++			return k;
++		}
++		if (i + 1u < polls) {
++			b->delay_us(b->ctx, us);
++		}
++	}
++	return SWA_WAIT;
++}
++
++/* n words at a (span-checked first, 4-aligned) into w */
++static inline int
++swa_read_words(const struct swa_bus *b, const struct swa_ram *r, uint32_t a, uint32_t *w, uint32_t n)
++{
++	uint32_t i;
++
++	if ((a & 3u) != 0 || n == 0 || n > 0x10000u || !swa_span_ok(r, a, 4u * n)) {
++		return SWA_BAD;
++	}
++	for (i = 0; i < n; i++) {
++		if (b->rd(b->ctx, a + 4u * i, &w[i])) {
++			return SWA_RDERR;
++		}
++	}
++	return SWA_OK;
++}
++
++/* pciedev_shared_t words 0x00..0x50 at a (dhd_pcie.c:13743-13759) */
++static inline int
++swa_read_shared(const struct swa_bus *b, const struct swa_ram *r, uint32_t a, uint32_t w[SWA_SH_WORDS])
++{
++	return swa_read_words(b, r, a, w, SWA_SH_WORDS);
++}
++
++/* DHD accepts firmware protocol 5, 6, 7 or <= its own 7 (dhdpcie_check_firmware_compatible, dhd_pcie.c:13569-13587) */
++static inline int
++swa_ver_ok(uint32_t flags)
++{
++	uint32_t v = flags & SWA_F_VERSION;
++
++	return v == 5u || v == 6u || v == 7u || v <= SWA_HOST_VER;
++}
++
++/* trap_t at trap_addr (dhd_pcie.c:5110 reads sizeof(trap_t)): t = type, epc, cpsr, spsr, lr, pc */
++static inline int
++swa_read_trap(const struct swa_bus *b, const struct swa_ram *r, uint32_t ta, uint32_t t[SWA_TR_N])
++{
++	uint32_t w[SWA_TR_BYTES / 4u];
++	int k = swa_read_words(b, r, ta, w, SWA_TR_BYTES / 4u);
++
++	if (k != SWA_OK) {
++		return k;
++	}
++	t[0] = w[0];
++	t[1] = w[1];
++	t[2] = w[2];
++	t[3] = w[3];
++	t[4] = w[SWA_TR_LR / 4u];
++	t[5] = w[SWA_TR_PC / 4u];
++	return SWA_OK;
++}
++
++static inline void
++swa_con_flush(const struct swa_bus *b, struct swa_con *c)
++{
++	if (c->n > 0) {
++		c->line[c->n] = 0;
++		b->line(b->ctx, c->line, c->n);
++		c->n = 0;
++	}
++}
++
++/* one console byte: '\n' ends the line, '\r' is dropped, TAB becomes a space, any other byte outside 0x20..0x7E becomes '.'; a line is cut at
++ * SWA_LINE_MAX - 2 characters (dhd_pcie.c:4780); bytes beyond the budget are only counted */
++static inline void
++swa_con_put(const struct swa_bus *b, struct swa_con *c, uint32_t ch)
++{
++	ch &= 0xFFu;
++	if (c->bytes >= c->budget) {
++		c->dropped++;
++		return;
++	}
++	c->bytes++;
++	if (ch == '\n') {
++		swa_con_flush(b, c);
++		return;
++	}
++	if (ch == '\r') {
++		return;
++	}
++	c->line[c->n++] = ch == '\t' ? ' ' : (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : '.';
++	if (c->n >= SWA_LINE_MAX - 2u) {
++		swa_con_flush(b, c);
++	}
++}
++
++/* len bytes of the ring from offset off (off + len <= size was checked by the caller) */
++static inline int
++swa_con_bytes(const struct swa_bus *b, const struct swa_ram *r, struct swa_con *c, uint32_t off, uint32_t len)
++{
++	uint32_t k, bp, wa;
++
++	if (off > c->size || len > c->size - off || !swa_span_ok(r, c->buf, c->size)) {
++		return SWA_BAD;
++	}
++	for (k = 0; k < len; k++) {
++		bp = c->buf + off + k;
++		wa = bp & ~3u;
++		if (wa != c->wa) {
++			if (b->rd(b->ctx, wa, &c->wv)) {
++				c->wa = 1u;
++				return SWA_RDERR;
++			}
++			c->wa = wa;
++		}
++		swa_con_put(b, c, c->wv >> (8u * (bp & 3u)));
++	}
++	return SWA_OK;
++}
++
++/* the log words of hnd_cons_t at c->addr: buf, buf_size, idx; refused unless the ring lies in RAM, 0 < size <= SWA_CON_MAX, idx <= size */
++static inline int
++swa_con_hdr(const struct swa_bus *b, const struct swa_ram *r, uint32_t cons, uint32_t *buf, uint32_t *size, uint32_t *idx)
++{
++	uint32_t w[SWA_CO_BYTES / 4u];
++	int k = swa_read_words(b, r, cons, w, SWA_CO_BYTES / 4u);
++
++	if (k != SWA_OK) {
++		return k;
++	}
++	*buf = w[SWA_CO_BUF / 4u];
++	*size = w[SWA_CO_SIZE / 4u];
++	*idx = w[SWA_CO_IDX / 4u];
++	if (*size == 0 || *size > SWA_CON_MAX || !swa_span_ok(r, *buf, *size) || *idx > *size) {
++		return SWA_BAD;
++	}
++	return SWA_OK;
++}
++
++/* open the console at cons (DHD's bus->console starts with last = 0); nothing is printed yet */
++static inline int
++swa_con_open(const struct swa_bus *b, const struct swa_ram *r, uint32_t cons, uint32_t budget, struct swa_con *c)
++{
++	c->addr = cons;
++	c->buf = c->size = c->idx = c->last = 0;
++	c->bytes = c->dropped = 0;
++	c->budget = budget;
++	c->wa = 1u;
++	c->wv = 0;
++	c->n = 0;
++	return swa_con_hdr(b, r, cons, &c->buf, &c->size, &c->idx);
++}
++
++/* one console poll: re-read the header (a moved buffer or size is refused), print what was written since the last poll, wrap-around as DHD */
++static inline int
++swa_con_poll(const struct swa_bus *b, const struct swa_ram *r, struct swa_con *c)
++{
++	uint32_t buf, size, idx;
++	int k = swa_con_hdr(b, r, c->addr, &buf, &size, &idx);
++
++	if (k != SWA_OK) {
++		return k;
++	}
++	if (buf != c->buf || size != c->size) {
++		return SWA_BAD;
++	}
++	c->idx = idx;
++	c->wa = 1u;
++	if (idx == c->last) {
++		return SWA_OK;
++	}
++	if (idx < c->last) {
++		k = swa_con_bytes(b, r, c, c->last, c->size - c->last);
++		if (k == SWA_OK) {
++			k = swa_con_bytes(b, r, c, 0, idx);
++		}
++	} else {
++		k = swa_con_bytes(b, r, c, c->last, idx - c->last);
++	}
++	if (k == SWA_OK) {
++		c->last = idx;
++	}
++	return k;
++}
++
++#endif /* SWEET_WLAN_ALIVE_H */
+diff --git a/bsd/dev/sweet_wlan_wr.h b/bsd/dev/sweet_wlan_wr.h
+--- a/bsd/dev/sweet_wlan_wr.h
++++ b/bsd/dev/sweet_wlan_wr.h
+@@ -16,6 +16,12 @@
+  * predecessor done, phase flags set, bank rule state, the 0124 preconditions re-read (link L0, ATU r0/r1/r2, EP Command, BAR0),
+  * the live BAR0 window equals the tuple's, old value read and not all-ones, old/companion conditions; then it writes and reads back
+  * under the tuple's mask. Any failure latches STOPPED, runs the restore of the armed groups and returns a negative code.
++ *
++ * Patch 0185 (run E, boot-arg sweetwlan=7 = level 6 + rows W15, W16; device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md "Level 7 design"):
++ * W15 releases the CA7 exactly as DHD does right after the reset vector (four run-5 tuples, once each), W16 is READ-ONLY on the chip: it polls
++ * the last RAM word for the pciedev_shared address, reads the struct and the console ring (sweet_wlan_alive.h) and prints the console text.
++ * Its only stores are cfg 0x84 (BAR2 window) moves between 0 and SWW_WIN_TAIL (two reusable run-5 tuples). No ring, doorbell, mailbox or
++ * MSI register is written, and bus mastering stays off (cfg Command low half 0x0002, swl_pre_ep, re-read before every store and poll).
+  */
+ #ifndef SWEET_WLAN_WR_H
+ #define SWEET_WLAN_WR_H
+@@ -23,6 +29,7 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ #include "sweet_wlan_chip.h"
++#include "sweet_wlan_alive.h"
+ 
+ /* Pinned values (CR-04): tcm and atu_r2_off equal soc.json wlan (tools/test_mkadt_wlan.py compares them); the rest is cited at the use. */
+ #define SWW_TCM_PA      0x60400000u     /* BAR2 CPU range = soc.json wlan.tcm: assigned by S28 (cfg 0x18 := 0x60400004), PCI address == CPU address */
+@@ -106,6 +113,8 @@ enum { SWW_CFG = 1, SWW_ATU, SWW_BAR0, SWW_BAR2, SWW_ELBI, SWW_ISO };
+ #define SWF_RTLV    0x4000u     /* the rTLV is stored and read back (cfg 0x84 not yet back at 0) */
+ #define SWF_W13     0x8000u     /* cfg 0x84 is back at 0 */
+ #define SWF_W14     0x10000u    /* run D: the reset vector is stored at backplane address 0 and read back */
++#define SWF_W15     0x20000u    /* run E: the CA7 is out of reset with CPUHALT clear (released) */
++#define SWF_W16     0x40000u    /* the shared area was found and read, cfg 0x84 back at 0 */
+ 
+ #define SWW_RG_ATU2 1u          /* restore groups, armed by the first store of a tuple that names one */
+ #define SWW_RG_SM   2u
+@@ -127,7 +136,8 @@ enum { SWW_CFG = 1, SWW_ATU, SWW_BAR0, SWW_BAR2, SWW_ELBI, SWW_ISO };
+ 
+ enum {
+ 	SWW_E_STOPPED = 1, SWW_E_DENIED, SWW_E_LEVEL, SWW_E_REPEAT, SWW_E_ORDER, SWW_E_PHASE, SWW_E_BANK, SWW_E_PRE, SWW_E_WIN, SWW_E_RD,
+-	SWW_E_DEAD, SWW_E_OLD, SWW_E_COMP, SWW_E_WR, SWW_E_READBACK, SWW_E_STATE, SWW_E_WAIT, SWW_E_SRPWR, SWW_E_RAM, SWW_E_MAP, SWW_E_IMG, SWW_E_TAIL, SWW_E_NV, SWW_E_GEO, SWW_E_RNG, SWW_E_LAST
++	SWW_E_DEAD, SWW_E_OLD, SWW_E_COMP, SWW_E_WR, SWW_E_READBACK, SWW_E_STATE, SWW_E_WAIT, SWW_E_SRPWR, SWW_E_RAM, SWW_E_MAP, SWW_E_IMG, SWW_E_TAIL, SWW_E_NV, SWW_E_GEO, SWW_E_RNG,
++	SWW_E_TIMEOUT, SWW_E_SHARED, SWW_E_TRAP, SWW_E_LAST
+ };
+ 
+ enum { SWW_RS_NONE, SWW_RS_OK, SWW_RS_FAILED, SWW_RS_SKIPPED };
+@@ -158,9 +168,12 @@ enum {
+ 	SWT_WIN2_TAIL_C = SWT_N_B, SWT_NV_VARS, SWT_NV_TOKEN, SWT_NV_RTLV, SWT_WIN2_ZERO_C, /* W11 window, W11 vars, W12, W13, W13 window restore */
+ 	SWT_N_C,                                                        /* the run C tuples end here (run D follows) */
+ 	SWT_RESET0 = SWT_N_C,                                           /* W14 */
++	SWT_N_D,                                                        /* the run D tuples end here (run E follows) */
++	SWT_CA_ASSERT_E = SWT_N_D, SWT_CA_IOCTL_MID_E, SWT_CA_RELEASE_E, SWT_CA_IOCTL_END_E,       /* W15: the CA7 release */
++	SWT_W84_TAIL_E, SWT_W84_ZERO_E,                                 /* W16: cfg 0x84 moves for the reads of the shared area / console */
+ 	SWT_N
+ };
+-_Static_assert(SWT_N <= 32, "x->done is a 32-bit tuple mask");
++_Static_assert(SWT_N <= 64, "x->done is a 64-bit tuple mask");
+ 
+ /*
+  * The write allowlist. Deny by default (CR-25): a store that matches no row does not happen. Values: ATU region 2 in the order of
+@@ -228,6 +241,26 @@ static const struct swl_wt swl_wt[SWT_N] = {
+ 
+ 	/* Run D (row W14, once): the image's first dword at backplane address 0 (BAR2 window 0, offset 0), only after W13 (cfg 0x84 is back at 0). The value is not in the table: swl_wr() takes it from the pinned image. */
+ 	[SWT_RESET0]     = { .row = 14, .run = 4, .space = SWW_BAR2, .flags = SWT_ONCE | SWT_RV, .win = 0, .off = 0, .vmask = 0xFFFFFFFFu, .omask = SWW_SEC_SBOOT, .oval = 0, .need = SWF_W13 },
++
++	/* Run E (patch 0185, row W15, once each, only after W14): DHD's si_core_reset(sih, 0, 0) on the CA7 right after the reset vector (dhd_pcie.c:10226-10227, :10343-10344) =
++	 * _ai_core_reset(bits 0, resetbits 0) (aiutils.c:1241-1317): RESET_CTL := AIRC_RESET (include_aidmp.h:362 of refs/wlan-l7), IOCTL := SICF_FGC | SICF_CLOCK_EN = 0x3 (include_hndsoc.h:266-267),
++	 * RESET_CTL := 0, IOCTL := SICF_CLOCK_EN = 0x1 (UCM_CORRUPTION_WAR is not in the bcm4389 Kbuild); one wrapper (research 40: CA7 nsw 0, wrapba2/3 unused, aiutils.c:1334-1346).
++	 * The entry state is W6's halt: RESET_CTL 0 and IOCTL 0x21 (CPUHALT | CLOCK_EN). Restore group CA: a stop inside W15 puts the CA7 back into reset (RESET_CTL := 1). */
++	[SWT_CA_ASSERT_E]    = { .row = 15, .run = 5, .space = SWW_BAR0, .rgrp = SWW_RG_CA, .flags = SWT_ONCE, .pred1 = SWT_RESET0 + 1, .win = SWW_WIN_CA7WRAP, .off = SWL_AGENT_RESET_CTL, .val = 1u, .vmask = 1u,
++	                        .omask = 1u, .oval = 0u, .coff = SWL_AGENT_IOCTL, .cmask = SWW_IOCTL_MASK, .cval = 0x21u, .need = SWF_W6 | SWF_W14 },
++	[SWT_CA_IOCTL_MID_E] = { .row = 15, .run = 5, .space = SWW_BAR0, .rgrp = SWW_RG_CA, .flags = SWT_ONCE, .pred1 = SWT_CA_ASSERT_E + 1, .win = SWW_WIN_CA7WRAP, .off = SWL_AGENT_IOCTL, .val = 0x3u, .vmask = SWW_IOCTL_MASK,
++	                        .coff = SWL_AGENT_RESET_CTL, .cmask = 1u, .cval = 1u, .need = SWF_W14 },
++	[SWT_CA_RELEASE_E]   = { .row = 15, .run = 5, .space = SWW_BAR0, .rgrp = SWW_RG_CA, .flags = SWT_ONCE, .pred1 = SWT_CA_IOCTL_MID_E + 1, .win = SWW_WIN_CA7WRAP, .off = SWL_AGENT_RESET_CTL, .val = 0u, .vmask = 1u,
++	                        .coff = SWL_AGENT_IOCTL, .cmask = SWW_IOCTL_MASK, .cval = 0x3u, .need = SWF_W14 },
++	[SWT_CA_IOCTL_END_E] = { .row = 15, .run = 5, .space = SWW_BAR0, .rgrp = SWW_RG_CA, .flags = SWT_ONCE, .pred1 = SWT_CA_RELEASE_E + 1, .win = SWW_WIN_CA7WRAP, .off = SWL_AGENT_IOCTL, .val = 0x1u, .vmask = SWW_IOCTL_MASK,
++	                        .omask = SWW_IOCTL_MASK, .oval = 0x3u, .coff = SWL_AGENT_RESET_CTL, .cmask = 1u, .cval = 0u, .need = SWF_W14 },
++
++	/* Run E (row W16): cfg 0x84 between 0 and SWW_WIN_TAIL for the reads above 0x400000 (DHD_BUS_BAR1_BPWIN, dhd_pcie.c:6149, 6193-6197, 6232), reusable, only after the release;
++	 * the move to the tail window arms the restore of cfg 0x84 to 0 */
++	[SWT_W84_TAIL_E] = { .row = 16, .run = 5, .space = SWW_CFG, .rgrp = SWW_RG_W84, .flags = SWT_TAIL, .off = SWW_CFG_WIN2, .val = SWW_WIN_TAIL, .vmask = 0xFFFFFFFFu,
++	                     .omask = 0xFFFFFFFFu, .oval = 0, .need = SWF_W15 },
++	[SWT_W84_ZERO_E] = { .row = 16, .run = 5, .space = SWW_CFG, .flags = SWT_TAIL, .off = SWW_CFG_WIN2, .val = 0, .vmask = 0xFFFFFFFFu,
++	                     .omask = 0xFFFFFFFFu, .oval = SWW_WIN_TAIL, .need = SWF_W15 },
+ };
+ 
+ /* The read allowlist (every read of run A, including the ones of the preconditions). */
+@@ -276,7 +309,8 @@ struct swl_wx {
+ 	const struct swl_wbus *b;
+ 	int level, stopped, stop_code, restore;
+ 	unsigned row, nbank, nrb, nb, nstore;
+-	uint32_t done, flags, armed, ram_bytes;
++	uint64_t done;                                  /* consumed tuples (bit t = swl_wt[t]) */
++	uint32_t flags, armed, ram_bytes;
+ 	const uint8_t *img;                             /* run B: the firmware image (container entry, CRC-checked by 0128) */
+ 	uint32_t img_len, img_crc, img_next, img_crc_rb;        /* bytes, the container's CRC32, index of the next word swl_wr() accepts (= words stored), CRC32 of the read-back */
+ 	const uint8_t *nv_src;                          /* run C: the NVRM container entry (CRC-checked by 0128 and again by swl_nv_prep) */
+@@ -286,13 +320,19 @@ struct swl_wx {
+ 	uint32_t tn[4];                                 /* run C: index of the next word swl_wr() accepts per tail kind SWK_* */
+ 	uint8_t rtlv[SWW_RTLV_RNG];                     /* run C: the random bytes of the rTLV */
+ 	uint32_t w14_old, rb;                           /* run D: the word read at address 0 before the store; the word swl_wr() last read back */
++	uint32_t w84;                                   /* run E: cfg 0x84 as swl_bp_rd() last set it */
++	uint32_t sh_last, sh_addr, sh[SWA_SH_WORDS];    /* run E: the last RAM word as last polled, the accepted shared address (0 = none), the struct words */
++	unsigned sh_polls;
++	int con_rc;                                     /* run E: console outcome (SWA_*, -1 = no console address) */
++	struct swa_con con;
+ };
+ 
+ static inline const char *
+ swl_ename(int c)
+ {
+ 	static const char *const n[SWW_E_LAST] = { "none", "stopped", "no tuple", "level", "repeat", "order", "phase", "bank rule", "precondition", "window", "read",
+-	                                           "dead read", "old value", "companion", "store", "read-back", "state", "wait", "srpwr", "ram size", "map", "image", "tail window", "nvram", "tail geometry", "entropy" };
++	                                           "dead read", "old value", "companion", "store", "read-back", "state", "wait", "srpwr", "ram size", "map", "image", "tail window", "nvram", "tail geometry", "entropy",
++	                                           "timeout", "shared address", "firmware trap" };
+ 	return c > 0 && c < SWW_E_LAST ? n[c] : "?";
+ }
+ 
+@@ -553,7 +593,7 @@ swl_wr_pick(const struct swl_wx *x, int space, uint32_t win, uint32_t off, uint3
+ {
+ 	int first = swl_wr_ok(space, win, off, val), t = first, n;
+ 
+-	while (t >= 0 && (((swl_wt[t].flags & SWT_ONCE) && (x->done & (1u << t))) || ((swl_wt[t].flags & SWT_TW) && swl_wt[t].kind != swl_tw_kind(x, win + off)))) {
++	while (t >= 0 && (((swl_wt[t].flags & SWT_ONCE) && (x->done & (1ull << t))) || ((swl_wt[t].flags & SWT_TW) && swl_wt[t].kind != swl_tw_kind(x, win + off)))) {
+ 		n = swl_wr_ok_from((unsigned)t + 1u, space, win, off, val);
+ 		if (n <= t || (int)swl_wt[n].run > x->level - SWW_LEVEL0) {      /* n < 0: none; the search only moves forward */
+ 			return first;
+@@ -701,10 +741,10 @@ swl_wr(struct swl_wx *x, int space, uint32_t win, uint32_t off, uint32_t val)
+ 	if ((int)p->run > x->level - SWW_LEVEL0) {
+ 		return swl_stop(x, SWW_E_LEVEL);
+ 	}
+-	if ((p->flags & SWT_ONCE) && (x->done & (1u << t))) {
++	if ((p->flags & SWT_ONCE) && (x->done & (1ull << t))) {
+ 		return swl_stop(x, SWW_E_REPEAT);
+ 	}
+-	if (p->pred1 && !(x->done & (1u << (p->pred1 - 1u)))) {
++	if (p->pred1 && !(x->done & (1ull << (p->pred1 - 1u)))) {
+ 		return swl_stop(x, SWW_E_ORDER);
+ 	}
+ 	if ((x->flags & p->need) != p->need) {
+@@ -778,7 +818,7 @@ swl_wr(struct swl_wx *x, int space, uint32_t win, uint32_t off, uint32_t val)
+ 		x->tn[p->kind]++;
+ 		return 0;
+ 	}
+-	x->done |= 1u << t;
++	x->done |= 1ull << t;
+ 	if (p->flags & SWT_BANK) {
+ 		x->nbank++;
+ 	}
+@@ -1356,6 +1396,174 @@ swl_w14(struct swl_wx *x)
+ 	return swl_done(x, SWF_W14);
+ }
+ 
++/* ---- run E (patch 0185): the release and the READ-ONLY alive check ---- */
++
++#define SWW_CMD_MEM         0x0002u     /* cfg Command low half: PCI_COMMAND_MEMORY only, PCI_COMMAND_MASTER 0x4 clear (pci_regs.h:42-43); the same value swl_pre_ep() requires */
++#define SWW_ALIVE_POLLS     200u        /* W16: 200 reads 10 ms apart = DHD's MAX_READ_TIMEOUT of 2 s for a Linux build (dhd_pcie.c:593-599, used at :13604, :13637) */
++#define SWW_ALIVE_US        10000u
++#define SWW_CON_POLLS       5u          /* W16: the console read once at once and 4 more times 500 ms apart (about 2 s; our choice, DHD polls it from its watchdog) */
++#define SWW_CON_US          500000u
++#define SWW_CON_BUDGET      8192u       /* console bytes printed in total (the rest is counted as dropped) */
++
++/* one chip RAM word at backplane address bp through BAR2: window 0 below SWW_WIN_TAIL, else window SWW_WIN_TAIL (cfg 0x84 moved only through swl_wr(), tuples
++ * SWT_W84_*_E); bp must be 4-aligned and inside the RAM that W5 sized (the pure code has already range-checked it; this is the second check) */
++static inline int
++swl_bp_rd(void *ctx, uint32_t bp, uint32_t *v)
++{
++	struct swl_wx *x = ctx;
++	uint32_t win = bp >= SWW_WIN_TAIL ? SWW_WIN_TAIL : 0u;
++
++	if ((bp & 3u) != 0 || bp < SWW_RAM_BASE || x->ram_bytes > SWW_RAM_MAX || bp - SWW_RAM_BASE >= x->ram_bytes) {
++		return -1;
++	}
++	if (win != x->w84) {
++		if (swl_wr(x, SWW_CFG, 0, SWW_CFG_WIN2, win)) {
++			return -1;
++		}
++		x->w84 = win;
++	}
++	return swl_rd(x, SWW_BAR2, win, bp - win, v);
++}
++
++static inline int
++swl_a_pre(void *ctx)
++{
++	return swl_wpre((struct swl_wx *)ctx);
++}
++
++static inline void
++swl_a_delay(void *ctx, unsigned us)
++{
++	swl_delay((struct swl_wx *)ctx, us);
++}
++
++static inline void
++swl_a_line(void *ctx, const char *s, unsigned n)
++{
++	(void)ctx;
++	(void)n;
++	printf("SWEET WLAN: fw| %s\n", s);
++}
++
++/* W15: release the CA7 as DHD does right after the reset vector (dhd_pcie.c:10226-10227, then :10343-10344 si_core_reset(sih, 0, 0) on the CA7 = _ai_core_reset(0, 0),
++ * aiutils.c:1241-1317): DHD writes nothing between the two for a CA7 (no FW_SIGNATURE in this build, research 37 s.5) and does not clear the last RAM word again (it holds
++ * the length token, which DHD's poll treats as "not yet", :13639). Bus master stays OFF: cfg Command low half must read 0x0002 (memory only, PCI_COMMAND_MASTER 0x4 clear,
++ * pci_regs.h:42-43); DHD sets it at probe (dhd_pcie_linux.c:1950), we do not (deviation: the chip cannot DMA into host memory or send an MSI without it). */
++static inline int
++swl_w15(struct swl_wx *x)
++{
++	uint32_t cmd, io, ctl;
++
++	x->row = 15;
++	SWW_RD(x, SWW_CFG, 0, 0x04u, cmd);
++	if ((cmd & 0xFFFFu) != SWW_CMD_MEM) {
++		printf("SWEET WLAN: W15 EP command %#x is not memory-only (bus master must stay off), not released\n", cmd);
++		return swl_stop(x, SWW_E_PRE);
++	}
++	SWW_TRY(swl_win(x, SWW_WIN_CA7WRAP));
++	SWW_RD(x, SWW_BAR0, SWW_WIN_CA7WRAP, SWL_AGENT_IOCTL, io);
++	SWW_RD(x, SWW_BAR0, SWW_WIN_CA7WRAP, SWL_AGENT_RESET_CTL, ctl);
++	printf("SWEET WLAN: W15 EP command %#x (bus master off) CA7 before release: ioctl %#x reset_ctl %#x\n", cmd, io, ctl);
++	SWW_TRY(swl_core_reset(x, SWW_WIN_CA7WRAP, 0x3u, 0x1u));
++	printf("SWEET WLAN: W15 CA7 released (CPUHALT clear)\n");
++	return swl_done(x, SWF_W15);
++}
++
++/* W16, READ-ONLY on the chip: poll the last RAM word (<= 2 s) until the firmware replaces the token with the pciedev_shared address, read the struct, the trap record
++ * when the flags say so, and the console ring (5 polls over about 2 s), printing the text. cfg 0x84 is the only register written (window moves) and ends at 0. */
++static inline int
++swl_w16(struct swl_wx *x)
++{
++	struct swa_bus ab;
++	struct swa_ram r;
++	uint32_t w84, io = 0, ctl = 0, t[SWA_TR_N], f;
++	unsigned i;
++	int k;
++
++	x->row = 16;
++	ab.rd = swl_bp_rd;
++	ab.pre = swl_a_pre;
++	ab.delay_us = swl_a_delay;
++	ab.line = swl_a_line;
++	ab.ctx = x;
++	r.base = SWW_RAM_BASE;
++	r.end = SWW_RAM_BASE + x->ram_bytes;
++	x->con_rc = -1;
++	SWW_RD(x, SWW_CFG, 0, SWW_CFG_WIN2, w84);
++	if (w84 != 0) {
++		return swl_stop(x, SWW_E_STATE);
++	}
++	x->w84 = 0;
++	k = swa_wait_shared(&ab, &r, x->tok, SWW_ALIVE_POLLS, SWW_ALIVE_US, &x->sh_last, &x->sh_polls);
++	if (x->stopped) {
++		return -x->stop_code;   /* a window move inside swl_bp_rd() stopped */
++	}
++	printf("SWEET WLAN: W16 last RAM word %#x after %u polls %u us apart (token %#x)\n", x->sh_last, x->sh_polls, SWW_ALIVE_US, x->tok);
++	if (k == SWA_WAIT) {
++		/* DHD logs the CA7 wrapper here (dhd_pcie.c:13697-13706); the BAR0 window is still on it from W15, read-only */
++		if (!swl_rd(x, SWW_BAR0, SWW_WIN_CA7WRAP, SWL_AGENT_IOCTL, &io) && !swl_rd(x, SWW_BAR0, SWW_WIN_CA7WRAP, SWL_AGENT_RESET_CTL, &ctl)) {
++			printf("SWEET WLAN: W16 no shared address in time: CA7 ioctl %#x reset_ctl %#x\n", io, ctl);
++		}
++		return swl_stop(x, SWW_E_TIMEOUT);
++	}
++	if (k != SWA_OK) {
++		printf("SWEET WLAN: W16 shared address %#x refused (kind %d: 2 dead, 3 outside RAM [%#x, %#x) or unaligned, 4 read, 5 precondition)\n", x->sh_last, k, r.base, r.end - 4u);
++		return swl_stop(x, k == SWA_DEAD ? SWW_E_DEAD : k == SWA_PRE ? SWW_E_PRE : k == SWA_RDERR ? SWW_E_RD : SWW_E_SHARED);
++	}
++	if (swa_read_shared(&ab, &r, x->sh_last, x->sh) != SWA_OK) {
++		return x->stopped ? -x->stop_code : swl_stop(x, SWW_E_RD);
++	}
++	x->sh_addr = x->sh_last;
++	f = x->sh[SWA_SH_FLAGS / 4u];
++	printf("SWEET WLAN: W16 shared %#x flags %#x (version %u, dhd compatible %d, assert_built %d assert %d trap %d) flags2 %#x fwid %#x\n", x->sh_addr, f, f & SWA_F_VERSION,
++	    swa_ver_ok(f), !!(f & SWA_F_ASSERT_BUILT), !!(f & SWA_F_ASSERT), !!(f & SWA_F_TRAP), x->sh[SWA_SH_FLAGS2 / 4u], x->sh[SWA_SH_FWID / 4u]);
++	printf("SWEET WLAN: W16 shared trap_addr %#x assert_exp %#x assert_file %#x assert_line %u console %#x msgtrace %#x dma_rxoffset %#x rings_info %#x\n",
++	    x->sh[SWA_SH_TRAP / 4u], x->sh[SWA_SH_ASSERT_EXP / 4u], x->sh[SWA_SH_ASSERT_FILE / 4u], x->sh[SWA_SH_ASSERT_LINE / 4u], x->sh[SWA_SH_CONSOLE / 4u],
++	    x->sh[SWA_SH_MSGTRACE / 4u], x->sh[SWA_SH_DMA_RXOFF / 4u], x->sh[SWA_SH_RINGS_INFO / 4u]);
++	if (x->sh[SWA_SH_CONSOLE / 4u] != 0) {
++		k = swa_con_open(&ab, &r, x->sh[SWA_SH_CONSOLE / 4u], SWW_CON_BUDGET, &x->con);
++		printf("SWEET WLAN: W16 console %#x buf %#x size %u idx %u (%s)\n", x->con.addr, x->con.buf, x->con.size, x->con.idx, k == SWA_OK ? "ok" : k == SWA_BAD ? "refused" : "read failed");
++		for (i = 0; k == SWA_OK && i < SWW_CON_POLLS; i++) {
++			if (i) {
++				swl_delay(x, SWW_CON_US);
++			}
++			k = swa_con_poll(&ab, &r, &x->con);
++		}
++		swa_con_flush(&ab, &x->con);
++		x->con_rc = k;
++		if (x->stopped) {
++			return -x->stop_code;
++		}
++		printf("SWEET WLAN: W16 console idx %u, %u bytes printed, %u dropped (%s)\n", x->con.idx, x->con.bytes, x->con.dropped, k == SWA_OK ? "ok" : k == SWA_BAD ? "refused" : "read failed");
++	}
++	if ((f & SWA_F_TRAP) && swa_read_trap(&ab, &r, x->sh[SWA_SH_TRAP / 4u], t) == SWA_OK) {
++		printf("SWEET WLAN: W16 trap type %#x epc %#x cpsr %#x spsr %#x lr %#x pc %#x\n", t[0], t[1], t[2], t[3], t[4], t[5]);
++	}
++	if (x->stopped) {
++		return -x->stop_code;
++	}
++	if (x->w84 != 0) {
++		SWW_TRY(swl_wr(x, SWW_CFG, 0, SWW_CFG_WIN2, 0u));
++		x->w84 = 0;
++	}
++	if (f & (SWA_F_TRAP | SWA_F_ASSERT)) {
++		return swl_stop(x, SWW_E_TRAP);
++	}
++	return swl_done(x, SWF_W16);
++}
++
++/* the one summary line of a stop; level 7 adds the run E fields */
++static inline void
++swl_stopline(const struct swl_wx *x)
++{
++	if (x->level >= SWW_LEVEL0 + 5) {
++		printf("SWEET WLAN: stage 3 level %d stopped at W%u why=%s last=%#x polls=%u shared=%#x flags=%#x restore=%s\n", x->level, x->row, swl_ename(x->stop_code), x->sh_last,
++		    x->sh_polls, x->sh_addr, x->sh_addr ? x->sh[SWA_SH_FLAGS / 4u] : 0u, swl_rsname(x->restore));
++		return;
++	}
++	printf("SWEET WLAN: stage 3 level %d stopped at W%u restore=%s\n", x->level, x->row, swl_rsname(x->restore));
++}
++
+ /* run A: W0..W7 in order; 0 = done, else negative (STOPPED, restore state in x->restore) */
+ static inline int
+ swl_stage3(struct swl_wx *x)
+@@ -1369,7 +1577,7 @@ swl_stage3(struct swl_wx *x)
+ 		x->row = 8;
+ 		rc = swl_img_check(x);
+ 		if (rc) {
+-			printf("SWEET WLAN: stage 3 level %d stopped at W%u restore=%s\n", x->level, x->row, swl_rsname(x->restore));
++			swl_stopline(x);
+ 			return rc;
+ 		}
+ 	}
+@@ -1377,7 +1585,7 @@ swl_stage3(struct swl_wx *x)
+ 		x->row = 14;
+ 		rc = swl_fw_pin(x);
+ 		if (rc) {
+-			printf("SWEET WLAN: stage 3 level %d stopped at W%u restore=%s\n", x->level, x->row, swl_rsname(x->restore));
++			swl_stopline(x);
+ 			return rc;
+ 		}
+ 	}
+@@ -1385,7 +1593,7 @@ swl_stage3(struct swl_wx *x)
+ 		x->row = 11;
+ 		rc = swl_nv_prep(x);
+ 		if (rc) {
+-			printf("SWEET WLAN: stage 3 level %d stopped at W%u restore=%s\n", x->level, x->row, swl_rsname(x->restore));
++			swl_stopline(x);
+ 			return rc;
+ 		}
+ 	}
+@@ -1413,10 +1621,20 @@ swl_stage3(struct swl_wx *x)
+ 	if (x->level >= SWW_LEVEL0 + 4) {
+ 		rc = rc ? rc : swl_w14(x);
+ 	}
++	if (x->level >= SWW_LEVEL0 + 5) {
++		rc = rc ? rc : swl_w15(x);
++		rc = rc ? rc : swl_w16(x);
++	}
+ 	if (rc) {
+-		printf("SWEET WLAN: stage 3 level %d stopped at W%u restore=%s\n", x->level, x->row, swl_rsname(x->restore));
++		swl_stopline(x);
+ 		return rc;
+ 	}
++	if (x->level >= SWW_LEVEL0 + 5) {
++		printf("SWEET WLAN: stage 3 level %d done alive shared=%#x polls=%u version=%u flags=%#x flags2=%#x fwid=%#x console=%#x cons=%s bytes=%u dropped=%u\n", x->level, x->sh_addr,
++		    x->sh_polls, x->sh[SWA_SH_FLAGS / 4u] & SWA_F_VERSION, x->sh[SWA_SH_FLAGS / 4u], x->sh[SWA_SH_FLAGS2 / 4u], x->sh[SWA_SH_FWID / 4u], x->sh[SWA_SH_CONSOLE / 4u],
++		    x->con_rc == SWA_OK ? "ok" : x->con_rc == -1 ? "none" : x->con_rc == SWA_BAD ? "refused" : "read-failed", x->con.bytes, x->con.dropped);
++		return 0;
++	}
+ 	if (x->level >= SWW_LEVEL0 + 4) {
+ 		printf("SWEET WLAN: stage 3 level %d done w14 old=%#010x new=%#010x vars=%u token=%#010x crc=%#010x\n", x->level, x->w14_old, x->rb, x->nv_varsize, x->tok, x->nv_crc_rb);
+ 		return 0;

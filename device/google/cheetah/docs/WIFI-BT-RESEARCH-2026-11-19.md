@@ -418,3 +418,73 @@ lines itself.
 
 **Where this leaves us.** Cheetah is now at bluejay's furthest point. Neither device has released the ARM core yet (W-C3:
 firmware alive, shared-info and console ring).
+
+## Level 7 design (patch 0185, 2026-11-20; unreviewed, not run)
+Boot-arg `sweetwlan=7` = level 6 (W0..W14) plus W15 (release) and W16 (read-only alive check). Code: `xnu/patches/0185-cheetah-wlan-alive.patch`
+(`bsd/dev/sweet_wlan_wr.h` rows W15/W16 and six new `swl_wt[]` tuples, new pure header `bsd/dev/sweet_wlan_alive.h`, `sweet_wlan.c` lets level 7 through).
+Host test: `shim/wlan_alive_host_test.c` (header extracted from the patch by `shim/build.sh`).
+
+References (read from source): `R` = `~/pixelios-artifacts/refs/wlan-l7/` (outside git, `SOURCE.txt`) = Google bcmdhd `bcm4389`, branch
+`android-gs-bluejay-5.10-android13` @ `865527eecf362ea50a1191057bf295a648f807fe`. Its `dhd_pcie.c` has sha256 prefix `20c572fed3265e2c`, the same pin as
+research 37's `D` in `soc/google/gs101/wlan_seq.json`, so research 37/40 line numbers carry over. `pci_regs.h` = `refs/wlan-gs201/pci_regs.h`.
+
+### Steps
+| Row | What | Source |
+|---|---|---|
+| W0-W14 | Unchanged (level 6). | patches 0124-0128, 0184 |
+| between W14 and W15 | No write. For a CA7, DHD writes the reset vector and then releases the core directly. It does not clear the last RAM word again; that word holds the length token, and DHD's poll treats the token as "not yet". | `R/dhd_pcie.c:10226-10227`, `:10343-10344`, `:13639` |
+| W15 pre | Read cfg Command. Unless the low half is `0x0002` (memory decode on, `PCI_COMMAND_MASTER 0x4` clear), stop with nothing released. Log the CA7 IOCTL and RESET_CTL. | `pci_regs.h:42-43` |
+| W15 | `_ai_core_reset(bits 0, resetbits 0)` on the CA7 wrapper `0x18120000`, with the same waits as the W6 halt (`swl_core_reset`). The writes are RESET_CTL := 1, IOCTL := `0x3` (FGC \| CLOCK_EN), RESET_CTL := 0, IOCTL := `0x1` (CLOCK_EN), which clears CPUHALT. | `R/dhd_pcie.c:10343-10344` (`si_core_reset(sih,0,0)`), `R/aiutils.c:1241-1317`, `R/include_hndsoc.h:266-267`, `R/include_aidmp.h:362` |
+| W15 tuples | Four run-5 `SWT_ONCE` tuples, chained by `pred1` and starting after `SWT_RESET0`. The first needs old RESET_CTL = 0 and companion IOCTL = `0x21` (W6's halt). Restore group CA: a stop inside W15 puts the CA7 back into reset. | `swl_wt[]` |
+| W16 poll | Up to 200 reads of the last RAM word (`ram_end - 4` = `0x49fffc`), 10 ms apart (2 s), with the link/EP preconditions (including Command `0x0002`) re-read before each read. Keep polling while the word is 0 or the token. All-ones means dead. Any other value is the shared address. | `R/dhd_pcie.c:593-599` (Linux build: `MAX_READ_TIMEOUT` 2 s), `:13604`, `:13613`, `:13637-13652` |
+| W16 address check | Accepted only if 4-aligned and `[addr, addr + 0x54)` lies in `[0x200000, ram_end - 4)`. Otherwise stop `why=shared address` with no read through the address. DHD's check is `addr < ram_base` or `addr > shaddr` invalid; ours is stricter (CR-20). | `R/dhd_pcie.c:13695-13696` |
+| W16 struct | Read 21 words (`0x00..0x50`) and log: flags, with the protocol version `flags & 0xFF`, DHD's compatibility rule (5, 6, 7 or `<= 7`), ASSERT_BUILT `0x100`, ASSERT `0x200` and TRAP `0x400`; then trap_addr, assert_exp/file/line, console_addr `0x14`, msgtrace, fwid `0x1C`, dma_rxoffset `0x24`, rings_info `0x30` and flags2 `0x50`. | `R/include_bcmpcie.h:358-406`, `:54-57`, `:281-282`, `:35-38`; `R/dhd_pcie.h:38`; `R/dhd_pcie.c:13569-13587`, `:13743-13759` |
+| W16 console | `hnd_cons_t` at console_addr: `log.buf +0x8`, `log.buf_size +0xC`, `log.idx +0x10`. The 7-word header must lie in RAM. Refused unless `0 < size <= 16 KiB`, `[buf, buf+size)` lies in RAM, and `idx <= size`. Five polls 500 ms apart. Each poll re-reads the header; a moved buffer or size is refused. It prints `last..idx`, or on wrap-around `last..size` then `0..idx` (DHD's `last` starts at 0). Lines end at `\n` or at 190 characters; `\r` is dropped; bytes outside 0x20..0x7E become `.`; at most 8192 bytes are printed, the rest are counted as dropped. Each line is printed as `SWEET WLAN: fw\| <text>`. | `R/include_hnd_cons.h:60-88` (`buf` is uint32 under `BCMDONGLEHOST`, `R/Kbuild:95`), `:41,45,57` (largest LOG_BUF_LEN); `R/dhd_pcie.c:4703-4793`; `R/dhd_pcie.h:55` |
+| W16 trap | If TRAP is set, read `trap_t` at trap_addr (range-checked, `0x50` bytes) and log type, epc, cpsr, spsr, lr, pc. TRAP or ASSERT gives the `firmware trap` stop, after the console has been printed. | `R/include_hnd_armtrap.h:41-52`, `R/dhd_pcie.c:5108-5111` |
+| W16 timeout | Log CA7 IOCTL/RESET_CTL (read-only; the BAR0 window is still on the wrapper), then stop with `why=timeout`. | `R/dhd_pcie.c:13697-13706` |
+| W16 windows | The reads go through BAR2. Below `0x400000` they use window 0; at or above it they use window `0x400000` (cfg 0x84). Window moves go through two reusable run-5 tuples (`SWT_W84_TAIL_E` old 0, `SWT_W84_ZERO_E` old `0x400000`), and each move re-reads the preconditions. The move to the tail window arms the restore of cfg 0x84 to 0. W16 ends with cfg 0x84 = 0. The existing run-2 read ranges already cover these BAR2 reads (no new `swl_rt[]` row). | `R/dhd_pcie.c:6149`, `6193-6197`, `6232` |
+
+`x->done` became 64-bit because the table now has 34 tuples. The glue (`sw3_wr`) is unchanged: the CA7 wrapper IOCTL/RESET_CTL and the cfg 0x84 values
+0 / `0x400000` were already in its store set.
+
+### Bus master decision (read from source)
+- S29 writes Command := `0x0002`, MEMORY only. MASTER is deliberately not set (gs201 table row 446, same as gs101 row 400). XNU's `swl_pre_ep` requires
+  `Command & 0xFFFF == 0x0002`. `swl_wpre()` re-reads it before every store, every 64 KiB image chunk and (new) every W16 poll, and W15 checks it once more. So
+  **bus mastering is OFF** during level 7, and stays off.
+- DHD enables it at probe (`R/dhd_pcie_linux.c:1950` `pci_set_master`). That is a deliberate deviation here. With BME = 0, a PCIe function must not
+  issue memory requests (guess from the PCIe spec, not in refs). The firmware therefore cannot DMA into host memory, and it cannot send an MSI, which is
+  a memory write. MSI was never enabled either.
+- Whether the firmware DMAs before the host programs rings: not settled from source (we have no firmware source). Host-side ring and scratch addresses in
+  pciedev_shared are written by the host in DHD (`dhd_bus_init` path), and we write none, so the firmware has no host address to target (guess). BME off
+  makes this question moot for safety.
+
+### Outcomes and their log lines
+- Alive: `SWEET WLAN: W16 last RAM word <addr> after N polls ...`, then `W16 shared ... flags ... (version V, dhd compatible 1 ...)`, then
+  `W16 console ... (ok)`, then `SWEET WLAN: fw| ...` lines, then `W16 console idx .., B bytes printed, D dropped (ok)`, and finally
+  `SWEET WLAN: stage 3 level 7 done alive shared=<addr> polls=N version=V flags=.. flags2=.. fwid=.. console=.. cons=ok|none|refused|read-failed bytes=B dropped=D`.
+- Timeout: `W16 no shared address in time: CA7 ioctl .. reset_ctl ..`, then `W16 STOP: timeout`, then `restore space 1 win 0 off 0x84 := 0 ok`, and finally
+  `SWEET WLAN: stage 3 level 7 stopped at W16 why=timeout last=<token> polls=200 shared=0 flags=0 restore=ok`.
+- Trap or assert: the console lines and `W16 trap type .. epc .. lr .. pc ..`, then `stage 3 level 7 stopped at W16 why=firmware trap ... shared=<addr> flags=<.. 0x400 ..>`.
+- Garbage pointer: `W16 shared address <x> refused (kind 3 ...)`, then `stopped at W16 why=shared address`.
+- Failure inside the release: `W15 STOP: ...`, then `restore ... off 0x800 := 0x1` (CA7 back into reset), then `stopped at W15 why=...`.
+- Any earlier stop (W0-W14) prints the same `stage 3 level 7 stopped at W<n> why=...` line.
+
+### Leaving the chip as it is
+After the summary line the CA7 keeps running (or sits in reset after a W15 stop). No re-halt: it would add four more wrapper writes, and with BME off
+a running firmware cannot reach host memory. The run then ends in a watchdog reset. Whether that reset drops WLAN_EN or PMU power to the chip has
+not been checked (OPEN 4). A re-halt would only be better if a later run in the same boot touched the chip again, and nothing does.
+
+### OPEN
+1. Not run on hardware. Level 6 is the last observed state (`-000754Z`).
+2. 2 s is DHD's Linux timeout. A first-boot firmware might need longer (brcmfmac uses 5 s, research 37 s.7). A timeout run should be repeated once with
+   `SWW_ALIVE_POLLS` 500 (still at most 5 s) before concluding anything.
+3. MULTIBP: DHD requests SRPWR again in `dhdpcie_readshared` (`R/dhd_pcie.c:13609-13611`). We do not: W3 showed domain 1 already up (read-only), and it
+   is not re-read after the release (deviation).
+4. Does the watchdog reset at the end of the run power the BCM4389 off (WLAN_EN low, PMU reset)? Not checked. Check the WLAN_EN GPIO state at the next
+   shim start (`--wlan-probe` read) before trusting a "fresh chip" assumption.
+5. The firmware could change PCIe state while it runs (ASPM/L1, BAR or window registers). `swl_wpre()` stops on any precondition change; the cfg 0x84
+   restore still runs then (`swl_restore` skips only BAR0 groups when a precondition fails).
+6. The pciedev_shared layout comes from the host header (the firmware build is not in refs). If version != 7, offsets above `0x1C` may differ (guess);
+   only the summary line uses them.
+7. The console `buf` field width assumes a 32-bit dongle pointer (CA7, `BCMDONGLEHOST` host view). A 64-bit layout would show up as a refused console.
+8. Needs an independent review before it leaves `wip/*` (AGENTS rule 8); the review must use a different model family.
