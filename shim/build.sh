@@ -684,6 +684,10 @@ else
 	chk "usbgadget_host_test HS-only" $O/usbgadget_host_test_hs
 	chk "usbpool_host_test (compile)" gcc -O1 -Wall -Wextra -I. -DUSB_DMA_HI_BASE=1 -o $O/usbpool_host_test usbpool.c usbpool_host_test.c
 	chk "usbpool_host_test" $O/usbpool_host_test
+	# The wlan/gpu/touch/ACPM host tests need the gs101 board keys (soc/google/gs101/soc.json: wlan, gpu, acpm,
+	# touch_*). A board on another SoC has none of them, so they are gs101-only - the gate itself builds bluejay,
+	# where every one of them still runs.
+	if [ "$gs101" = 1 ]; then
 	# --el2-trap (el2.c, EL2_TRAP only): pure decode/dispatch/accounting, then the real printer against the run-plan regexes (spec B3 / B3p). The default image never links el2.c.
 	chk "el2_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DEL2_TRAP -I. -o $O/el2_host_test el2.c el2_host_test.c
 	chk "el2_host_test" $O/el2_host_test
@@ -695,9 +699,9 @@ else
 	chk "el2_handler_host_test" $O/el2_handler_host_test
 	chk "el2_handler_host_test_res (compile)" gcc -O1 -Wall -Wextra -Werror -DEL2_TRAP -DEL2_RESIDENT -I. -I$O -include $O/board_config.h -o $O/el2_handler_host_test_res el2.c el2h.c el2_handler_host_test.c	# B2 variant (SPEC 3.4 (b) item 1)
 	chk "el2_handler_host_test_res" $O/el2_handler_host_test_res
+	# --wlan-rails (wlanrails.c) against the fake APM of acpm_host_test.c; --wlan-en (wlanen.c) against a fake GPIO bank. try_write32 is deliberately absent from the rails test (linking fails if wlanrails.c ever writes).
 	chk "wlanprobe_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/wlanprobe_host_test wlanprobe_host_test.c
 	chk "wlanprobe_host_test" $O/wlanprobe_host_test
-	# --wlan-rails (wlanrails.c) against the fake APM of acpm_host_test.c; --wlan-en (wlanen.c) against a fake GPIO bank. try_write32 is deliberately absent from the rails test (linking fails if wlanrails.c ever writes).
 	chk "wlanrails_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DTOUCH_RAILS_WRITE -I. -I$O -include $O/board_config.h -o $O/wlanrails_host_test wlanrails_host_test.c
 	chk "wlanrails_host_test" $O/wlanrails_host_test
 	chk "pmicsrc_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DTOUCH_RAILS_WRITE -I. -I$O -include $O/board_config.h -o $O/pmicsrc_host_test pmicsrc_host_test.c
@@ -715,6 +719,7 @@ else
 		chk "wlanlink_host_test$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DWLAN_LINK_N=$n -I. -I$O -include $O/board_config.h -o $O/wlanlink_host_test$n wlanlink_host_test.c
 		chk "wlanlink_host_test$n" $O/wlanlink_host_test$n
 	done
+	fi
 	# --wlan-link on gs201 (cheetah): wlanlink.c against a fake gs201 SoC (WLAN_EN gph2-4 in the PERST bank, PMU 0x18063EC4, the gs201 PMA reset-value gates), once per step bound N; independent of this build's board
 	for n in 7 8 10 19 20 23 24 25 26 27 28 29 30 31 32 33 34 35 36; do	# S28..: the chip side carried over from the gs101 table (fake BCM4389 endpoint), S34/S35 with the srp skips and their non-skip paths
 		chk "wlanlink_gs201_host_test$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DGS201_N=$n -I$O/gs201 -I. -include $O/gs201/board_config.h -o $O/wlanlink_gs201_host_test$n wlanlink_gs201_host_test.c
@@ -724,6 +729,7 @@ else
 		chk "wlanlink_gs201_host_test_hold$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DGS201_HOLD_TEST -DGS201_N=$n -I$O/gs201 -I. -include $O/gs201/board_config.h -o $O/wlanlink_gs201_host_test_hold$n wlanlink_gs201_host_test.c
 		chk "wlanlink_gs201_host_test_hold$n" $O/wlanlink_gs201_host_test_hold$n
 	done
+	if [ "$gs101" = 1 ]; then
 	chk "gpuprobe_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/gpuprobe_host_test gpuprobe_host_test.c
 	chk "gpuprobe_host_test" $O/gpuprobe_host_test
 	chk "gpuprobe_dump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpuprobe_dump_host_test gpuprobe_dump_host_test.c
@@ -832,6 +838,7 @@ else
 	chk "a MIF_CLK_LEVEL_KHZ that is not a MIF table row does not compile" sh -c '! gcc -O1 -w -DMIF_CLK -DMIF_CLK_LEVEL_KHZ=1716001 -I. -I$O -include $O/board_config.h -c -o /dev/null acpm.c 2>/dev/null'
 	chk "MIF_CLK_LEVEL_KHZ without MIF_CLK does not compile" sh -c '! gcc -O1 -w -DMIF_CLK_LEVEL_KHZ=1716000 -I. -I$O -include $O/board_config.h -c -o /dev/null acpm.c 2>/dev/null'
 	chk "acpm objects built without --mif-clk have no acpm_dvfs_mif_top" sh -c 'test -s $O/acpm_ro.o && test -s $O/acpm_dvfs_ro.o && test -s $O/acpm_dvfs_rw.o && test -s $O/acpm_gpuclk.o && ! nm $O/acpm_ro.o $O/acpm_dvfs_ro.o $O/acpm_dvfs_rw.o $O/acpm_gpuclk.o | grep -q acpm_dvfs_mif_top'
+	fi
 	chk "udump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/udump_host_test udump.c udump_host_test.c
 	chk "udump_host_test" $O/udump_host_test
 	# the debounce under test is the header shipped in xnu patch 0087 (new-file hunk: drop the leading "+")
