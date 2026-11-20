@@ -488,3 +488,29 @@ not been checked (OPEN 4). A re-halt would only be better if a later run in the 
    only the summary line uses them.
 7. The console `buf` field width assumes a 32-bit dongle pointer (CA7, `BCMDONGLEHOST` host view). A 64-bit layout would show up as a refused console.
 8. Needs an independent review before it leaves `wip/*` (AGENTS rule 8); the review must use a different model family.
+
+## Observed: level 7, firmware ALIVE (2026-11-20)
+**First run** (0185 only, `logs/cycle-20261120T003325Z.log`) stopped at W15. Right after the release the CA7 wrapper read
+RESET_ST 0x1 with IOCTL 0x1 / RESET_CTL 0. The CA7 was put back into reset (`restore=ok`).
+- Patch 0186: for W15 only, a nonzero RESET_ST is now logged instead of being a stop, because DHD never checks it after the
+  final IOCTL.
+
+**Second run** (0185 + 0186, kernel built 2026-11-20, `logs/cycle-20261120T004051Z.log`), *observed on hardware*:
+- W15: RESET_ST read 0 this time, so the earlier 0x1 was transient. "CA7 released (CPUHALT clear)".
+- W16: after 59 polls (~0.6 s) the last RAM word changed from the token to **0x3cf02c**, the pciedev_shared address.
+  - flags 0x70050107 (protocol version 7, assert built, no assert, no trap), flags2 0x40943041, fwid 0x68777be5
+  - console 0x47fef8, rings_info 0x40c870
+- Firmware console: ring 8192 B, 1399 bytes read, 0 dropped. Excerpt:
+  - `RTE (PCIE-MSGBUF) 20.101.91 (wlan=r1098710 c1 release2) on BCM4389 r3 @ 29.985/160.501/1002.823MHz`
+  - `pciemsgbuf0: Broadcom PCIE MSGBUF driver`
+  - `wl0/wl1/wl2: Broadcom BCM4389 802.11 Wireless Controller 20.101.91`
+  - Slice0 5G, Slice1 2G, Slice2 2G+5G
+  - `Firmware boot took 616596 us`, `ThreadX v5.6 initialized`
+- Summary line: `stage 3 level 7 done alive shared=0x3cf02c polls=59 version=7 ... cons=ok bytes=1399 dropped=0`.
+- Bus master stayed off throughout (EP command 0x100002).
+
+So the BCM4389 firmware boots on cheetah under XNU, completing W-C3 ("firmware alive"). Neither device had reached this
+before.
+
+**Next:** the msgbuf protocol (rings_info at 0x40c870). This needs host DMA buffers, so bus master on plus the PCIe SysMMU /
+S2MPU question for gs201 (`use-sysmmu = true`), then the IOCTL path (e.g. "ver", "cur_etheraddr"), then events / scan.
