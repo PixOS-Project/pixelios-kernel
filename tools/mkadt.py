@@ -148,7 +148,7 @@ def audio_node(ph, mode, path=D22AP_ADT):
 
 def wlan_node_default(board, qemu):
     """The iOS-root boot (tools/xrun runs mkadt.py with no flag) carries the wlan node on a board that is not sweet (its tree stays unchanged) and not on a qemu tree."""
-    return board != 'sweet' and not qemu and boards._DEVICES[board][2]['soc'] == 'google/gs101'  # the launchd /wlan match node; gs201 (cheetah) has /sweet-wlan (patch 0417), not this one
+    return board != 'sweet' and not qemu and boards._DEVICES[board][2]['soc'] in ('google/gs101', 'google/gs201')  # the launchd /wlan match node; cheetah gains it with the merged Wi-Fi stack (its PCIe driver is /sweet-wlan, patch 0417)
 
 
 def product_overrides(props, config, board='bluejay'):

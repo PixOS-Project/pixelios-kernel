@@ -53,6 +53,7 @@ class IosRootWlanProperties(unittest.TestCase):
         self.assertTrue(mkadt.wlan_node_default("bluejay", False))
         self.assertFalse(mkadt.wlan_node_default("bluejay", True))
         self.assertFalse(mkadt.wlan_node_default("sweet", False))
+        self.assertTrue(mkadt.wlan_node_default("cheetah", False))   # patch 0417 + the merged Wi-Fi stack: en0/wifid need it too
 
     def test_chosen_mac_address_wifi0_is_six_bytes(self):
         p = _props(_kids(_root("bluejay", wlan_node=True))[b"chosen\0"])
@@ -164,7 +165,7 @@ class SweetWlanNode(unittest.TestCase):
         b = boards.BOARDS["bluejay"]["wlan"]
         for k in ("mem", "cfg", "atu", "elbi", "tcm", "tcm_bytes", "atu_r2_off", "dbi"):
             self.assertEqual(int(w[k], 0), int(b[k], 0), k)
-        self.assertFalse(mkadt.wlan_node_default("cheetah", False))
+        self.assertTrue(mkadt.wlan_node_default("cheetah", False))
 
     def test_gs201_iso_pin_matches_soc_json(self):
         # xnu patch 0417 pins the gs201 PHY isolation word like gs101's SW_ISO; the pin equals soc.json wlan.pmu_pcie1_iso
