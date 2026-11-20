@@ -1,0 +1,28 @@
+cheetah wlan: Get 103 IEs from the association RSNE when no scan record matches
+
+Settings snapshots the Apple80211 Get 103 record once; without IEs iOS treats the network as WEP ("Weak Security"),
+so the kept link is never used and the interface falls back to a self-assigned address (observed 2026-11-20).
+
+Patch 0293 hands over the L23 scan record of the join target, but cheetah can associate to a BSSID that no scan
+record names (0421: scan ...:e0:1c, firmware ...:e1:fd), so that record is refused and Get 103 stays empty. The
+association request's RSNE (h->arsne, read from the firmware at L25) is the AP's own element; when the scan target
+does not match, it is handed to the radio as the IE list (rates/noise 0, chanspec from the live read).
+
+Not run on hardware yet.
+
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -2887,6 +2887,12 @@
+ 	/* patch 0293 (W-D3-weak-security): Settings snapshots the Get 103 record ONCE, so it must carry the join target's IEs from the first answer. The L25 target record (the L23 scan's, or WLC_GET_BSS_INFO's) is still valid here (the disarm below wipes it); only for the BSSID the firmware reports */
+ 	if (sw_l25g.tgt.xf && sw_l25g.tgt.state == SWL25R_OK && memcmp(sw_l25g.tgt.bssid, sw_keep_join.bssid, 6) == 0) {
+ 		sweet_wlan_a80211_kept_target(sw_l25g.tgt.bssid, sw_l25g.tgt.ie, sw_l25g.tgt.ie_len, sw_l25g.tgt.ie_short, sw_l25g.tgt.chspec, sw_l25g.tgt.beacon, sw_l25g.tgt.noise, sw_l25g.tgt.snr, sw_l25g.tgt.rates, sw_l25g.tgt.nrates);
++	} else if (swl25_H.arsne_len != 0u && swl25_H.arsne_len <= sizeof swl25_H.arsne) {
++		/* patch 0422 (cheetah): the firmware can associate to a BSSID that no scan record names (0421, observed
++		 * 2026-11-20), so there is no target record to match. The association request's RSNE IS the AP's element
++		 * (the firmware built the request from the beacon), which is what Get 103 needs for WPA2 instead of WEP. */
++		sweet_wlan_a80211_kept_target(sw_keep_join.bssid, swl25_H.arsne, swl25_H.arsne_len, 0u, swl25_H.live_chanspec, 0u, 0, 0, NULL, 0u);
++		printf("SWEET WLAN: keep: Get 103 IEs from the association RSNE (%u B) for the firmware's BSSID\n", (unsigned)swl25_H.arsne_len);
+ 	} else {
+ 		swl_gap("keep", "no L25 target record for the kept BSSID: Get 103 will carry no IEs, Settings shows Weak Security", "high");
+ 		printf("WIFI GAP: keep: no L25 target record (xf %u, state %u) for the firmware's BSSID: the kept link's Get 103 carries no IEs, Settings will show Weak Security\n", (unsigned)sw_l25g.tgt.xf, (unsigned)sw_l25g.tgt.state);
