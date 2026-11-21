@@ -490,10 +490,10 @@ index 00000000..51c64c43
 +void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 new file mode 100644
-index 0000000..342a2c6
+index 0000000..d108351
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.c
-@@ -0,0 +1,1098 @@
+@@ -0,0 +1,1259 @@
 +/*
 + * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
 + * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
@@ -530,6 +530,8 @@ index 0000000..342a2c6
 +#include <stdint.h>
 +#include "gpufw.h"
 +#include "gpucs.h"
++#include "sweet_mali_csf.h"
++#include <sys/errno.h>
 +
 +/* scratch = firmware (FW_SCRATCH_BYTES) + the stage-d0 CS region (CS_BYTES, gpucs.h) + the core pool (CORE_BYTES: groups, VM tables, self-test) */
 +#define CORE_BYTES	0x200000u
@@ -1060,11 +1062,11 @@ index 0000000..342a2c6
 +/* map [va, va+bytes) to the contiguous physical range pa (or unmap with pa == 0); flags FW_S_RD/WR/EX; live VMs are locked/flushed/unlocked
 + * (panthor_vm_lock_region / unlock_region, panthor_mmu.c:1780-1860) */
 +static int
-+csf_vm_map(struct csf_vm *vm, uint64_t va, uint64_t pa, uint64_t bytes, uint32_t flags)
++csf_vm_update(struct csf_vm *vm, uint64_t va, uint64_t pa, const uint64_t *pa4k, uint64_t bytes, uint32_t flags)
 +{
 +	int rc = 0;
 +
-+	if ((va | pa | bytes) & 0xFFF || bytes == 0 || va + bytes > (1ull << 48)) {
++	if ((va | pa | bytes) & 0xFFF || bytes == 0 || va + bytes > (1ull << 48) || va + bytes < va) {
 +		return -1;
 +	}
 +	if (vm->groups) {
@@ -1078,7 +1080,9 @@ index 0000000..342a2c6
 +		}
 +	}
 +	for (uint64_t o = 0; o < bytes && rc == 0; o += FW_PG) {
-+		rc = vm_set_pte(vm, va + o, pa ? fw_pte(flags, pa + o) : 0);
++		uint64_t p = pa4k ? pa4k[o / FW_PG] : (pa ? pa + o : 0);
++
++		rc = (p & 0xFFF) ? -1 : vm_set_pte(vm, va + o, p ? fw_pte(flags, p) : 0);
 +	}
 +	if (vm->groups) {
 +		if (csf_gpu_flush() != 0) {
@@ -1090,6 +1094,12 @@ index 0000000..342a2c6
 +		}
 +	}
 +	return rc;
++}
++
++static int
++csf_vm_map(struct csf_vm *vm, uint64_t va, uint64_t pa, uint64_t bytes, uint32_t flags)
++{
++	return csf_vm_update(vm, va, pa, NULL, bytes, flags);
 +}
 +
 +static struct csf_vm *
@@ -1345,6 +1355,157 @@ index 0000000..342a2c6
 +	return rc;
 +}
 +
++/* ---------------- exported API (sweet_mali_csf.h) ---------------- */
++int
++sweet_csf_ready(void)
++{
++	return csf.core && csf.lock != NULL && csf.in != 0;
++}
++
++int
++sweet_csf_query(struct sweet_csf_info *o)
++{
++	if (!sweet_csf_ready()) {
++		return ENXIO;
++	}
++	bzero(o, sizeof(*o));
++	o->gpu_id = rr(G_ID);
++	o->l2_features = rr(0x004);
++	o->core_features = rr(0x008);
++	o->tiler_features = rr(0x00C);
++	o->mem_features = rr(0x010);
++	o->mmu_features = rr(0x014);
++	o->as_present = rr(0x018);
++	o->csf_id = rr(0x01C);
++	o->gpu_features = rr(0x060);
++	o->thread_max_threads = rr(0x0A0);
++	o->thread_max_workgroup = rr(0x0A4);
++	o->thread_max_barrier = rr(0x0A8);
++	o->thread_features = rr(0x0AC);
++	for (unsigned i = 0; i < 4; i++) {
++		o->texture_features[i] = rr(0x0B0 + 4 * i);
++	}
++	o->shader_present = (uint64_t)rr(0x100) | ((uint64_t)rr(0x104) << 32);
++	o->tiler_present = (uint64_t)rr(0x110) | ((uint64_t)rr(0x114) << 32);
++	o->l2_present = (uint64_t)rr(0x120) | ((uint64_t)rr(0x124) << 32);
++	o->coherency_features = rr(0x300);
++	lck_mtx_lock(csf.lock);
++	o->iface_version = sh_rd(csf.sh + GLB_CTL_VERSION);
++	o->group_num = sh_rd(csf.sh + GLB_CTL_GROUP_NUM);
++	o->cs_per_group = sh_rd(csf.sh + 0x1000 + CSG_CTL_STREAM_NUM);
++	o->cs_features = sh_rd(csf.sh + 0x1000 + 0x40 + CS_CTL_FEATURES);
++	lck_mtx_unlock(csf.lock);
++	o->cs_regs = csf.regs;
++	o->cs_scoreboards = csf.sbs;
++	o->timestamp_freq = gPEClockFrequencyInfo.timebase_frequency_hz;
++	return 0;
++}
++
++int
++sweet_csf_vm_create(void **out)
++{
++	struct csf_vm *vm;
++
++	if (!sweet_csf_ready()) {
++		return ENXIO;
++	}
++	lck_mtx_lock(csf.lock);
++	vm = csf_vm_create();
++	lck_mtx_unlock(csf.lock);
++	*out = vm;
++	return vm ? 0 : EBUSY;
++}
++
++void
++sweet_csf_vm_destroy(void *p)
++{
++	struct csf_vm *vm = p;
++
++	if (vm == NULL || vm < csf_vms || vm >= csf_vms + CORE_VMS || !vm->used || vm->groups) {
++		return;
++	}
++	lck_mtx_lock(csf.lock);
++	csf_vm_destroy(vm);
++	lck_mtx_unlock(csf.lock);
++}
++
++int
++sweet_csf_vm_map(void *p, uint64_t va, const uint64_t *pa4k, uint32_t n4k, uint32_t flags)
++{
++	struct csf_vm *vm = p;
++	uint32_t f = ((flags & SWEET_CSF_MAP_RD) ? FW_S_RD : 0) | ((flags & SWEET_CSF_MAP_WR) ? FW_S_WR : 0) | ((flags & SWEET_CSF_MAP_EX) ? FW_S_EX : 0);
++	int rc;
++
++	if (vm == NULL || vm < csf_vms || vm >= csf_vms + CORE_VMS || !vm->used || n4k == 0 || (va & 0xFFF) ||
++	    va + (uint64_t)n4k * FW_PG > SWEET_CSF_VA_LIMIT || va + (uint64_t)n4k * FW_PG < va || (pa4k != NULL && f == 0)) {
++		return EINVAL;
++	}
++	lck_mtx_lock(csf.lock);
++	rc = csf_vm_update(vm, va, 0, pa4k, (uint64_t)n4k * FW_PG, pa4k ? f : 0);
++	lck_mtx_unlock(csf.lock);
++	return rc ? EIO : 0;
++}
++
++int
++sweet_csf_group_create(void *p, void **out)
++{
++	struct csf_vm *vm = p;
++	struct csf_group *g;
++
++	if (vm == NULL || vm < csf_vms || vm >= csf_vms + CORE_VMS || !vm->used) {
++		return EINVAL;
++	}
++	lck_mtx_lock(csf.lock);
++	g = csf_group_create(vm);
++	lck_mtx_unlock(csf.lock);
++	*out = g;
++	return g ? 0 : EBUSY;
++}
++
++void
++sweet_csf_group_destroy(void *p)
++{
++	struct csf_group *g = p;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS || !g->used) {
++		return;
++	}
++	lck_mtx_lock(csf.lock);
++	csf_group_destroy(g);
++	lck_mtx_unlock(csf.lock);
++}
++
++int
++sweet_csf_submit(void *p, uint64_t stream_va, uint32_t bytes, uint64_t *seqno)
++{
++	struct csf_group *g = p;
++	uint64_t s;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS || !g->used || bytes == 0 || (bytes & 7) || (stream_va & 7) ||
++	    stream_va + bytes > SWEET_CSF_VA_LIMIT) {
++		return EINVAL;
++	}
++	lck_mtx_lock(csf.lock);
++	s = csf_submit(g, stream_va, bytes);
++	lck_mtx_unlock(csf.lock);
++	*seqno = s;
++	return s ? 0 : EBUSY;
++}
++
++int
++sweet_csf_wait(void *p, uint64_t seqno, uint64_t us)
++{
++	struct csf_group *g = p;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS || !g->used || seqno == 0 || seqno > g->submitted) {
++		return EINVAL;
++	}
++	if (us > 10ull * 1000 * 1000) {
++		us = 10ull * 1000 * 1000;
++	}
++	return csf_wait(g, seqno, us) ? EIO : 0;
++}
++
 +/* sweetcsf=2: the stage-(d0) self-test (shim/gpufw.c cs_test, same order and values); 0 = the GPU stored CS_MAGIC and the group terminated */
 +static void
 +csf_ring_csg0(void)
@@ -1461,7 +1622,7 @@ index 0000000..342a2c6
 +		return;
 +	}
 +	started = 1;
-+	if (!PE_parse_boot_argn("sweetcsf", &on, sizeof(on)) || on < 1 || on > 3) {
++	if (!PE_parse_boot_argn("sweetcsf", &on, sizeof(on)) || on < 1 || on > 4) {
 +		printf("SWEET CSF: off (boot-arg sweetcsf=1 boots the Mali-G710 firmware), zero writes\n");
 +		return;
 +	}
@@ -1499,7 +1660,7 @@ index 0000000..342a2c6
 +		printf("SWEET CSF: refused, zero writes: scratch pa %#llx\n", csf.sc_pa);
 +		return;
 +	}
-+	csf.core = (on == 3);
++	csf.core = (on >= 3);	/* 3: core + self-test, 4: core only (the user client, patch 0426) */
 +	csf.lock = lck_mtx_alloc_init(lck_grp_alloc_init("sweetcsf", LCK_GRP_ATTR_NULL), LCK_ATTR_NULL);
 +	why = csf_build(b, &im, on == 2);
 +	if (why != NULL) {
@@ -1592,3 +1753,49 @@ index 0000000..342a2c6
 +		printf("SWEET CSF: GAP: no ping thread\n");
 +	}
 +}
+diff --git a/bsd/dev/sweet_mali_csf.h b/bsd/dev/sweet_mali_csf.h
+new file mode 100644
+index 0000000..cb3a81d
+--- /dev/null
++++ b/bsd/dev/sweet_mali_csf.h
+@@ -0,0 +1,40 @@
++/*
++ * sweet_mali_csf.h - exported API of the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425) for the IOKit user client
++ * (iokit/Kernel/arm/SweetMaliCSF.cpp, patch 0426). HARDWARE WRITER behind it, unreviewed, local wip only (AGENTS.md rule 8).
++ * All functions return 0 or an errno; they serialize on the core's lock except sweet_csf_wait (polls). GPU pages are 4 KiB; the kernel
++ * page (16 KiB) is split by the caller into four physical 4 KiB addresses.
++ */
++#ifndef SWEET_MALI_CSF_H
++#define SWEET_MALI_CSF_H
++#include <stdint.h>
++
++#define SWEET_CSF_MAP_RD	(1u << 0)
++#define SWEET_CSF_MAP_WR	(1u << 1)
++#define SWEET_CSF_MAP_EX	(1u << 2)
++#define SWEET_CSF_VA_LIMIT	0xFFFF00000000ull	/* user VAs below this (the core keeps rings + sync objects above) */
++
++struct sweet_csf_info {
++	uint32_t gpu_id, csf_id, l2_features, core_features, tiler_features, mem_features, mmu_features, as_present;
++	uint32_t thread_max_threads, thread_features, thread_max_workgroup, thread_max_barrier, texture_features[4];
++	uint64_t shader_present, tiler_present, l2_present;
++	uint32_t coherency_features, gpu_features;
++	uint32_t iface_version, group_num, cs_per_group, cs_regs, cs_scoreboards, cs_features;
++	uint64_t timestamp_freq;
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++int sweet_csf_ready(void);
++int sweet_csf_query(struct sweet_csf_info *out);
++int sweet_csf_vm_create(void **vm);
++void sweet_csf_vm_destroy(void *vm);
++int sweet_csf_vm_map(void *vm, uint64_t va, const uint64_t *pa4k, uint32_t n4k, uint32_t flags);	/* pa4k == NULL: unmap n4k pages */
++int sweet_csf_group_create(void *vm, void **grp);
++void sweet_csf_group_destroy(void *grp);
++int sweet_csf_submit(void *grp, uint64_t stream_va, uint32_t bytes, uint64_t *seqno);
++int sweet_csf_wait(void *grp, uint64_t seqno, uint64_t timeout_us);
++#ifdef __cplusplus
++}
++#endif
++#endif
