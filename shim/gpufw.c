@@ -59,6 +59,8 @@
 #define A_STATUS	R(0x2428u)
 #define A_TC_LO		R(0x2430u)
 #define A_TC_HI		R(0x2434u)
+#define A_FEXTRA_LO	R(0x2438u)	/* AS_FAULTEXTRA (P panthor_mmu_regs.h: MMU_AS + 0x38) */
+#define A_FEXTRA_HI	R(0x243Cu)
 #define G_DOORBELL0	R(0x80000u)	/* CSF_DOORBELL(0), P panthor_fw_regs.h:26 */
 
 #define AS_CMD_UPDATE	1u
@@ -192,6 +194,8 @@ static void dump_state(void)
 	dump("AS0_FAULTSTATUS", A_FSTAT);
 	dump("AS0_FAULTADDR_LO", A_FADDR_LO);
 	dump("AS0_FAULTADDR_HI", A_FADDR_HI);
+	dump("AS0_FAULTEXTRA_LO", A_FEXTRA_LO);
+	dump("AS0_FAULTEXTRA_HI", A_FEXTRA_HI);
 	dump("L2_READY", G_L2_READY);
 	dump("SHADER_READY", G_SH_READY);
 }
@@ -325,6 +329,41 @@ static void report_glb(uintptr_t ctl)
 	say_hex("glb group_stride", ramr32(ctl + GLB_CTL_GROUP_STRIDE));
 }
 
+/* CSG control blocks at 0x1000 + i * group_stride of the shared section (P panthor_fw.c:215, :891-998; struct panthor_fw_csg_control_iface
+ * features, input_va, output_va, suspend_size, protm_suspend_size, stream_num, stream_stride). RAM reads, bounded by the section size. */
+static void report_csg(uintptr_t ctl, uint32_t sec_bytes)
+{
+	uint32_t n = ramr32(ctl + GLB_CTL_GROUP_NUM), stride = ramr32(ctl + GLB_CTL_GROUP_STRIDE);
+
+	if (n > 31u)
+		n = 31u;
+	for (uint32_t i = 0; i < n; i++) {
+		uint64_t o = 0x1000u + (uint64_t)i * stride;
+		char line[RAMLOG_LINE_MAX];
+		unsigned p;
+
+		if (stride < 28u || o + 28u > sec_bytes) {
+			say("csg block outside the shared section, stop", "");
+			return;
+		}
+		p = put_txt(line, sizeof(line), 0, "FW csg");
+		p = put_hex(line, sizeof(line), p, i, 2);
+		p = put_txt(line, sizeof(line), p, " feat=");
+		p = put_hex(line, sizeof(line), p, ramr32(ctl + (uintptr_t)o), 8);
+		p = put_txt(line, sizeof(line), p, " in=");
+		p = put_hex(line, sizeof(line), p, ramr32(ctl + (uintptr_t)o + 4u), 8);
+		p = put_txt(line, sizeof(line), p, " out=");
+		p = put_hex(line, sizeof(line), p, ramr32(ctl + (uintptr_t)o + 8u), 8);
+		p = put_txt(line, sizeof(line), p, " susp=");
+		p = put_hex(line, sizeof(line), p, ramr32(ctl + (uintptr_t)o + 12u), 8);
+		p = put_txt(line, sizeof(line), p, " cs=");
+		p = put_hex(line, sizeof(line), p, ramr32(ctl + (uintptr_t)o + 20u), 2);
+		p = put_txt(line, sizeof(line), p, " cs_stride=");
+		p = put_hex(line, sizeof(line), p, ramr32(ctl + (uintptr_t)o + 24u), 4);
+		emit(line, p);
+	}
+}
+
 int gpu_fw_run(void)
 {
 	uintptr_t sc = gpu_fw_scratch();
@@ -376,14 +415,19 @@ int gpu_fw_run(void)
 		dump_state();
 		goto l2_off;
 	}
-	if (w32(A_TT_LO, (uint32_t)(uint64_t)sc, sc) || w32(A_TT_HI, (uint32_t)((uint64_t)sc >> 32), sc) ||
-	    w32(A_MA_LO, FW_MEMATTR_LO, sc) || w32(A_MA_HI, FW_MEMATTR_HI, sc) ||
-	    w32(A_TC_LO, FW_TRANSCFG_ON, sc) || w32(A_TC_HI, 0, sc) || w32(A_CMD, AS_CMD_UPDATE, sc) ||
+	dump("MMU_IRQ_RAWSTAT after L2 on", G_MMU_RAW);
+	/* kbase order (kbase_mmu_hw_configure hw_direct.c:348-350): TRANSCFG, TRANSTAB, MEMATTR, then UPDATE */
+	if (w32(A_TC_LO, FW_TRANSCFG_ON, sc) || w32(A_TC_HI, 0, sc) ||
+	    w32(A_TT_LO, (uint32_t)(uint64_t)sc, sc) || w32(A_TT_HI, (uint32_t)((uint64_t)sc >> 32), sc) ||
+	    w32(A_MA_LO, FW_MEMATTR_LO, sc) || w32(A_MA_HI, FW_MEMATTR_HI, sc) || w32(A_CMD, AS_CMD_UPDATE, sc) ||
 	    !wait_reg(A_STATUS, 1u, 0u)) {
 		say("AS0 setup failed", "");
 		dump_state();
 		goto as_off;
 	}
+	dump("MMU_IRQ_RAWSTAT after AS0 update", G_MMU_RAW);
+	dump("AS0_TRANSTAB_LO", A_TT_LO);
+	dump("AS0_TRANSCFG_LO", A_TC_LO);	/* the stage-(c) bus-error bit: AS setup or firmware? */
 	/* 4. boot the MCU */
 	if (w32(G_MCU_CTRL, MCU_AUTO, sc)) {
 		say("MCU_CONTROL write failed", "");
@@ -395,6 +439,7 @@ int gpu_fw_run(void)
 		res_boot = "timeout";
 	dump_state();
 	report_glb(ctl);
+	report_csg(ctl, im.s[im.shared].va1 - im.s[im.shared].va0);
 	ver = ramr32(ctl + GLB_CTL_VERSION);
 	have_state = ver >= CSF_VERSION(4, 1);
 	if (ver != 0 && fw_iface_ok(ramr32(ctl + GLB_CTL_INPUT_VA), GLB_IN_BYTES, im.s[im.shared].va0, im.s[im.shared].va1) &&

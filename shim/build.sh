@@ -216,7 +216,7 @@ if [ "$gpu_job" = 1 ]; then
 fi
 if [ "$gpu_s2mpu" = 1 ]; then
 	# Opt-in READ-ONLY dump of the G3D S2MPU registers (gpus2mpu.c); bluejay only, runs right after the read-only probe.
-	[ "$gs101" = 1 ] || { echo "--gpu-s2mpu needs a gs101 board" >&2; exit 2; }
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--gpu-s2mpu needs a gs101 or gs201 board" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DGPU_S2MPU"
 fi
 if [ "$gpu_rail_on" = 1 ]; then

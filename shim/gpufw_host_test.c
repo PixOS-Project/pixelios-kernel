@@ -261,8 +261,8 @@ int main(void)
 	fake_reset();
 	assert(gpu_fw_run() == 0);
 	assert(has("FW SUMMARY boot=global-if version=03000000 ping=acked stop=ok") && has("cfg acked"));
-	{	/* order: COH, L2_ON, TT_LO, TT_HI, MA_LO, MA_HI, TC_LO, TC_HI, CMD, MCU=2, DB, DB, DB(halt), MCU=0, TC_LO off, TC_HI, CMD, L2_OFF, COH restore */
-		uintptr_t want[] = { G_COH, G_L2_ON, A_TT_LO, A_TT_HI, A_MA_LO, A_MA_HI, A_TC_LO, A_TC_HI, A_CMD, G_MCU_CTRL, G_DOORBELL0, G_DOORBELL0, G_DOORBELL0,
+	{	/* order: COH, L2_ON, TC_LO, TC_HI, TT_LO, TT_HI, MA_LO, MA_HI, CMD (kbase order), MCU=2, DB, DB, DB(halt), MCU=0, TC_LO off, TC_HI, CMD, L2_OFF, COH restore */
+		uintptr_t want[] = { G_COH, G_L2_ON, A_TC_LO, A_TC_HI, A_TT_LO, A_TT_HI, A_MA_LO, A_MA_HI, A_CMD, G_MCU_CTRL, G_DOORBELL0, G_DOORBELL0, G_DOORBELL0,
 				     G_MCU_CTRL, A_TC_LO, A_TC_HI, A_CMD, G_L2_OFF, G_COH };
 		assert(nw == sizeof(want) / sizeof(want[0]));
 		for (unsigned i = 0; i < nw; i++)

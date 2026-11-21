@@ -2466,6 +2466,11 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	con_str("SECTION", "GPU FW");
 	gpu_fw_run();
 	pstore_save();
+#ifdef GPU_S2MPU
+	con_str("SECTION", "GPU s2mpu after FW");	/* read-only: did the run leave an S2MPU fault (MMU bus error, GPU-G710 doc stage c) */
+	gpu_s2mpu_dump(gpu_fw_scratch());
+	pstore_save();
+#endif
 #endif
 #ifdef GPU_L2
 	/* Opt-in gs201 WRITER (--gpu-l2, device/google/cheetah/docs/GPU-G710-2026-11-21.md stage b): Mali-G710 L2 on, report, off (gpul2.c);

@@ -15,7 +15,14 @@
 #include "gpuprobe.h"
 #include "gpus2mpu.h"
 
-#if SOC_GS101 && defined(GPU_S2MPU_G3D0)
+#if (SOC_GS101 || SOC_GS201) && defined(GPU_S2MPU_G3D0)
+
+/* gs201 (cheetah): ONE G3D S2MPU, s2mpu_g3d@20080000 (soc/google/gs201/soc.json notes.gpu); same register layout (pantah s2mpu-regs.h:10-61). */
+#if SOC_GS201
+#define S_NINST		1u
+#else
+#define S_NINST		4u
+#endif
 
 #define S_CTRL0		0x000u
 #define S_CTRL1		0x004u
@@ -80,6 +87,10 @@ static int rd(unsigned inst, const char *name, uintptr_t pa, uint32_t *v)
 
 static uintptr_t base_of(unsigned i)
 {
+#if SOC_GS201
+	(void)i;
+	return GPU_S2MPU_G3D0;
+#else
 	switch (i) {
 	case 0: return GPU_S2MPU_G3D0;
 	case 1: return GPU_S2MPU_G3D1;
@@ -89,6 +100,7 @@ static uintptr_t base_of(unsigned i)
 		con_str("GPU", "GPU GAP: S2MPU base_of: index beyond G3D3, reading G3D3");
 		return GPU_S2MPU_G3D3;
 	}
+#endif
 }
 
 void gpu_s2mpu_dump(uintptr_t probe_pa)
@@ -107,7 +119,7 @@ void gpu_s2mpu_dump(uintptr_t probe_pa)
 	p = put_txt(line, sizeof(line), p, " gb_index=");
 	p = put_hex(line, sizeof(line), p, gb, 2);
 	emit(line, p);
-	for (unsigned i = 0; i < 4; i++) {
+	for (unsigned i = 0; i < S_NINST; i++) {
 		uintptr_t b = base_of(i);
 
 		rd(i, "CTRL0", b + S_CTRL0, &v);
@@ -154,7 +166,7 @@ void gpu_s2mpu_dump(uintptr_t probe_pa)
 	}
 }
 
-#else	/* not gs101 (or no S2MPU constants): empty stub */
+#else	/* not gs101/gs201 (or no S2MPU constants): empty stub */
 
 void gpu_s2mpu_dump(uintptr_t probe_pa) { (void)probe_pa; }
 

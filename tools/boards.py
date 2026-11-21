@@ -164,7 +164,7 @@ def _gpu_job_values():
 # source (soc/google/gs201/soc.json notes.gpu: captured DT pd-g3d@18061E00 / pd-embedded_g3d@18062000 / mali@28000000, flexpmu_cal_local_gs201.h:421-441).
 _GPU_PINS_GS201 = {"pmu_g3d_cfg": 0x18061E00, "pmu_g3d_stat": 0x18061E04, "pmu_emb_cfg": 0x18062000, "pmu_emb_stat": 0x18062004,
                    "cmu_g3d": 0x27F00000, "mali": 0x28000000,
-                   "id_expect": 0xA8620004, "l2_present": 0x1}   # observed GPU_ID / L2_PRESENT (logs/cycle-20261121T110110Z.log); --gpu-l2 refuses otherwise
+                   "id_expect": 0xA8620004, "l2_present": 0x1, "s2mpu_g3d0": 0x20080000}   # observed GPU_ID / L2_PRESENT (logs/cycle-20261121T110110Z.log); --gpu-l2 refuses otherwise
 
 
 def _gpu_check(g, soc="GS101"):
