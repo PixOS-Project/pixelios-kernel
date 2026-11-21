@@ -28,6 +28,9 @@ turn into md0 (boot with rd=md0). --wlanfw does the same for the BCM4389 contain
 property WLANFW (page-rounded placement, <phys, exact size>), which nothing turns into a disk; the container is
 validated (magic, CRCs) before it is packed. --wlancred (tools/mkwlancred.py, 128 bytes) is placed the same way as property WLANCRED
 <phys, 128>; it is validated (magic, crc) and only `wlancred: present` is reported, never a phys address or any value.
+--gpufw (gs201 Mali-G710 CSF firmware, vendor.img /firmware/mali_csffw-*.bin, never in git) is placed the same way as property GPUFW
+<phys, exact size>; only the binary header is checked here (magic 0xC3F13A6E, major 0, size <= file: panthor_fw.c:829-848), the
+kernel side (xnu patch 0425) parses the entries.
 """
 import argparse, os, struct, sys
 
@@ -198,7 +201,23 @@ def banks_cover(banks, phys, size):
     return phys + size <= covered
 
 
-def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet', wlanfw_path=None, wlancred_path=None, lab=False):
+def gpufw_check(image):
+    """Mali CSF firmware binary header (Linux v7.3 panthor_fw.c:43-64, 829-848): magic, header major 0, header size within the file."""
+    if len(image) < 20:
+        raise ValueError('gpufw: shorter than the 20-byte header')
+    magic, minor, major, _pad, _hash, _pad2, size = struct.unpack_from('<IBBHIII', image, 0)
+    if magic != 0xC3F13A6E:
+        raise ValueError('gpufw: bad magic (not a mali_csffw binary)')
+    if major != 0:
+        raise ValueError(f'gpufw: header major {major} (only 0 is understood)')
+    if size > len(image) or size < 20:
+        raise ValueError('gpufw: header size outside the file')
+    if len(image) > 0x100000:
+        raise ValueError('gpufw: larger than 1 MiB')
+    return minor
+
+
+def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet', wlanfw_path=None, wlancred_path=None, lab=False, gpufw_path=None):
     buf = bytearray(open(kernel_path, 'rb').read())
     if KERNEL_TAG not in buf:
         sys.exit(f'mkpayload: {kernel_path} lacks {KERNEL_TAG[:-1].decode()!r} (needs xnu patches 0176 + 0320): with another boot-line '
@@ -265,6 +284,23 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet', wlan
         adt_blob = add_ramdisk_to_adt(adt_blob, cr_pa, len(image), 'WLANCRED')
         wlancred = 'present'
 
+    gpufw = None
+    if gpufw_path:
+        if board != 'cheetah':
+            raise SystemExit('mkpayload: --gpufw is gs201 (cheetah) only')
+        image = open(gpufw_path, 'rb').read()
+        try:
+            gpufw_check(image)
+        except ValueError as e:
+            sys.exit(f'mkpayload: --gpufw: {e}')
+        gf_size = (len(image) + PAGE - 1) & ~(PAGE - 1)
+        gf_va = kernel_end
+        kernel_end = gf_va + gf_size
+        gf_pa = gf_va - virt_base + PHYS_BASE
+        pieces.append((gf_va, gf_size, image))
+        adt_blob = add_ramdisk_to_adt(adt_blob, gf_pa, len(image), 'GPUFW')
+        gpufw = (hex(gf_pa), hex(len(image)))
+
     hdr_size = SEG_TABLE + 32 * len(pieces)
     out = bytearray(hdr_size)
     seg_table = []
@@ -285,7 +321,7 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet', wlan
     for i, t in enumerate(seg_table):
         struct.pack_into('<4Q', out, SEG_TABLE + 32 * i, *t)
     info = dict(cputype=hex(m['cputype']), cpusub=m['cpusub'], fixups=nfix, virt_base=hex(virt_base),
-                entry=hex(m['entry']), kernel_end=hex(kernel_end), ramdisk=ramdisk, wlanfw=wlanfw, wlancred=wlancred, size=len(out),
+                entry=hex(m['entry']), kernel_end=hex(kernel_end), ramdisk=ramdisk, wlanfw=wlanfw, wlancred=wlancred, gpufw=gpufw, size=len(out),
                 segs=[(s['name'], hex(s['vmaddr']), hex(s['vmsize'])) for s in segs])
     return bytes(out), info
 
@@ -297,9 +333,10 @@ if __name__ == '__main__':
     ap.add_argument('--ramdisk', help='root image for md0 (boot with rd=md0)')
     ap.add_argument('--wlanfw', help='BCM4389 firmware container (tools/pack_wlanfw.py) -> /chosen/memory-map WLANFW')
     ap.add_argument('--wlancred', help='credential blob (tools/mkwlancred.py) -> /chosen/memory-map WLANCRED')
+    ap.add_argument('--gpufw', help='gs201 Mali CSF firmware (vendor mali_csffw-*.bin) -> /chosen/memory-map GPUFW (cheetah only)')
     ap.add_argument('--board', choices=('sweet', 'bluejay', 'cheetah'), default='sweet')
     a = ap.parse_args()
-    blob, info = build(a.kernel, a.adt, a.cmdline, a.ramdisk, a.board, a.wlanfw, a.wlancred)
+    blob, info = build(a.kernel, a.adt, a.cmdline, a.ramdisk, a.board, a.wlanfw, a.wlancred, gpufw_path=a.gpufw)
     open(a.out, 'wb').write(blob)
     for k, v in info.items():
         if k != 'segs':

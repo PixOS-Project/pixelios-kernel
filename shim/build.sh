@@ -692,7 +692,7 @@ if [ -e "$htdir/$ht.ok" ] && [ "${PIXELIOS_HOST_TESTS:-}" != always ] && [ -z "$
 else
 	: >"$O/host-tests.list"
 	# sprint 2026-11-08: a patch whose last byte is not a newline is skipped by tools/xnu-local-build ("skipped (CI skips them too)") while the awk extractions here still pass: refuse it here
-	chk "wlan: xnu patches 0174/0206 new-file hunks == shim/ (tools/gen-wlan-hunks --check)" ../tools/gen-wlan-hunks --check ../xnu/patches/0174-sweet-wlan-g2-first-dma.patch ../xnu/patches/0206-sweet-wlan-l25-headers.patch
+	chk "xnu patches 0174/0206/0425 new-file hunks == shim/ (tools/gen-wlan-hunks --check)" ../tools/gen-wlan-hunks --check ../xnu/patches/0174-sweet-wlan-g2-first-dma.patch ../xnu/patches/0206-sweet-wlan-l25-headers.patch ../xnu/patches/0425-sweet-mali-csf-gs201.patch
 	chk "wlan: every xnu/patches/*.patch ends with a newline" bash -c 'for p in ../xnu/patches/[0-9]*.patch; do [ "$(tail -c1 "$p" | od -An -c | tr -d " ")" = "\n" ] || { echo "no final newline: $p"; exit 1; }; done'
 	chk "host_test (compile)" gcc -O1 -Wall -o $O/host_test console.c ramlog.c host_test.c
 	chk "host_test" $O/host_test $O/host.ppm
