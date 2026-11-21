@@ -109,7 +109,7 @@ l24_run(struct swd_plan *p, struct swg_wx *x, int *rc, const struct swg_jcmd *jc
 	t_njc = 0u;
 }
 
-static uint8_t clm_blob[19650];      /* defined with the L22c cases below (patch 0421: 14 x 1400 B cap, cheetah) */
+static uint8_t clm_blob[19650];      /* defined with the L22c cases below (14 x 1400 B cap since 2026-11-20, cheetah) */
 static void clm_fill(void);
 
 static void

@@ -2983,7 +2983,7 @@ clm_tests(struct swd_plan *p)
 	CHECK(rc == 0 && x.d4dstop && ge.nclm == 0u && ge.nclmst == 0u && ge.nctry == 0u && ge.up == 0u && ge.nescan == 0u && has("WIFI GAP: scan no CLM blob (absent or failed the glue CRC) x1 [high]\n"));
 	clm_case(p, &x, clm_blob, 0u, &rc, "clmzero");
 	CHECK(rc == 0 && x.d4dstop && ge.nclm == 0u && ge.up == 0u && has("WIFI GAP: scan no CLM blob (absent or failed the glue CRC) x1 [high]\n"));
-	/* a blob of more than SWG_E_CLMMAX chunks (14 x 1400 B; patch 0421 raised it for cheetah's 18,348 B CLM) is refused before any chunk */
+	/* a blob of more than SWG_E_CLMMAX chunks (14 x 1400 B; raised 2026-11-20 for cheetah's 18,348 B CLM) is refused before any chunk */
 	clm_case(p, &x, clm_blob, 19601u, &rc, "clmbig");
 	CHECK(rc == 0 && x.d4dstop && ge.nclm == 0u && ge.up == 0u && has("WIFI GAP: scan CLM blob 19601 B is more than 14 chunks x1 [high]\n"));
 	clm_case(p, &x, clm_blob, 19600u, &rc, "clm14max");

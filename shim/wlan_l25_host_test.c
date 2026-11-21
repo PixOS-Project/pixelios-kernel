@@ -1061,7 +1061,7 @@ static void test_live(void)
 	CHECK((swl25_H.live_ok & 1u) == 0u && has("SSID element of the association request is empty"));
 	scen();                                                                                               /* L3: lv 25 reads nothing live */
 	rc = swl25_run(&x, 25u);
-	CHECK(rc == 0 && LV.n == 1u && (swl25_H.live_ok & 0xEu) == 0u);       /* +1: the L25 pre-4-way WLC_GET_BSSID (patch 0422), not a live read */
+	CHECK(rc == 0 && LV.n == 1u && (swl25_H.live_ok & 0xEu) == 0u);       /* +1: the L25 pre-4-way WLC_GET_BSSID (patch 0421), not a live read */
 }
 
 #include "wlan_l25_host_rj.h"        /* patch 0282: the re-join state machine, the EAPOL hook and the kept secrets */

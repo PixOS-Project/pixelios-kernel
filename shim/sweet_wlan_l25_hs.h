@@ -26,7 +26,7 @@
 #define SWL25_ARP_MS      1000u         /* wait after each ARP request [decision] */
 #define SWL25_TAIL_MS     2000u         /* wait for the last echo reply [decision] */
 #define SWL25_RXD_PER_PASS 8u           /* D2H items handled per ring per poll pass */
-#define SWL25_WLC_GET_BSSID 23u          /* WLC_GET_BSSID (6 B); moved above swl25_go for the L25 AA read (patch 0422) [src refs/wlan-stage5/wlioctl_defs.h.new:703] */
+#define SWL25_WLC_GET_BSSID 23u          /* WLC_GET_BSSID (6 B); moved above swl25_go for the L25 AA read (patch 0421) [src refs/wlan-stage5/wlioctl_defs.h.new:703] */
 
 /* ---- T-924f witness (W-JOIN L25, score 2: M1 x6, M2 x6, no M3): the dongle's own tx counters around the first M2 tell "frame dropped in the dongle" from "frame sent, AP did not answer".
  * Request: WLC_GET_VAR "counters" (read-only, no argument; the bytes after the name are zero). Reply: wl_cnt_info_t {u16 version, u16 datalen} then, for version 30 (WL_CNT_VERSION_XTLV), XTLV tuples
@@ -841,7 +841,7 @@ swl25_go(struct swg_wx *x, unsigned lv, struct swl25h *h)
 		return ex;
 	}
 	memcpy(aa, c->bssid, 6);
-	/* patch 0422 (cheetah): the PTK's AA must be the BSSID the firmware ASSOCIATED to, not the scan record's. A wildcard
+	/* patch 0421 (cheetah): the PTK's AA must be the BSSID the firmware ASSOCIATED to, not the scan record's. A wildcard
 	 * join can land on a second BSSID of the same SSID: observed 2026-11-20 (log w25-20261120T133532Z), scan record
 	 * <AP BSSID>, the AP's EAPOL source <AP BSSID + 1>, so M1 was dropped (src_ok=0) and no M2 was sent.
 	 * WLC_GET_BSSID is a read-only GET the keep path already uses; on failure the scan record stays with a GAP. */
