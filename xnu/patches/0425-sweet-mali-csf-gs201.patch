@@ -3,7 +3,6 @@ running (boot-arg sweetcsf=1, off by default). The sequence is the shim stage ob
 version=01050000 ping=acked; device/google/cheetah/docs/GPU-G710-2026-11-21.md). The firmware comes from mkpayload.py --gpufw
 (/chosen/memory-map GPUFW). bsd/dev/gpufw.h is a byte-identical copy of shim/gpufw.h (tools/gen-wlan-hunks; shim/build.sh checks it).
 sweet_gpu_gs101_init() now returns before any gs101 register read on gs201 (it used to read the gs101 PMU words when sweetgpu= was set).
-
 diff --git a/bsd/conf/files b/bsd/conf/files
 index 18a27f8..1081b95 100644
 --- a/bsd/conf/files
@@ -42,6 +41,144 @@ index 6007e83..3a6dccc 100644
  	if (!PE_parse_boot_argn("sweetgpu", &mali, sizeof(mali)) || mali == 0) {
  		return;
  	}
+diff --git a/bsd/dev/gpucs.h b/bsd/dev/gpucs.h
+new file mode 100644
+index 00000000..7df78963
+--- /dev/null
++++ b/bsd/dev/gpucs.h
+@@ -0,0 +1,132 @@
++#pragma once
++#include <stdint.h>
++
++/*
++ * gpucs.h - stage (d0) of device/google/cheetah/docs/GPU-G710-2026-11-21.md: one command stream group (CSG 0) with one command stream (CS 0)
++ * in its own GPU address space (AS1) runs an 8-instruction program that stores one constant (build.sh --gpu-cs, gs201, with --gpu-fw).
++ * Pure layout + encodings (host-tested by gpufw_host_test.c).
++ *
++ * Sources [read from source]:
++ *  P  = Linux v7.3 panthor (c03c1a14): panthor_fw.h:15-192 (user io pages, CS control/input/output, CSG input/output), panthor_fw.c:215-216
++ *       (CSG at shared + 0x1000 + i*group_stride, CS control at CSG control + 0x40 + j*stream_stride), panthor_sched.c:1185-1211 (cs_slot_prog),
++ *       :1439-1471 (csg_slot_prog), :2365-2395 (start order), :1451-1457 of panthor_fw.c (CSG doorbells via GLB doorbell_req), :3223-3270 (job words).
++ *  X  = Mesa 26.3.1 src/panfrost/genxml/v10.xml: opcodes :535-575, MOVE48 :593-597, MOVE32 :599-603, WAIT :605-609, STORE_MULTIPLE :703-709,
++ *       FLUSH_CACHE2 :757-765, flush modes :515-524.
++ */
++
++/* layout of the CS region (after the firmware scratch), offsets */
++#define CS_AS1_L0	0x00000u
++#define CS_AS1_L1	0x01000u
++#define CS_AS1_L2	0x02000u
++#define CS_AS1_L3	0x03000u
++#define CS_RING		0x04000u
++#define CS_TARGET	0x05000u
++#define CS_IO_IN	0x06000u
++#define CS_IO_OUT	0x07000u
++#define CS_SUSP		0x08000u	/* up to 0x8000 */
++#define CS_PROTM	0x10000u	/* up to 0x10000 */
++#define CS_BYTES	0x20000u
++#define CS_SUSP_MAX	0x8000u
++#define CS_PROTM_MAX	0x10000u
++
++/* GPU VAs: AS1 (the group's space) and AS0 (MCU) */
++#define CS_VA_TARGET	0x00100000u
++#define CS_VA_RING	0x00101000u
++#define CS_RING_BYTES	0x1000u
++#define CS_MCU_IO	0x05000000u	/* panthor puts kernel BOs above the shared region (panthor_fw.c:1519-1522); our choice of VA */
++#define CS_MCU_SUSP	0x05010000u
++#define CS_MCU_PROTM	0x05020000u
++
++/* interface offsets (P panthor_fw.h) */
++#define CSG_CTL_FEATURES	0x00u
++#define CSG_CTL_INPUT_VA	0x04u
++#define CSG_CTL_OUTPUT_VA	0x08u
++#define CSG_CTL_SUSPEND		0x0Cu
++#define CSG_CTL_PROTM		0x10u
++#define CSG_CTL_STREAM_NUM	0x14u
++#define CSG_CTL_STREAM_STRIDE	0x18u
++#define CS_CTL_FEATURES		0x00u
++#define CS_CTL_INPUT_VA		0x04u
++#define CS_CTL_OUTPUT_VA	0x08u
++#define CSG_IN_REQ		0x00u
++#define CSG_IN_ACK_IRQ_MASK	0x04u
++#define CSG_IN_DOORBELL_REQ	0x08u
++#define CSG_IN_ALLOW_COMPUTE	0x20u
++#define CSG_IN_ALLOW_FRAGMENT	0x28u
++#define CSG_IN_ALLOW_OTHER	0x30u
++#define CSG_IN_ENDPOINT_REQ	0x34u
++#define CSG_IN_SUSPEND_BUF	0x40u
++#define CSG_IN_PROTM_BUF	0x48u
++#define CSG_IN_CONFIG		0x50u
++#define CSG_IN_BYTES		0x58u
++#define CSG_OUT_ACK		0x00u
++#define CSG_OUT_DOORBELL_ACK	0x08u
++#define CSG_OUT_STATUS_STATE	0x18u
++#define CSG_OUT_BYTES		0x20u
++#define CS_IN_REQ		0x00u
++#define CS_IN_CONFIG		0x04u
++#define CS_IN_ACK_IRQ_MASK	0x0Cu
++#define CS_IN_RING_BASE		0x10u
++#define CS_IN_RING_SIZE		0x18u
++#define CS_IN_RING_INPUT	0x30u
++#define CS_IN_RING_OUTPUT	0x38u
++#define CS_IN_BYTES		0x40u
++#define CS_OUT_ACK		0x00u
++#define CS_OUT_CMD_PTR		0x40u
++#define CS_OUT_WAIT		0x48u
++#define CS_OUT_SCOREBOARDS	0x5Cu
++#define CS_OUT_BLOCKED		0x60u
++#define CS_OUT_FAULT		0x80u
++#define CS_OUT_FATAL		0x84u
++#define CS_OUT_FAULT_INFO	0x88u
++#define CS_OUT_FATAL_INFO	0x90u
++#define CS_OUT_BYTES		0x98u
++#define GLB_IN_DOORBELL_REQ	0x08u
++#define GLB_OUT_DOORBELL_ACK	0x08u
++
++#define CSG_STATE_MASK		7u
++#define CSG_STATE_TERMINATE	0u
++#define CSG_STATE_START		1u
++#define CSG_EP_CONFIG		(1u << 4)
++#define CS_STATE_MASK		7u
++#define CS_STATE_START		1u
++#define CS_IDLE_SYNC_WAIT	(1u << 8)
++#define CS_IDLE_EMPTY		(1u << 10)
++#define CS_FATAL_BIT		(1u << 30)
++#define CS_FAULT_BIT		(1u << 31)
++/* endpoint_req (P panthor_fw.h:165-172): compute cores 7:0, fragment 15:8, tiler 19:16, priority 31:28 (Mesa passes all cores, 1 tiler, prio 0xF) */
++static inline uint32_t cs_ep_req(unsigned cores)
++{
++	return (cores & 0xFFu) | ((cores & 0xFFu) << 8) | (1u << 16) | (0xFu << 28);
++}
++
++/* CS instructions (X): one 64-bit word, opcode 63:56 */
++static inline uint64_t cs_move48(unsigned rd, uint64_t imm) { return (1ull << 56) | ((uint64_t)(rd & 0xFFu) << 48) | (imm & 0xFFFFFFFFFFFFull); }
++static inline uint64_t cs_move32(unsigned rd, uint32_t imm) { return (2ull << 56) | ((uint64_t)(rd & 0xFFu) << 48) | imm; }
++static inline uint64_t cs_wait(uint32_t mask) { return (3ull << 56) | ((uint64_t)(mask & 0xFFFFu) << 16); }
++static inline uint64_t cs_store_multiple(unsigned base, unsigned addr, uint32_t mask, int16_t off)
++{
++	return (21ull << 56) | ((uint64_t)(base & 0xFFu) << 48) | ((uint64_t)(addr & 0xFFu) << 40) | ((uint64_t)(mask & 0xFFFFu) << 16) | (uint16_t)off;
++}
++/* L2 / LSC: 0 none, 1 clean, 3 clean+invalidate; other: 0 none, 2 invalidate */
++static inline uint64_t cs_flush_cache2(unsigned l2, unsigned lsc, unsigned other, uint32_t wait, unsigned flush_id_reg, unsigned signal)
++{
++	return (36ull << 56) | ((uint64_t)(signal & 0xFu) << 48) | ((uint64_t)(flush_id_reg & 0xFFu) << 40) | ((uint64_t)(wait & 0xFFFFu) << 16) |
++	       ((other & 0xFu) << 8) | ((lsc & 0xFu) << 4) | (l2 & 0xFu);
++}
++static inline uint64_t cs_error_barrier(void) { return 47ull << 56; }
++
++#define CS_MAGIC	0x50495845u	/* "EXIP" */
++#define CS_PROG_WORDS	8u
++/* the program: store CS_MAGIC to CS_VA_TARGET, flush, end (P :3223-3270 / Mesa pan_csf.c end-of-batch flush) */
++static inline void cs_program(uint64_t w[CS_PROG_WORDS])
++{
++	w[0] = cs_move48(0, CS_VA_TARGET);
++	w[1] = cs_move32(2, CS_MAGIC);
++	w[2] = cs_store_multiple(2, 0, 1, 0);
++	w[3] = cs_wait(0xFF);
++	w[4] = cs_move32(3, 0);
++	w[5] = cs_flush_cache2(1, 1, 2, 0, 3, 0);
++	w[6] = cs_wait(0xFF);
++	w[7] = cs_error_barrier();
++}
 diff --git a/bsd/dev/gpufw.h b/bsd/dev/gpufw.h
 new file mode 100644
 index 00000000..51c64c43
@@ -293,10 +430,10 @@ index 00000000..51c64c43
 +void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 new file mode 100644
-index 0000000..e9a0fd1
+index 0000000..a59e8d3
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.c
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,622 @@
 +/*
 + * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
 + * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
@@ -314,6 +451,10 @@ index 0000000..e9a0fd1
 + * 5 s (panthor's watchdog pings every 12 s, panthor_fw.c PING_INTERVAL_MS) and reports the first failure loudly; the MCU is left RUNNING
 + * for the later user client. On any failure before the firmware answered, everything is undone (halt, disable, AS0 unmapped, L2 off).
 + * Writes: registers only through csf_w32 -> csf_allowed (exact address/value pairs), RAM only inside the scratch.
++ *
++ * sweetcsf=2 additionally runs the stage-(d0) self-test right after the first ping (the shim's cs_test, observed on hardware 2026-11-21,
++ * logs/cycle-20261121T133636Z.log: target=50495845): CSG 0 / CS 0 in AS1 execute gpucs.h's 8-word program (a byte-identical copy of
++ * shim/gpucs.h), the store is checked, the group is terminated and AS1 unmapped; the firmware keeps running afterwards.
 + */
 +#include <sys/param.h>
 +#include <sys/systm.h>
@@ -326,6 +467,9 @@ index 0000000..e9a0fd1
 +#include <mach/vm_param.h>
 +#include <stdint.h>
 +#include "gpufw.h"
++#include "gpucs.h"
++
++#define CSF_RAM_BYTES	(FW_SCRATCH_BYTES + CS_BYTES)	/* firmware scratch + the command-stream region (gpucs.h layout) */
 +
 +extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 +extern void flush_dcache64(addr64_t, unsigned, int);
@@ -369,6 +513,16 @@ index 0000000..e9a0fd1
 +#define A_STATUS	0x2428u
 +#define A_TC_LO		0x2430u
 +#define A_TC_HI		0x2434u
++#define B_TT_LO		0x2440u	/* AS1 (panthor_mmu_regs.h: MMU_AS(1) = 0x2440) */
++#define B_TT_HI		0x2444u
++#define B_MA_LO		0x2448u
++#define B_MA_HI		0x244Cu
++#define B_CMD		0x2458u
++#define B_FSTAT		0x245Cu
++#define B_FADDR_LO	0x2460u
++#define B_STATUS	0x2468u
++#define B_TC_LO		0x2470u
++#define B_TC_HI		0x2474u
 +#define G_DOORBELL0	0x80000u
 +#define AS_CMD_UPDATE	1u
 +#define MCU_AUTO	2u
@@ -400,6 +554,13 @@ index 0000000..e9a0fd1
 +	case A_TC_LO: return v == FW_TRANSCFG_ON || v == FW_TRANSCFG_OFF;
 +	case A_TC_HI: return v == 0u;
 +	case A_CMD: return v == AS_CMD_UPDATE;
++	case B_TT_LO: return v == (uint32_t)(csf.sc_pa + FW_SCRATCH_BYTES + CS_AS1_L0);
++	case B_TT_HI: return v == (uint32_t)((csf.sc_pa + FW_SCRATCH_BYTES + CS_AS1_L0) >> 32);
++	case B_MA_LO: return v == FW_MEMATTR_LO;
++	case B_MA_HI: return v == FW_MEMATTR_HI;
++	case B_TC_LO: return v == FW_TRANSCFG_ON || v == FW_TRANSCFG_OFF;
++	case B_TC_HI: return v == 0u;
++	case B_CMD: return v == AS_CMD_UPDATE;
 +	case G_MCU_CTRL: return v == MCU_AUTO || v == MCU_DISABLE;
 +	case G_DOORBELL0: return v == 1u;
 +	default: return 0;
@@ -428,7 +589,7 @@ index 0000000..e9a0fd1
 +static void
 +sh_wr(vm_offset_t va, uint32_t v)
 +{
-+	if (va < csf.sc || va + 4 > csf.sc + FW_SCRATCH_BYTES || (va & 3)) {
++	if (va < csf.sc || va + 4 > csf.sc + CSF_RAM_BYTES || (va & 3)) {
 +		return;
 +	}
 +	*(volatile uint32_t *)va = v;
@@ -520,10 +681,61 @@ index 0000000..e9a0fd1
 +}
 +
 +/* copy the sections and build L0..L3 (same layout and PTEs as shim/gpufw.c build()); the scratch is zeroed by kmem_alloc_contig */
++/* one 4 KiB page at MCU VA va in the AS0 tables (L3 allocated on first use); pa is a physical address inside the scratch */
 +static const char *
-+csf_build(const uint8_t *b, const struct fw_img *im)
++csf_map_mcu(unsigned *nl3, uint32_t va, uint64_t pte)
 +{
-+	vm_offset_t l0 = csf.sc, l1 = csf.sc + FW_PG, l2 = csf.sc + 2 * FW_PG, data = csf.sc + FW_TBL_PAGES * FW_PG;
++	uint64_t pa0 = csf.sc_pa, l3pa;
++	volatile uint64_t *l2e = (volatile uint64_t *)(csf.sc + 2 * FW_PG + 8 * (va >> 21));
++
++	if (!(*l2e & 1)) {
++		if (*nl3 >= FW_TBL_PAGES - 3) {
++			return "too many L3 tables";
++		}
++		*l2e = (pa0 + (uint64_t)(3 + (*nl3)++) * FW_PG) | PTE_VALID_TABLE;
++	}
++	l3pa = *l2e & 0x0000FFFFFFFFF000ull;
++	*(volatile uint64_t *)(csf.sc + (vm_offset_t)(l3pa - pa0) + 8 * ((va >> 12) & 511)) = pte;
++	return NULL;
++}
++
++/* the CS region (sweetcsf=2): AS0 io pages / suspend buffers, AS1 tables (target + ring), the program; same layout as shim/gpufw.c build_cs */
++static const char *
++csf_build_cs(unsigned *nl3)
++{
++	uint64_t cs = csf.sc_pa + FW_SCRATCH_BYTES, prog[CS_PROG_WORDS];
++	vm_offset_t csv = csf.sc + FW_SCRATCH_BYTES;
++	const uint32_t rw = FW_S_RD | FW_S_WR, ro = FW_S_RD;
++	const char *why = NULL;
++
++	for (uint32_t o = 0; o < 0x2000u && why == NULL; o += FW_PG) {
++		why = csf_map_mcu(nl3, CS_MCU_IO + o, fw_pte(rw, cs + CS_IO_IN + o));
++	}
++	for (uint32_t o = 0; o < CS_SUSP_MAX && why == NULL; o += FW_PG) {
++		why = csf_map_mcu(nl3, CS_MCU_SUSP + o, fw_pte(rw, cs + CS_SUSP + o));
++	}
++	for (uint32_t o = 0; o < CS_PROTM_MAX && why == NULL; o += FW_PG) {
++		why = csf_map_mcu(nl3, CS_MCU_PROTM + o, fw_pte(rw, cs + CS_PROTM + o));
++	}
++	if (why != NULL) {
++		return why;
++	}
++	*(volatile uint64_t *)(csv + CS_AS1_L0) = (cs + CS_AS1_L1) | PTE_VALID_TABLE;
++	*(volatile uint64_t *)(csv + CS_AS1_L1) = (cs + CS_AS1_L2) | PTE_VALID_TABLE;
++	*(volatile uint64_t *)(csv + CS_AS1_L2) = (cs + CS_AS1_L3) | PTE_VALID_TABLE;
++	*(volatile uint64_t *)(csv + CS_AS1_L3 + 8 * (CS_VA_TARGET >> 12)) = fw_pte(rw, cs + CS_TARGET);
++	*(volatile uint64_t *)(csv + CS_AS1_L3 + 8 * (CS_VA_RING >> 12)) = fw_pte(ro, cs + CS_RING);
++	cs_program(prog);
++	for (unsigned i = 0; i < CS_PROG_WORDS; i++) {
++		*(volatile uint64_t *)(csv + CS_RING + 8 * i) = prog[i];
++	}
++	return NULL;
++}
++
++static const char *
++csf_build(const uint8_t *b, const struct fw_img *im, int with_cs)
++{
++	vm_offset_t l0 = csf.sc, l1 = csf.sc + FW_PG, data = csf.sc + FW_TBL_PAGES * FW_PG;
 +	uint64_t pa0 = csf.sc_pa;
 +	unsigned nl3 = 0;
 +
@@ -534,21 +746,21 @@ index 0000000..e9a0fd1
 +
 +		memcpy((void *)(data + s->off), b + s->d0, s->d1 - s->d0);
 +		for (uint32_t va = s->va0; va < s->va1; va += FW_PG) {
-+			volatile uint64_t *l2e = (volatile uint64_t *)(l2 + 8 * (va >> 21));
-+			uint64_t l3pa;
++			const char *why = csf_map_mcu(&nl3, va, fw_pte(s->flags, pa0 + FW_TBL_PAGES * FW_PG + s->off + (va - s->va0)));
 +
-+			if (!(*l2e & 1)) {
-+				if (nl3 >= FW_TBL_PAGES - 3) {
-+					return "too many L3 tables";
-+				}
-+				*l2e = (pa0 + (uint64_t)(3 + nl3++) * FW_PG) | PTE_VALID_TABLE;
++			if (why != NULL) {
++				return why;
 +			}
-+			l3pa = *l2e & 0x0000FFFFFFFFF000ull;
-+			*(volatile uint64_t *)(csf.sc + (vm_offset_t)(l3pa - pa0) + 8 * ((va >> 12) & 511)) =
-+			    fw_pte(s->flags, pa0 + FW_TBL_PAGES * FW_PG + s->off + (va - s->va0));
 +		}
 +	}
-+	flush_dcache64((addr64_t)pa0, FW_SCRATCH_BYTES, TRUE);
++	if (with_cs) {
++		const char *why = csf_build_cs(&nl3);
++
++		if (why != NULL) {
++			return why;
++		}
++	}
++	flush_dcache64((addr64_t)pa0, CSF_RAM_BYTES, TRUE);
 +	return NULL;
 +}
 +
@@ -616,6 +828,103 @@ index 0000000..e9a0fd1
 +	csf_state("undone");
 +}
 +
++/* sweetcsf=2: the stage-(d0) self-test (shim/gpufw.c cs_test, same order and values); 0 = the GPU stored CS_MAGIC and the group terminated */
++static void
++csf_ring_csg0(void)
++{
++	uint32_t r = sh_rd(csf.in + GLB_IN_DOORBELL_REQ);
++
++	sh_wr(csf.in + GLB_IN_DOORBELL_REQ, (r & ~1u) | (~sh_rd(csf.out + GLB_OUT_DOORBELL_ACK) & 1u));
++	__builtin_arm_dmb(0x3);	/* dmb osh (kbase csf.c:813) */
++	(void)csf_w32(G_DOORBELL0, 1);
++}
++
++static int
++csf_cs_selftest(vm_offset_t sh, uint32_t sh0, uint32_t sh1)
++{
++	vm_offset_t csg_ctl = sh + 0x1000, cs_ctl = csg_ctl + 0x40, csv = csf.sc + FW_SCRATCH_BYTES;
++	vm_offset_t csg_in, csg_out, cs_in, cs_out, io_in = csv + CS_IO_IN, io_out = csv + CS_IO_OUT, target = csv + CS_TARGET;
++	uint64_t as1 = csf.sc_pa + FW_SCRATCH_BYTES + CS_AS1_L0;
++	uint32_t susp = sh_rd(csg_ctl + CSG_CTL_SUSPEND), protm = sh_rd(csg_ctl + CSG_CTL_PROTM), feat = sh_rd(cs_ctl + CS_CTL_FEATURES);
++	uint32_t shp = rr(G_SH_PRESENT), req, ack, rc = 1;
++	const char *res = "timeout", *st;
++
++	if (!fw_iface_ok(sh_rd(csg_ctl + CSG_CTL_INPUT_VA), CSG_IN_BYTES, sh0, sh1) || !fw_iface_ok(sh_rd(csg_ctl + CSG_CTL_OUTPUT_VA), CSG_OUT_BYTES, sh0, sh1) ||
++	    !fw_iface_ok(sh_rd(cs_ctl + CS_CTL_INPUT_VA), CS_IN_BYTES, sh0, sh1) || !fw_iface_ok(sh_rd(cs_ctl + CS_CTL_OUTPUT_VA), CS_OUT_BYTES, sh0, sh1) ||
++	    susp > CS_SUSP_MAX || (feat & 0xFFu) + 1u < 8u) {
++		printf("SWEET CSF: cs self-test refused (interface/suspend/register count)\n");
++		return 1;
++	}
++	csg_in = sh + (sh_rd(csg_ctl + CSG_CTL_INPUT_VA) - sh0);
++	csg_out = sh + (sh_rd(csg_ctl + CSG_CTL_OUTPUT_VA) - sh0);
++	cs_in = sh + (sh_rd(cs_ctl + CS_CTL_INPUT_VA) - sh0);
++	cs_out = sh + (sh_rd(cs_ctl + CS_CTL_OUTPUT_VA) - sh0);
++	if (csf_w32(B_TC_LO, FW_TRANSCFG_ON) || csf_w32(B_TC_HI, 0) || csf_w32(B_TT_LO, (uint32_t)as1) || csf_w32(B_TT_HI, (uint32_t)(as1 >> 32)) ||
++	    csf_w32(B_MA_LO, FW_MEMATTR_LO) || csf_w32(B_MA_HI, FW_MEMATTR_HI) || csf_w32(B_CMD, AS_CMD_UPDATE) || !wait_for(B_STATUS, 0, 1, 0, 1000000)) {
++		printf("SWEET CSF: cs self-test: AS1 setup failed\n");
++		goto as1_off;
++	}
++	sh_wr(io_in, CS_PROG_WORDS * 8);
++	sh_wr(cs_in + CS_IN_CONFIG, 1u | (1u << 8));
++	sh_wr(cs_in + CS_IN_ACK_IRQ_MASK, 0xFFFFFFFFu);
++	sh_wr(cs_in + CS_IN_RING_BASE, CS_VA_RING);
++	sh_wr(cs_in + CS_IN_RING_BASE + 4, 0);
++	sh_wr(cs_in + CS_IN_RING_SIZE, CS_RING_BYTES);
++	sh_wr(cs_in + CS_IN_RING_INPUT, CS_MCU_IO);
++	sh_wr(cs_in + CS_IN_RING_INPUT + 4, 0);
++	sh_wr(cs_in + CS_IN_RING_OUTPUT, CS_MCU_IO + 0x1000u);
++	sh_wr(cs_in + CS_IN_RING_OUTPUT + 4, 0);
++	req = sh_rd(cs_in + CS_IN_REQ);
++	sh_wr(cs_in + CS_IN_REQ, (req & ~(CS_STATE_MASK | CS_IDLE_SYNC_WAIT | CS_IDLE_EMPTY)) | CS_STATE_START | CS_IDLE_SYNC_WAIT | CS_IDLE_EMPTY);
++	sh_wr(csg_in + CSG_IN_ALLOW_COMPUTE, shp);
++	sh_wr(csg_in + CSG_IN_ALLOW_COMPUTE + 4, 0);
++	sh_wr(csg_in + CSG_IN_ALLOW_FRAGMENT, shp);
++	sh_wr(csg_in + CSG_IN_ALLOW_FRAGMENT + 4, 0);
++	sh_wr(csg_in + CSG_IN_ALLOW_OTHER, 1u);
++	sh_wr(csg_in + CSG_IN_ENDPOINT_REQ, cs_ep_req((unsigned)__builtin_popcount(shp)));
++	sh_wr(csg_in + CSG_IN_SUSPEND_BUF, CS_MCU_SUSP);
++	sh_wr(csg_in + CSG_IN_SUSPEND_BUF + 4, 0);
++	sh_wr(csg_in + CSG_IN_PROTM_BUF, (protm != 0 && protm <= CS_PROTM_MAX) ? CS_MCU_PROTM : 0u);
++	sh_wr(csg_in + CSG_IN_PROTM_BUF + 4, 0);
++	sh_wr(csg_in + CSG_IN_CONFIG, 1u);
++	sh_wr(csg_in + CSG_IN_ACK_IRQ_MASK, 0xFFFFFFFFu);
++	req = sh_rd(csg_in + CSG_IN_DOORBELL_REQ);
++	sh_wr(csg_in + CSG_IN_DOORBELL_REQ, (req & ~1u) | (~sh_rd(csg_out + CSG_OUT_DOORBELL_ACK) & 1u));
++	req = sh_rd(csg_in + CSG_IN_REQ);
++	ack = sh_rd(csg_out + CSG_OUT_ACK);
++	req = (req & ~(CSG_STATE_MASK | CSG_EP_CONFIG)) | CSG_STATE_START | (~ack & CSG_EP_CONFIG);
++	sh_wr(csg_in + CSG_IN_REQ, req);
++	csf_ring_csg0();
++	st = wait_for(0, csg_out + CSG_OUT_ACK, CSG_STATE_MASK | CSG_EP_CONFIG, req & (CSG_STATE_MASK | CSG_EP_CONFIG), 1000000) ? "START acked" :
++	    (wait_for(0, csg_out + CSG_OUT_ACK, CSG_STATE_MASK, CSG_STATE_START, 100000) ? "state START acked (EP_CONFIG not)" : "START NOT acked");
++	if (wait_for(0, target, 0xFFFFFFFFu, CS_MAGIC, 1000000)) {
++		res = "stored";
++		rc = 0;
++	} else if ((sh_rd(cs_in + CS_IN_REQ) ^ sh_rd(cs_out + CS_OUT_ACK)) & (CS_FAULT_BIT | CS_FATAL_BIT)) {
++		res = "cs-fault";
++	}
++	(void)wait_for(0, io_out, 0xFFFFFFFFu, CS_PROG_WORDS * 8, 100000);
++	printf("SWEET CSF: cs self-test CSG0 %s; csg ack %#x, cs ack %#x, target %#x, extract %#x, blocked %u, fault %#x, fatal %#x, fault_info %#x, AS1 fstat %#x, MMU_RAW %#x\n",
++	    st, sh_rd(csg_out + CSG_OUT_ACK), sh_rd(cs_out + CS_OUT_ACK), sh_rd(target), sh_rd(io_out), sh_rd(cs_out + CS_OUT_BLOCKED), sh_rd(cs_out + CS_OUT_FAULT),
++	    sh_rd(cs_out + CS_OUT_FATAL), sh_rd(cs_out + CS_OUT_FAULT_INFO), rr(B_FSTAT), rr(G_MMU_RAW));
++	req = sh_rd(csg_in + CSG_IN_REQ);
++	sh_wr(csg_in + CSG_IN_REQ, (req & ~CSG_STATE_MASK) | CSG_STATE_TERMINATE);
++	csf_ring_csg0();
++	if (!wait_for(0, csg_out + CSG_OUT_ACK, CSG_STATE_MASK, CSG_STATE_TERMINATE, 1000000)) {
++		printf("SWEET CSF: cs self-test: CSG0 TERMINATE NOT acked\n");
++		rc = 1;
++	}
++	req = sh_rd(cs_in + CS_IN_REQ);
++	sh_wr(cs_in + CS_IN_REQ, req & ~CS_STATE_MASK);
++	printf("SWEET CSF: cs self-test SUMMARY result=%s\n", res);
++as1_off:
++	(void)csf_w32(B_TC_LO, FW_TRANSCFG_OFF);
++	(void)csf_w32(B_TC_HI, 0);
++	(void)csf_w32(B_CMD, AS_CMD_UPDATE);
++	(void)wait_for(B_STATUS, 0, 1, 0, 1000000);
++	return (int)rc;
++}
++
 +void
 +sweet_mali_csf_init(void)
 +{
@@ -635,7 +944,7 @@ index 0000000..e9a0fd1
 +		return;
 +	}
 +	started = 1;
-+	if (!PE_parse_boot_argn("sweetcsf", &on, sizeof(on)) || on != 1) {
++	if (!PE_parse_boot_argn("sweetcsf", &on, sizeof(on)) || (on != 1 && on != 2)) {
 +		printf("SWEET CSF: off (boot-arg sweetcsf=1 boots the Mali-G710 firmware), zero writes\n");
 +		return;
 +	}
@@ -663,7 +972,7 @@ index 0000000..e9a0fd1
 +		printf("SWEET CSF: refused, zero writes: %s\n", why);
 +		return;
 +	}
-+	if (kmem_alloc_contig(kernel_map, &va, FW_SCRATCH_BYTES, PAGE_MASK, 0, 0, KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++	if (kmem_alloc_contig(kernel_map, &va, CSF_RAM_BYTES, PAGE_MASK, 0, 0, KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 +		printf("SWEET CSF: refused, zero writes: no contiguous scratch\n");
 +		return;
 +	}
@@ -673,7 +982,7 @@ index 0000000..e9a0fd1
 +		printf("SWEET CSF: refused, zero writes: scratch pa %#llx\n", csf.sc_pa);
 +		return;
 +	}
-+	why = csf_build(b, &im);
++	why = csf_build(b, &im, on == 2);
 +	if (why != NULL) {
 +		printf("SWEET CSF: refused, zero writes: plan: %s\n", why);
 +		return;
@@ -736,6 +1045,9 @@ index 0000000..e9a0fd1
 +		return;
 +	}
 +	csf.pings = 1;
++	if (on == 2) {
++		(void)csf_cs_selftest(sh, im.s[im.shared].va0, im.s[im.shared].va1);
++	}
 +	csf_state("running");
 +	printf("SWEET CSF: firmware RUNNING, first ping acked; scratch pa %#llx; ping thread every 5 s\n", csf.sc_pa);
 +	if (kernel_thread_start(csf_thread, NULL, &th) == KERN_SUCCESS) {
