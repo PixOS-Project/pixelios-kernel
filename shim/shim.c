@@ -28,6 +28,7 @@
 #include "gpuclk.h"
 #include "gpurails.h"
 #include "gpul2.h"
+#include "gpufw.h"
 #include "gpurailon.h"
 #include "gpus2mpu.h"
 #include "acpm.h"
@@ -2459,6 +2460,13 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	gpu_rails();
 	pstore_save();
 #endif
+#ifdef GPU_FW
+	/* Opt-in gs201 WRITER (--gpu-fw FILE, device/google/cheetah/docs/GPU-G710-2026-11-21.md stage c): load the CSF firmware appended to the
+	 * Image into the .bss scratch, map it for the MCU (AS0), boot the MCU, read the global interface, PING, halt and undo (gpufw.c). */
+	con_str("SECTION", "GPU FW");
+	gpu_fw_run();
+	pstore_save();
+#endif
 #ifdef GPU_L2
 	/* Opt-in gs201 WRITER (--gpu-l2, device/google/cheetah/docs/GPU-G710-2026-11-21.md stage b): Mali-G710 L2 on, report, off (gpul2.c);
 	 * refuses with zero writes unless the GPU is in the observed post-ABL state. */
@@ -2608,7 +2616,7 @@ static void delay_ms(unsigned ms)
 #if defined(TOUCH_PROBE) || defined(GPU_POWER) || defined(GPU_CLK) || defined(GPU_RAILS) \
 	|| defined(GPU_RAIL_ON) || defined(GPU_JOB) || defined(WLAN_RAILS) || defined(PMIC_SRC) \
 	|| defined(WLAN_LINK_RUN) || defined(SWEET_PROBE) \
-	|| defined(ACPM_RAILS_READ) || defined(PWRKEY_READ) || defined(GPU_L2)
+	|| defined(ACPM_RAILS_READ) || defined(PWRKEY_READ) || defined(GPU_L2) || defined(GPU_FW)
 uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) */
 {
 	return now();
@@ -2981,10 +2989,46 @@ static void __attribute__((unused)) psci_line(const char *label, uint64_t fn)
 	con_hex2(label, "feat=", smc(PSCI_FEATURES, fn, 0, 0), 0, 0);
 }
 
+#ifdef GPU_FW
+/* gpufw.c: the MCU page tables + section backing (FW_SCRATCH_BYTES), zeroed with .bss, inside image_size (_end) so ABL keeps it free. */
+static uint8_t gpufw_mem[FW_SCRATCH_BYTES + 4096] __attribute__((aligned(4096), section(".gpufw")));	/* shim.ld: after the stacks, before _end */
+
+uintptr_t gpu_fw_scratch(void)
+{
+	return ((uintptr_t)gpufw_mem + 4095u) & ~(uintptr_t)4095u;
+}
+
+/* build.sh --gpu-fw appends "PIXCSFFW" + u64 length + the blob right after _end (image_size patched to cover it, as the gs201 payload). */
+const uint8_t *gpu_fw_blob(uint32_t *len)
+{
+	extern char _end[];
+	uintptr_t p = (uintptr_t)_end;
+	uint64_t n;
+
+	if (*(volatile const uint64_t *)p != 0x5746465343584950ULL)	/* "PIXCSFFW" little-endian */
+		return 0;
+	n = *(volatile const uint64_t *)(p + 8);
+	if (n == 0 || n > 0x100000u)
+		return 0;
+	*len = (uint32_t)n;
+	return (const uint8_t *)(p + 16);
+}
+
+void gpu_fw_cache_clean(uintptr_t pa, uint32_t len)
+{
+	uintptr_t a = pa & ~(uintptr_t)63, end = pa + len;
+
+	for (; a < end; a += 64)
+		__asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+	__asm__ volatile("dsb sy\n\tisb" ::: "memory");
+}
+#endif
+
 #ifdef GPU_JOB
 /* --gpu-job (docs/research/28): 5 pages of the shim image's own RAM for the GPU page tables, the job and the target word (6 pages reserved, the base is aligned up at
  * run time because the image load address is not known at link time). Used for nothing else. */
 static uint8_t gpujob_pages[6 * 4096] __attribute__((aligned(4096)));
+
 
 uintptr_t gpu_job_scratch(void)
 {

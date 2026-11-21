@@ -35,6 +35,7 @@ mif_clk_level=
 sweet_probe=0
 gpu_rails=0
 gpu_l2=0
+gpu_fw=
 gpu_rail_on=0
 gpu_handover=0
 gpu_s2mpu=0
@@ -75,6 +76,7 @@ while [ "$#" -gt 0 ]; do
 		--gpu-rail-on) gpu_rail_on=1; gpu_rails=1; gpu_probe=1; shift ;;	# WRITER: S2MPG11 BUCK2S mode on/restore via ACPM (gpurailon.c); implies --gpu-rails
 		--gpu-handover) gpu_handover=1; gpu_rail_on=1; gpu_rails=1; gpu_probe=1; shift ;;	# needs --boot-xnu; WRITER: BUCK2S on BEFORE the jump to XNU and left on (XNU powers the cores itself, docs/research/30)
 		--gpu-rails) gpu_rails=1; gpu_probe=1; shift ;;	# implies --gpu-probe; READ-ONLY S2MPG11 GPU-rail registers via ACPM (gpurails.c)
+		--gpu-fw) gpu_fw="${2:?--gpu-fw needs a mali_csffw file}"; gpu_rails=1; gpu_probe=1; shift 2 ;;	# gs201 WRITER: CSF firmware boot + PING + halt (gpufw.c); the blob is appended to the Image (never in git)
 		--gpu-l2) gpu_l2=1; gpu_rails=1; gpu_probe=1; shift ;;	# gs201 WRITER: Mali-G710 L2 power on/off (gpul2.c, 3-word allowlist); implies --gpu-rails (read first)
 		--gpu-clk-level) gpu_clk_level="${2:?--gpu-clk-level needs a DT pair index}"; shift 2 ;;	# needs --gpu-clk; ask the DT pair (G3DL2/G3D) of that index instead of the init rate (boards.py gpu_clk_level)
 		--mif-clk-level) mif_clk=1; mif_clk_level="${2:?--mif-clk-level needs a MIF table row in kHz}"; shift 2 ;;	# implies --mif-clk; the ONE MIF FREQ_REQ goes to this table row instead of the top row (boards.py mif_clk_level refuses every other value; ALL-ON T-02)
@@ -188,6 +190,13 @@ if [ "$gpu_probe" = 1 ]; then
 	# Every other --gpu-* flag stays gs101-only (each checks it below), so a gs201 image gets the reads and nothing else.
 	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--gpu-probe needs a gs101 or gs201 board" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DGPU_PROBE"
+fi
+if [ -n "$gpu_fw" ]; then
+	# Opt-in CSF firmware boot of the gs201 Mali-G710 (gpufw.c); gs201 only, a probe image (no payload), not with --gpu-l2 (that cycle leaves RAWSTAT != 0x100, gpufw refuses).
+	[ "$soc" = google/gs201 ] || { echo "--gpu-fw needs a gs201 board" >&2; exit 2; }
+	[ -f "$gpu_fw" ] || { echo "--gpu-fw: no such file: $gpu_fw" >&2; exit 2; }
+	[ "$gpu_l2" = 0 ] && [ "$boot_xnu" = 0 ] && [ -z "$payload" ] || { echo "--gpu-fw takes no --gpu-l2 / --boot-xnu / payload" >&2; exit 2; }
+	CFLAGS="$CFLAGS -DGPU_FW"
 fi
 if [ "$gpu_l2" = 1 ]; then
 	# Opt-in L2-only power cycle of the gs201 Mali-G710 (gpul2.c: COHERENCY_PROTOCOL / L2_PWRON / L2_PWROFF, nothing else); gs201 only.
@@ -502,6 +511,7 @@ NOJOB_CFLAGS="${CFLAGS//-DGPU_JOB/}"	# the plain / stack gpupower objects never 
 "$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c gpurails.c -o $O/gpurails.o
 # gpul2.c (gs201 L2 power cycle, a WRITER): compiled on every build, LINKED only with --gpu-l2; object-checked below when linked.
 "$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c gpul2.c -o $O/gpul2.o
+"$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c gpufw.c -o $O/gpufw.o
 # Same for gpurailon.c (the opt-in rail writer's orchestration); only LINKED with --gpu-rail-on. No MMIO of its own (audited). Built with -DGPU_RAIL_ON on every
 # build so the audit sees the real code; acpm_railon.o is acpm.c with the GPU_RAIL_ON writer, for the audit only (the image links acpm.o built with the image's flags).
 "$CC" $CFLAGS -DGPU_RAIL_ON -fno-tree-switch-conversion -fno-jump-tables -c gpurailon.c -o $O/gpurailon.o
@@ -570,6 +580,9 @@ fi
 if [ "$gpu_s2mpu" = 1 ]; then
 	usb_objs="$usb_objs $O/gpus2mpu.o"
 fi
+if [ -n "$gpu_fw" ]; then
+	usb_objs="$usb_objs $O/gpufw.o"
+fi
 if [ "$gpu_l2" = 1 ]; then
 	usb_objs="$usb_objs $O/gpul2.o"
 fi
@@ -596,7 +609,7 @@ if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$
 	usb_objs="$usb_objs $O/acpm.o"
 fi
 clr_obj=""; [ "$pmic_src_clear" != 1 ] || clr_obj="$O/pmicsrc_clear.o"   # SC2046: no unquoted $(...) in the readelf list
-abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/pr3marker.o $O/pr3run.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/pmicsrc.o ${clr_obj:+"$clr_obj"} $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/mifclk.o $O/mifclk_audit.o $O/sweetprobe.o $O/sweetprobe_smc.o $O/sweetprobe_audit.o $O/sweetprobe_smc_audit.o $O/gpus2mpu.o $O/wlanh1.o $O/gpurails.o $O/gpul2.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs $el2_objs | grep -c ABS64 || { rc=$?; [ $rc = 1 ] || { echo "error: build GAP: grep -c ABS64 failed rc=$rc" >&2; exit 1; }; })
+abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/pr3marker.o $O/pr3run.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/pmicsrc.o ${clr_obj:+"$clr_obj"} $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/mifclk.o $O/mifclk_audit.o $O/sweetprobe.o $O/sweetprobe_smc.o $O/sweetprobe_audit.o $O/sweetprobe_smc_audit.o $O/gpus2mpu.o $O/wlanh1.o $O/gpurails.o $O/gpul2.o $O/gpufw.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs $el2_objs | grep -c ABS64 || { rc=$?; [ $rc = 1 ] || { echo "error: build GAP: grep -c ABS64 failed rc=$rc" >&2; exit 1; }; })
 [ "$abs" = 0 ] || { echo "error: $abs absolute relocations in C objects" >&2; exit 1; }
 "$CC" $CFLAGS -static -T shim.ld -Wl,--build-id=none -Wl,--no-warn-rwx-segments -Wl,-N \
 	$O/start.o $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbpool.o $usb_objs $qr_objs $el2_objs -o $O/shim.elf
@@ -604,6 +617,19 @@ abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o
 size_hex=$("$NM" $O/shim.elf | awk '$3=="_end"{print $1}')
 size=$((16#$size_hex))
 truncate -s "$size" $O/Image
+if [ -n "$gpu_fw" ]; then
+	# gpufw.c finds the blob right after _end: "PIXCSFFW" + u64 length + bytes; image_size patched so ABL copies it (as the gs201 payload below).
+	"$PYTHON" - "$O/Image" "$gpu_fw" <<'PYEOF'
+import os, struct, sys
+img, fw = sys.argv[1], open(sys.argv[2], 'rb').read()
+with open(img, 'ab') as f:
+    f.write(b'PIXCSFFW' + struct.pack('<Q', len(fw)) + fw + b'\0' * (-len(fw) % 16))
+size = os.path.getsize(img)
+with open(img, 'r+b') as f:
+    f.seek(16)
+    f.write(struct.pack('<Q', size))
+PYEOF
+fi
 if [ -n "$payload" ]; then
 	if [ "$soc" = google/gs201 ]; then
 		# gs201: the XNU payload travels inside the kernel Image, right after _end, and the arm64 header's image_size is
@@ -751,6 +777,8 @@ else
 	chk "gpuprobe_gs201_host_test" $O/gpuprobe_gs201_host_test
 	chk "gpul2_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpul2_host_test gpul2_host_test.c
 	chk "gpul2_host_test" $O/gpul2_host_test
+	chk "gpufw_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpufw_host_test gpufw_host_test.c
+	chk "gpufw_host_test" $O/gpufw_host_test
 	chk "gpus2mpu_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpus2mpu_host_test gpus2mpu_host_test.c
 	chk "gpus2mpu_host_test" $O/gpus2mpu_host_test
 	chk "wlanh1_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/wlanh1_host_test wlanh1_host_test.c
@@ -1122,6 +1150,12 @@ else
 	chk "shipped acpm.o of a --mif-clk image has acpm_dvfs_mif_top" sh -c 'nm $O/acpm.o | grep -q acpm_dvfs_mif_top'
 	chk "shipped mifclk.o has no MMIO accessor" sh -c 'test -s $O/mifclk.o && ! nm $O/mifclk.o | grep -q "try_write32\|try_read32"'
 	chk "shipped mifclk.o reaches only the console, the timer and the acpm client" sh -c 'test -s $O/mifclk.o && ! nm -u $O/mifclk.o | awk "{print \$2}" | grep -v "^\(con_str\|counter_freq\|wait_ticks\|acpm_cfg_init\|acpm_describe\|acpm_dvfs_get\|acpm_dvfs_mif_top\|acpm_why\)$" | grep .'
+fi
+if [ -n "$gpu_fw" ]; then
+	fw_undef=$("$NM" -u $O/gpufw.o | awk '{print $2}' | grep -vx 'try_read32\|try_write32\|con_str\|touch_ticks\|counter_freq\|gpu_fw_scratch\|gpu_fw_blob\|gpu_fw_cache_clean' || true)
+	chk "gpufw.o undefined symbols ($fw_undef)" test -z "$fw_undef"
+	fw_wr=$("${prefix}objdump" -dr $O/gpufw.o | grep -c 'R_AARCH64_\(CALL\|JUMP\)26[[:space:]]*try_write32' || true)
+	chk "gpufw.o has exactly one try_write32 call site ($fw_wr)" test "$fw_wr" = 1
 fi
 if [ "$gpu_l2" = 1 ]; then
 	# the gs201 L2 writer: undefined symbols only the accessors/console/timer/gate helpers; exactly one try_write32 call, inside w32
