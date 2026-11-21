@@ -27,19 +27,38 @@
  *  - GPU registers (0x1C500000, JM layout): gpu/mali_kbase hw_access/regmap/
  *    mali_kbase_regmap_jm_enums.h (GPU_CONTROL__* offsets in the comments),
  *    mali_kbase_regmap_jm.c:1814-1825 (MMU at 0x2000).
+ *
+ * gs201 (cheetah, Mali-G710, CSF), addresses from soc/google/gs201/soc.json "gpu" (notes.gpu):
+ *  - PMU words: same G3D / EMBEDDED_G3D CONFIGURATION/STATUS layout at PMU 0x18060000 (+0x1E00/+0x1E04/+0x2000/+0x2004),
+ *    soc-gs 057ab18a cal-if/gs201/flexpmu_cal_local_gs201.h:421-424, 438-441.
+ *  - CMU_G3D 0x27F00000: the g3d_save table of the same file (:443-513): PLL_LOCKTIME_PLL_G3D 0x4 / _L2 0x8, PLL_CON0..3 of PLL_G3D at
+ *    0x100..0x10C and of PLL_G3D_L2 at 0x140..0x14C (NOT gs101's 0x140/0x180), the three EMBEDDED_G3D user muxes 0x600/0x610/0x620 (same
+ *    offsets as gs101, the gate below), MUX_CLKCMU_G3D_{NOCD,GLB,SWITCH}_USER 0x630/0x640/0x650, CLK_CON_MUX 0x1000/0x1004/0x1008,
+ *    CLK_CON_DIV 0x1800..0x1814, CONTROLLER_OPTION 0x800/0x804. All read-only here.
+ *  - GPU registers (0x28000000, CSF layout): linux v7.3 drivers/gpu/drm/panthor/panthor_gpu_regs.h (CSF_ID 0x1C, GPU_FEATURES 0x60,
+ *    the rest as JM) and panthor_fw_regs.h:7-18 (MCU_CONTROL 0x700, MCU_STATUS 0x704: 0 disabled, 1 enabled, 2 halt, 3 fatal),
+ *    kbase android-gs-pantah-6.1-android16 regmap_csf_enums.h:57-88 (THREAD_*, STACK_PRESENT 0xE00). JS_PRESENT does not exist on CSF.
+ *    No doorbell page (0x80000+) is read.
  */
 #include <stdint.h>
 #include "console.h"
 #include "ramlog.h"
 #include "gpuprobe.h"
 
-#if SOC_GS101 && defined(GPU_MALI)
+#if (SOC_GS101 || SOC_GS201) && defined(GPU_MALI)
 
 #define CMU_MUX_COREGROUP	0x600u
 #define CMU_MUX_STACKS		0x610u
 #define CMU_MUX_TOP		0x620u
+#if SOC_GS201
+#define CMU_PLL_G3D		0x100u	/* flexpmu_cal_local_gs201.h g3d_save PLL_CON0_PLL_G3D */
+#define CMU_PLL_G3D_L2		0x140u	/* ... PLL_CON0_PLL_G3D_L2 */
+#define CMU_PLL_CONS		4u	/* CON0..CON3 are in the gs201 table (no CON4) */
+#else
 #define CMU_PLL_G3D		0x140u
 #define CMU_PLL_G3D_L2		0x180u
+#define CMU_PLL_CONS		5u
+#endif
 
 static unsigned put_txt(char *dst, unsigned cap, unsigned pos, const char *s)
 {
@@ -56,6 +75,7 @@ static unsigned put_hex(char *dst, unsigned cap, unsigned pos, uint64_t v, unsig
 	return pos;
 }
 
+#ifdef GPU_FVMAP_SRAM	/* only the fvmap lines print decimals (gs201 has no fvmap key) */
 static unsigned put_dec(char *dst, unsigned cap, unsigned pos, uint32_t v)
 {
 	char t[10];
@@ -69,6 +89,7 @@ static unsigned put_dec(char *dst, unsigned cap, unsigned pos, uint32_t v)
 		dst[pos++] = t[--n];
 	return pos;
 }
+#endif
 
 static void emit(char *buf, unsigned pos)
 {
@@ -129,7 +150,10 @@ static int cmu_dump(uint32_t *mt, uint32_t *mc, uint32_t *ms)
 	rd("CMU_PLL_G3D_L2", GPU_CMU_G3D + CMU_PLL_G3D_L2, &v);
 	/* more CMU_G3D words (same gate): PLL lock time + CON1..CON4 of both PLLs, the other user muxes, the dividers */
 	rd("CMU_PLL_LOCKTIME", GPU_CMU_G3D + 0x004u, &v);
-	for (unsigned k = 1; k < 5; k++) {
+#if SOC_GS201
+	rd("CMU_PLL_LOCKTIME_L2", GPU_CMU_G3D + 0x008u, &v);
+#endif
+	for (unsigned k = 1; k < CMU_PLL_CONS; k++) {
 		char nm[] = "CMU_PLL_G3D_CON0";
 		char n2[] = "CMU_PLL_G3D_L2_CON0";
 
@@ -138,6 +162,22 @@ static int cmu_dump(uint32_t *mt, uint32_t *mc, uint32_t *ms)
 		rd(nm, GPU_CMU_G3D + CMU_PLL_G3D + (uintptr_t)4u * k, &v);
 		rd(n2, GPU_CMU_G3D + CMU_PLL_G3D_L2 + (uintptr_t)4u * k, &v);
 	}
+#if SOC_GS201
+	rd("CMU_MUX_NOCD", GPU_CMU_G3D + 0x630u, &v);
+	rd("CMU_MUX_GLB", GPU_CMU_G3D + 0x640u, &v);
+	rd("CMU_MUX_SWITCH", GPU_CMU_G3D + 0x650u, &v);
+	rd("CMU_CTRL_OPTION", GPU_CMU_G3D + 0x800u, &v);
+	rd("CMU_EMB_CTRL_OPTION", GPU_CMU_G3D + 0x804u, &v);
+	rd("CMU_CLKMUX_L2_GLB", GPU_CMU_G3D + 0x1000u, &v);
+	rd("CMU_CLKMUX_STACKS", GPU_CMU_G3D + 0x1004u, &v);
+	rd("CMU_CLKMUX_TOP", GPU_CMU_G3D + 0x1008u, &v);
+	rd("CMU_DIV_ADD_CH", GPU_CMU_G3D + 0x1800u, &v);
+	rd("CMU_DIV_L2_GLB", GPU_CMU_G3D + 0x1804u, &v);
+	rd("CMU_DIV_NOCP", GPU_CMU_G3D + 0x1808u, &v);
+	rd("CMU_DIV_NOCP_LH", GPU_CMU_G3D + 0x180cu, &v);
+	rd("CMU_DIV_STACKS", GPU_CMU_G3D + 0x1810u, &v);
+	rd("CMU_DIV_TOP", GPU_CMU_G3D + 0x1814u, &v);
+#else
 	rd("CMU_MUX_BUSD", GPU_CMU_G3D + 0x630u, &v);
 	rd("CMU_MUX_GLB", GPU_CMU_G3D + 0x640u, &v);
 	rd("CMU_MUX_SWITCH", GPU_CMU_G3D + 0x650u, &v);
@@ -146,6 +186,7 @@ static int cmu_dump(uint32_t *mt, uint32_t *mc, uint32_t *ms)
 	rd("CMU_DIV_L2_GLB", GPU_CMU_G3D + 0x1808u, &v);
 	rd("CMU_DIV_STACKS", GPU_CMU_G3D + 0x180cu, &v);
 	rd("CMU_DIV_TOP", GPU_CMU_G3D + 0x1810u, &v);
+#endif
 
 	return mux_ok;
 }
@@ -280,7 +321,13 @@ void gpu_probe(void)
 	rd("MEM_FEATURES", GPU_MALI + 0x010, &v);
 	rd("MMU_FEATURES", GPU_MALI + 0x014, &v);
 	rd("AS_PRESENT", GPU_MALI + 0x018, &v);
+#if SOC_GS201
+	rd("CORE_FEATURES", GPU_MALI + 0x008, &v);
+	rd("CSF_ID", GPU_MALI + 0x01c, &v);
+	rd("GPU_FEATURES", GPU_MALI + 0x060, &v);
+#else
 	rd("JS_PRESENT", GPU_MALI + 0x01c, &v);
+#endif
 	rd("GPU_IRQ_RAWSTAT", GPU_MALI + 0x020, &v);
 	rd("GPU_STATUS", GPU_MALI + 0x034, &v);
 	rd("GPU_FAULTSTATUS", GPU_MALI + 0x03c, &v);
@@ -295,12 +342,18 @@ void gpu_probe(void)
 	rd("SHADER_READY", GPU_MALI + 0x140, &v);
 	rd("L2_READY", GPU_MALI + 0x160, &v);
 	rd("COHERENCY_FEATURES", GPU_MALI + 0x300, &v);
+#if SOC_GS201
+	rd("TILER_READY", GPU_MALI + 0x150, &v);
+	rd("L2_PWRTRANS", GPU_MALI + 0x220, &v);
+	rd("MCU_CONTROL", GPU_MALI + 0x700, &v);
+	rd("MCU_STATUS", GPU_MALI + 0x704, &v);
+#endif
 	rd("JOB_IRQ_RAWSTAT", GPU_MALI + 0x1000, &v);
 	rd("MMU_IRQ_RAWSTAT", GPU_MALI + 0x2000, &v);
 	summary(gate, id_ok, id, gpu_popcount32(sh));
 }
 
-#else	/* not gs101 (or no GPU addresses): empty stub */
+#else	/* not gs101/gs201 (or no GPU addresses): empty stub */
 
 void gpu_probe(void) {}
 void gpu_probe_cmu(void) {}

@@ -182,8 +182,9 @@ if [ "$wlan_en" = 1 ]; then
 	CFLAGS="$CFLAGS -DWLAN_EN_RUN"
 fi
 if [ "$gpu_probe" = 1 ]; then
-	# Read-only Mali-G78 probe (default OFF); bluejay only.
-	[ "$gs101" = 1 ] || { echo "--gpu-probe needs a gs101 board" >&2; exit 2; }
+	# Read-only Mali probe (default OFF): G78 on gs101, G710 (CSF) on gs201 (soc.json "gpu" pinned by tools/boards.py _GPU_PINS_GS201).
+	# Every other --gpu-* flag stays gs101-only (each checks it below), so a gs201 image gets the reads and nothing else.
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--gpu-probe needs a gs101 or gs201 board" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DGPU_PROBE"
 fi
 if [ "$gpu_rails" = 1 ]; then
@@ -734,6 +735,8 @@ else
 	chk "gpuprobe_host_test" $O/gpuprobe_host_test
 	chk "gpuprobe_dump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpuprobe_dump_host_test gpuprobe_dump_host_test.c
 	chk "gpuprobe_dump_host_test" $O/gpuprobe_dump_host_test
+	chk "gpuprobe_gs201_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpuprobe_gs201_host_test gpuprobe_gs201_host_test.c
+	chk "gpuprobe_gs201_host_test" $O/gpuprobe_gs201_host_test
 	chk "gpus2mpu_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpus2mpu_host_test gpus2mpu_host_test.c
 	chk "gpus2mpu_host_test" $O/gpus2mpu_host_test
 	chk "wlanh1_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/wlanh1_host_test wlanh1_host_test.c

@@ -160,8 +160,19 @@ def _gpu_job_values():
             "MAGIC_LO": 0x4C494F53, "MAGIC_HI": 0x50495845}   # 0x504958454C494F53 = "PIXELIOS" read as 8 ASCII bytes big-endian
 
 
-def _gpu_check(g):
-    """Fail the build if the gpu block moved a value shim/gpupower.c is allowed to write (it writes the PRESENT masks)."""
+# gs201 (cheetah): only the READ-ONLY --gpu-probe uses the gpu block (build.sh refuses every other --gpu-* flag on gs201). Exactly these keys, each pinned to its
+# source (soc/google/gs201/soc.json notes.gpu: captured DT pd-g3d@18061E00 / pd-embedded_g3d@18062000 / mali@28000000, flexpmu_cal_local_gs201.h:421-441).
+_GPU_PINS_GS201 = {"pmu_g3d_cfg": 0x18061E00, "pmu_g3d_stat": 0x18061E04, "pmu_emb_cfg": 0x18062000, "pmu_emb_stat": 0x18062004,
+                   "cmu_g3d": 0x27F00000, "mali": 0x28000000}
+
+
+def _gpu_check(g, soc="GS101"):
+    """Fail the build if the gpu block moved a value shim/gpupower.c is allowed to write (it writes the PRESENT masks).
+    On gs201 the block must be exactly the read-only probe's pinned addresses (no job/power/clock keys)."""
+    if soc == "GS201":
+        if set(g) != set(_GPU_PINS_GS201) or any(_num(g[k]) != v for k, v in _GPU_PINS_GS201.items()):
+            raise ValueError(f"gs201 gpu block {sorted(g)} != the pinned read-only probe keys (tools/boards.py _GPU_PINS_GS201); change the pin and its citation together")
+        return
     for k, want in _GPU_PINS.items():
         if k not in g or _num(g[k]) != want:
             raise ValueError(f"gpu.{k} = {g.get(k)!r}: pinned to {want:#x} (tools/boards.py _GPU_PINS, observed in docs/research/27); change the pin and its citation together")
@@ -599,7 +610,9 @@ def c_header(board: str) -> str:
         lines.append(f"#define SOC_{name} {1 if name == this_soc else 0}")
     for key, addr in sorted(values.get("wlan", {}).items()):
         lines.append(f"#define WLAN_{key.upper()} {int(addr, 0):#x}UL")
-    if "gpu" in values:
+    if "gpu" in values and this_soc == "GS201":
+        _gpu_check(values["gpu"], this_soc)
+    elif "gpu" in values:
         _gpu_check(values["gpu"])
         for k, v in _gpu_job_values().items():
             lines.append(f"#define GPU_JOB_{k} {v:#x}u")
