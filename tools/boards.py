@@ -284,6 +284,13 @@ _ACPM_S11_REGS = {"STATUS1": 0x0C, "B2S_CTRL": 0x15, "B2S_OUT1": 0x16, "B2S_OUT2
                   "L1S_CTRL1": 0x41, "L1S_CTRL2": 0x42, "LDO_CTRL1": 0x52}
 
 
+# gs201: the sub PMIC is S2MPG13, READ-ONLY (--gpu-rails only; cites in soc/google/gs201/soc.json notes.s2mpg13). Same IPC transaction as S2MPG11 (speedy 1, addr 1),
+# its own register map (no STATUS1 in the PM block: COMMON_CTRL1 takes slot 0; LDO1S vsel L1S_CTRL, enable LDO_CTRL1 bits 1:0). Emitted as the same ACPM_S11_* macros.
+_ACPM_S13_REGS = {"COMMON_CTRL1": 0x0C, "B2S_CTRL": 0x11, "B2S_OUT1": 0x12, "B2S_OUT2": 0xBB, "B8S_CTRL": 0x1D, "B8S_OUT1": 0x1E, "B8S_OUT2": 0xBD,
+                  "L1S_CTRL": 0x2C, "L1S_CTRL2": 0xBF, "LDO_CTRL1": 0x48}
+_ACPM_SUB_PMIC = {"GS101": ("s2mpg11", _ACPM_S11_REGS), "GS201": ("s2mpg13", _ACPM_S13_REGS)}
+
+
 # the one S2MPG11 register --gpu-rail-on may write (pins; cites in soc.json acpm.s2mpg11 note): BUCK2S_CTRL mode field, two values; the window is derived
 _ACPM_S11_ON_PINS = {"reg": 0x15, "mask": 0xC0, "val_on": 0x40, "val_off": 0x00, "out1_reg": 0x16, "min_uv": 550000, "max_uv": 700000, "soft_start_us": 130}
 
@@ -316,23 +323,25 @@ def _acpm_s11_on_check(s11):
     return True
 
 
-def _acpm_s11_check(a):
-    """Returns True when every value is known (non-null); fails the build if a known value moved a pin. Null = unknown: --gpu-rails then refuses."""
-    s11 = a["s2mpg11"]
+def _acpm_s11_check(a, soc="GS101"):
+    """Returns True when every value is known (non-null); fails the build if a known value moved a pin. Null = unknown: --gpu-rails then refuses.
+    gs201 checks its S2MPG13 block (key s2mpg13) against _ACPM_S13_REGS with the same scalar pins."""
+    key, pinned_regs = _ACPM_SUB_PMIC[soc]
+    s11 = a[key]
     known = True
     for k, want in _ACPM_S11_PINS.items():
         if s11.get(k) is None:
             known = False
         elif _num(s11[k]) != want:
-            raise ValueError(f"acpm.s2mpg11.{k} = {s11[k]!r}: pinned to {want:#x} (tools/boards.py _ACPM_S11_PINS, cited there); change the pin and its citation together")
+            raise ValueError(f"acpm.{key}.{k} = {s11[k]!r}: pinned to {want:#x} (tools/boards.py _ACPM_S11_PINS, cited there); change the pin and its citation together")
     names = [r["name"] for r in s11["regs"]]
-    if names != list(_ACPM_S11_REGS):
-        raise ValueError(f"acpm.s2mpg11.regs: expected exactly {list(_ACPM_S11_REGS)} in that order, got {names}")
+    if names != list(pinned_regs):
+        raise ValueError(f"acpm.{key}.regs: expected exactly {list(pinned_regs)} in that order, got {names}")
     for r in s11["regs"]:
         if r["reg"] is None:
             known = False
-        elif _num(r["reg"]) != _ACPM_S11_REGS[r["name"]]:
-            raise ValueError(f"acpm.s2mpg11 {r['name']}: reg {r['reg']!r}, pinned to {_ACPM_S11_REGS[r['name']]:#x}")
+        elif _num(r["reg"]) != pinned_regs[r["name"]]:
+            raise ValueError(f"acpm.{key} {r['name']}: reg {r['reg']!r}, pinned to {pinned_regs[r['name']]:#x}")
     return known
 
 
@@ -430,9 +439,10 @@ def _acpm_macros(v, soc="GS101"):
         n(f"RAIL{i}_VSEL_KNOWN", 1 if known else 0)
         n(f"RAIL{i}_VSEL_MIN", r["vsel_min"] if known else 0)
         n(f"RAIL{i}_VSEL_MAX", r["vsel_max"] if known else 0)
-    if "s2mpg11" in a:
-        s11 = a["s2mpg11"]
-        known = _acpm_s11_check(a)
+    sub_key = _ACPM_SUB_PMIC.get(soc, ("s2mpg11",))[0]
+    if sub_key in a:
+        s11 = a[sub_key]
+        known = _acpm_s11_check(a, soc)
         n("S11_KNOWN", 1 if known else 0)
         if known:
             n("S11_SPEEDY", s11["speedy_ch"])
@@ -446,7 +456,9 @@ def _acpm_macros(v, soc="GS101"):
             n("S11_LDO1_MIN_UV", s11["ldo1_min_uv"])
             n("S11_LDO1_STEP_UV", s11["ldo1_step_uv"])
             out.append(f"#define ACPM_S11_LDO1_VSEL_MASK {_num(s11['ldo1_vsel_mask']):#x}")
-            on_known = _acpm_s11_on_check(s11)
+            if soc != "GS101" and "rail_on" in s11:
+                raise ValueError(f"acpm.{sub_key}.rail_on: no sub-PMIC writer is reviewed for {soc} (read-only, shim/acpm.c)")
+            on_known = _acpm_s11_on_check(s11) if soc == "GS101" else False
             n("S11_ON_KNOWN", 1 if on_known else 0)
             if on_known:
                 r = s11["rail_on"]

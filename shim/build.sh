@@ -189,7 +189,7 @@ if [ "$gpu_probe" = 1 ]; then
 fi
 if [ "$gpu_rails" = 1 ]; then
 	# Opt-in read-only S2MPG11 GPU-rail dump through the ACPM PMIC read path (gpurails.c); bluejay only.
-	[ "$gs101" = 1 ] || { echo "--gpu-rails needs a gs101 board" >&2; exit 2; }
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--gpu-rails needs a gs101 or gs201 board (gs201: S2MPG13, read-only)" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DGPU_RAILS"
 fi
 if [ "$gpu_job" = 1 ]; then
