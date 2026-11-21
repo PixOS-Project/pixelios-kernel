@@ -36,6 +36,7 @@ sweet_probe=0
 gpu_rails=0
 gpu_l2=0
 gpu_fw=
+gpu_cs=0
 gpu_rail_on=0
 gpu_handover=0
 gpu_s2mpu=0
@@ -77,6 +78,7 @@ while [ "$#" -gt 0 ]; do
 		--gpu-handover) gpu_handover=1; gpu_rail_on=1; gpu_rails=1; gpu_probe=1; shift ;;	# needs --boot-xnu; WRITER: BUCK2S on BEFORE the jump to XNU and left on (XNU powers the cores itself, docs/research/30)
 		--gpu-rails) gpu_rails=1; gpu_probe=1; shift ;;	# implies --gpu-probe; READ-ONLY S2MPG11 GPU-rail registers via ACPM (gpurails.c)
 		--gpu-fw) gpu_fw="${2:?--gpu-fw needs a mali_csffw file}"; gpu_rails=1; gpu_probe=1; shift 2 ;;	# gs201 WRITER: CSF firmware boot + PING + halt (gpufw.c); the blob is appended to the Image (never in git)
+		--gpu-cs) gpu_cs=1; shift ;;	# with --gpu-fw (gs201 WRITER): after the PING, CSG 0 / CS 0 in AS1 run a store-one-word program (gpucs.h, gpufw.c cs_test)
 		--gpu-l2) gpu_l2=1; gpu_rails=1; gpu_probe=1; shift ;;	# gs201 WRITER: Mali-G710 L2 power on/off (gpul2.c, 3-word allowlist); implies --gpu-rails (read first)
 		--gpu-clk-level) gpu_clk_level="${2:?--gpu-clk-level needs a DT pair index}"; shift 2 ;;	# needs --gpu-clk; ask the DT pair (G3DL2/G3D) of that index instead of the init rate (boards.py gpu_clk_level)
 		--mif-clk-level) mif_clk=1; mif_clk_level="${2:?--mif-clk-level needs a MIF table row in kHz}"; shift 2 ;;	# implies --mif-clk; the ONE MIF FREQ_REQ goes to this table row instead of the top row (boards.py mif_clk_level refuses every other value; ALL-ON T-02)
@@ -197,7 +199,9 @@ if [ -n "$gpu_fw" ]; then
 	[ -f "$gpu_fw" ] || { echo "--gpu-fw: no such file: $gpu_fw" >&2; exit 2; }
 	[ "$gpu_l2" = 0 ] && [ "$boot_xnu" = 0 ] && [ -z "$payload" ] || { echo "--gpu-fw takes no --gpu-l2 / --boot-xnu / payload" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DGPU_FW"
+	[ "$gpu_cs" = 0 ] || CFLAGS="$CFLAGS -DGPU_CS"
 fi
+[ "$gpu_cs" = 0 ] || [ -n "$gpu_fw" ] || { echo "--gpu-cs needs --gpu-fw FILE" >&2; exit 2; }
 if [ "$gpu_l2" = 1 ]; then
 	# Opt-in L2-only power cycle of the gs201 Mali-G710 (gpul2.c: COHERENCY_PROTOCOL / L2_PWRON / L2_PWROFF, nothing else); gs201 only.
 	[ "$soc" = google/gs201 ] || { echo "--gpu-l2 needs a gs201 board" >&2; exit 2; }
@@ -779,6 +783,8 @@ else
 	chk "gpul2_host_test" $O/gpul2_host_test
 	chk "gpufw_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpufw_host_test gpufw_host_test.c
 	chk "gpufw_host_test" $O/gpufw_host_test
+	chk "gpufw_host_test_cs (compile)" gcc -O1 -Wall -Wextra -Werror -DGPU_CS -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpufw_host_test_cs gpufw_host_test.c
+	chk "gpufw_host_test_cs" $O/gpufw_host_test_cs
 	chk "gpus2mpu_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpus2mpu_host_test gpus2mpu_host_test.c
 	chk "gpus2mpu_host_test" $O/gpus2mpu_host_test
 	chk "wlanh1_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/wlanh1_host_test wlanh1_host_test.c

@@ -53,6 +53,63 @@ int try_read32(uintptr_t pa, uint32_t *v)
 	return 1;
 }
 
+static uintptr_t walk(uintptr_t sc, uint32_t va, uint64_t *pte_out);
+#ifdef GPU_CS
+static int fw_cs_runs = 1;
+static uintptr_t as1_va(uint64_t va)
+{
+	uint64_t pte;
+	uintptr_t root = (uintptr_t)*rp(B_TT_LO) | ((uintptr_t)*rp(B_TT_HI) << 32);
+
+	assert(*rp(B_TC_LO) == FW_TRANSCFG_ON);
+	return walk(root, (uint32_t)va, &pte);
+}
+
+/* the fake firmware's CSG 0: ack state/EP bits, on a doorbell run CS 0's ring from extract to insert */
+static void fw_csg0(void)
+{
+	uint32_t *csg_in = (uint32_t *)(shared_host + 0x3000), *csg_out = (uint32_t *)(shared_host + 0x3100);
+	uint32_t *cs_in = (uint32_t *)(shared_host + 0x3200), *cs_out = (uint32_t *)(shared_host + 0x3300);
+	int kick = 0;
+
+	if ((csg_in[2] ^ csg_out[2]) & 1u) {
+		csg_out[2] ^= 1u;
+		kick = 1;
+	}
+	csg_out[0] = (csg_out[0] & ~0x17u) | (csg_in[0] & 0x17u);
+	if ((csg_in[0] & 7u) == 1u && (cs_in[0] & 7u) == 1u) {
+		uint64_t pte, regs[256] = { 0 };
+		uint32_t *io_in, *io_out;
+		uint64_t ring = (uint64_t)cs_in[4] | ((uint64_t)cs_in[5] << 32);
+
+		assert(csg_in[0x50 / 4] == 1u && cs_in[6] == CS_RING_BYTES);
+		cs_out[0] = (cs_out[0] & ~7u) | 1u;
+		io_in = (uint32_t *)walk((uintptr_t)scr, cs_in[0x30 / 4], &pte);
+		io_out = (uint32_t *)walk((uintptr_t)scr, cs_in[0x38 / 4], &pte);
+		assert(io_in && io_out && io_out == io_in + 0x1000 / 4);
+		if (!kick || !fw_cs_runs)
+			return;
+		for (uint32_t off = io_out[0]; off < io_in[0]; off += 8) {
+			uint64_t w = *(uint64_t *)as1_va(ring + (off & (CS_RING_BYTES - 1)));
+			unsigned op = (unsigned)(w >> 56), d = (unsigned)(w >> 48) & 0xFF;
+
+			if (op == 1) { regs[d] = (uint32_t)w; regs[d + 1] = (uint32_t)((w >> 32) & 0xFFFF); }
+			else if (op == 2) regs[d] = (uint32_t)w;
+			else if (op == 21) {
+				unsigned a = (unsigned)(w >> 40) & 0xFF, mask = (unsigned)(w >> 16) & 0xFFFF;
+				uint64_t va = (regs[a] | (regs[a + 1] << 32)) + (uint64_t)(int16_t)(w & 0xFFFF);
+
+				for (unsigned i = 0; i < 16; i++)
+					if (mask & (1u << i))
+						*(uint32_t *)as1_va(va + 4 * i) = (uint32_t)regs[d + i];
+			} else
+				assert(op == 3 || op == 36 || op == 47 || op == 0);
+		}
+		io_out[0] = io_in[0];
+	}
+}
+#endif
+
 static void fw_doorbell(void)
 {
 	uint32_t *c = (uint32_t *)shared_host, *in, *out;
@@ -65,6 +122,12 @@ static void fw_doorbell(void)
 		 (in[0] & (GLB_CFG_ALLOC_EN | GLB_CFG_POWEROFF | GLB_CFG_PROGRESS | GLB_PING));
 	if ((in[0] & GLB_HALT_BIT) || (in[0] & GLB_STATE_MASK) == GLB_STATE_HALT)
 		*rp(G_MCU_STATUS) = MCU_ST_HALT;
+#ifdef GPU_CS
+	if ((in[GLB_IN_DOORBELL_REQ / 4] ^ out[GLB_OUT_DOORBELL_ACK / 4]) & 1u) {
+		out[GLB_OUT_DOORBELL_ACK / 4] ^= 1u;
+		fw_csg0();
+	}
+#endif
 }
 
 int try_write32(uintptr_t pa, uint32_t v)
@@ -90,6 +153,14 @@ int try_write32(uintptr_t pa, uint32_t v)
 		c[3] = FW_SHARED_VA + 0x200;	/* output */
 		c[4] = 3;
 		c[5] = 0x1000;
+#ifdef GPU_CS
+		{	/* CSG 0 control at +0x1000, CS 0 control at +0x1040 (P panthor_fw.c:215-216) */
+			uint32_t *g = (uint32_t *)(shared_host + 0x1000), *k = (uint32_t *)(shared_host + 0x1040);
+
+			g[0] = 0; g[1] = FW_SHARED_VA + 0x3000; g[2] = FW_SHARED_VA + 0x3100; g[3] = 0x6400; g[4] = 0x1000; g[5] = 8; g[6] = 0xC;
+			k[0] = 0x0807Fu; k[1] = FW_SHARED_VA + 0x3200; k[2] = FW_SHARED_VA + 0x3300;
+		}
+#endif
 	}
 	if (pa == G_MCU_CTRL && v == MCU_DISABLE)
 		*rp(G_MCU_STATUS) = MCU_ST_DISABLED;
@@ -162,7 +233,7 @@ static void fake_reset(void)
 	*rp(G_SH_PRESENT) = 0x01110055;
 	*rp(G_L2_PRESENT) = 1;
 	*rp(G_COH) = 0;
-	memset(scr, 0, FW_SCRATCH_BYTES);
+	memset(scr, 0, FW_RAM_BYTES);
 	nw = nl = 0;
 	fw_boots = fw_acks = 1;
 	fw_version = (int)CSF_VERSION(3, 0);
@@ -233,13 +304,13 @@ int main(void)
 	syn_begin(); syn_sec(FW_S_RD | FW_S_SHARED, FW_SHARED_VA, FW_SHARED_VA + 0x1000, 0, 0); syn_raw(1u | (6u << 8)); assert(!strcmp(syn_parse(), "entry size/alignment"));
 
 	/* 4. hardware sequence */
-	scr = aligned_alloc(4096, FW_SCRATCH_BYTES + 4096);	/* + a guard page: ram32 must never write past the scratch */
+	scr = aligned_alloc(4096, FW_RAM_BYTES + 4096);	/* + a guard page: ram32 must never write past the scratch */
 	assert(scr);
-	memset(scr + FW_SCRATCH_BYTES, 0xA5, 4096);
-	ram32((uintptr_t)scr, (uintptr_t)scr + FW_SCRATCH_BYTES, 0);
-	ram32((uintptr_t)scr, (uintptr_t)scr + FW_SCRATCH_BYTES - 2, 0);
+	memset(scr + FW_RAM_BYTES, 0xA5, 4096);
+	ram32((uintptr_t)scr, (uintptr_t)scr + FW_RAM_BYTES, 0);
+	ram32((uintptr_t)scr, (uintptr_t)scr + FW_RAM_BYTES - 2, 0);
 	ram32((uintptr_t)scr, (uintptr_t)scr + 2, 0x11111111u);
-	assert(scr[FW_SCRATCH_BYTES] == 0xA5 && scr[FW_SCRATCH_BYTES + 1] == 0xA5 && scr[2] != 0x11);
+	assert(scr[FW_RAM_BYTES] == 0xA5 && scr[FW_RAM_BYTES + 1] == 0xA5 && scr[2] != 0x11);
 	if (!real) {	/* no real blob on this host: a synthetic image with the same shape (shared + one RX code section) */
 		static uint8_t b2[8192];
 		syn_begin();
@@ -261,6 +332,24 @@ int main(void)
 	fake_reset();
 	assert(gpu_fw_run() == 0);
 	assert(has("FW SUMMARY boot=global-if version=03000000 ping=acked stop=ok") && has("cfg acked"));
+#ifdef GPU_CS
+	assert(has("cs: CSG0 START acked") && has("cs SUMMARY result=stored") && has("cs: CSG0 terminated") && has("cs target=50495845"));
+	assert(*(uint32_t *)(scr + FW_SCRATCH_BYTES + CS_TARGET) == CS_MAGIC && *rp(B_TC_LO) == FW_TRANSCFG_OFF);
+	{	/* every AS1 write lies between MCU start and MCU disable; the AS1 root is the CS region's L0 */
+		unsigned i_on = 99, i_off = 99, nb = 0;
+		for (unsigned i = 0; i < nw; i++) {
+			if (wr[i].pa == G_MCU_CTRL)
+				*(wr[i].v == MCU_AUTO ? &i_on : &i_off) = i;
+			if (wr[i].pa >= B_TT_LO && wr[i].pa <= B_TC_HI) {
+				nb++;
+				assert(i_on != 99 && i_off == 99);
+			}
+			if (wr[i].pa == B_TT_LO)
+				assert(wr[i].v == (uint32_t)(uintptr_t)(scr + FW_SCRATCH_BYTES + CS_AS1_L0));
+		}
+		assert(nb == 10);
+	}
+#else
 	{	/* order: COH, L2_ON, TC_LO, TC_HI, TT_LO, TT_HI, MA_LO, MA_HI, CMD (kbase order), MCU=2, DB, DB, DB(halt), MCU=0, TC_LO off, TC_HI, CMD, L2_OFF, COH restore */
 		uintptr_t want[] = { G_COH, G_L2_ON, A_TC_LO, A_TC_HI, A_TT_LO, A_TT_HI, A_MA_LO, A_MA_HI, A_CMD, G_MCU_CTRL, G_DOORBELL0, G_DOORBELL0, G_DOORBELL0,
 				     G_MCU_CTRL, A_TC_LO, A_TC_HI, A_CMD, G_L2_OFF, G_COH };
@@ -269,6 +358,7 @@ int main(void)
 			assert(wr[i].pa == want[i]);
 		assert(wr[0].v == 31 && wr[18].v == 0 && wr[9].v == MCU_AUTO && wr[13].v == MCU_DISABLE && wr[14].v == FW_TRANSCFG_OFF);
 	}
+#endif
 	assert(*rp(G_MCU_STATUS) == 0 && *rp(G_L2_READY) == 0 && *rp(A_TC_LO) == FW_TRANSCFG_OFF);
 	/* the MCU view: every page of every section maps to the blob's bytes (rest zero), with the section's attributes */
 	for (unsigned k = 0; k < im.n; k++) {
@@ -282,7 +372,7 @@ int main(void)
 			assert(h >= (uintptr_t)scr && h < (uintptr_t)scr + FW_SCRATCH_BYTES);
 			if ((va & 0xFFF) == 0)
 				assert(pte == fw_pte(s->flags, (uint64_t)(h & ~0xFFFull)));
-			if (k == im.shared && o < 0x300)
+			if (k == im.shared && o < 0x4000)
 				continue;	/* written by the fake firmware / init */
 			for (unsigned j = 0; j < 4; j++)
 				if (o + j < s->d1 - s->d0)
@@ -301,6 +391,19 @@ int main(void)
 		       in[GLB_IN_PROGRESS_TIMER / 4] == 2560000u && (in[0] & (GLB_IDLE_EN | GLB_COUNTER_EN)) == (GLB_IDLE_EN | GLB_COUNTER_EN) && (in[0] & GLB_HALT_BIT));
 	}
 
+#ifdef GPU_CS
+	fake_reset();
+	fw_cs_runs = 0;
+	assert(gpu_fw_run() == 1 && has("cs SUMMARY result=timeout") && has("cs: CSG0 terminated") && *rp(B_TC_LO) == FW_TRANSCFG_OFF);
+	assert(*rp(G_MCU_STATUS) == 0 && *rp(G_L2_READY) == 0);
+	fw_cs_runs = 1;
+	{	/* the program words (v10.xml encodings, hand-checked hex) */
+		uint64_t w[CS_PROG_WORDS];
+		cs_program(w);
+		assert(w[0] == 0x0100000000100000ull && w[1] == 0x0202000050495845ull && w[2] == 0x1502000000010000ull && w[3] == 0x0300000000FF0000ull &&
+		       w[4] == 0x0203000000000000ull && w[5] == 0x2400030000000211ull && w[6] == 0x0300000000FF0000ull && w[7] == 0x2F00000000000000ull);
+	}
+#endif
 	/* iface >= 4.1: halt through GLB_STATE */
 	fake_reset();
 	fw_version = (int)CSF_VERSION(4, 1);

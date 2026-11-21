@@ -2996,7 +2996,13 @@ static void __attribute__((unused)) psci_line(const char *label, uint64_t fn)
 
 #ifdef GPU_FW
 /* gpufw.c: the MCU page tables + section backing (FW_SCRATCH_BYTES), zeroed with .bss, inside image_size (_end) so ABL keeps it free. */
-static uint8_t gpufw_mem[FW_SCRATCH_BYTES + 4096] __attribute__((aligned(4096), section(".gpufw")));	/* shim.ld: after the stacks, before _end */
+#ifdef GPU_CS
+#include "gpucs.h"
+#define GPUFW_MEM_BYTES	(FW_SCRATCH_BYTES + CS_BYTES)	/* + the --gpu-cs region (gpucs.h) */
+#else
+#define GPUFW_MEM_BYTES	FW_SCRATCH_BYTES
+#endif
+static uint8_t gpufw_mem[GPUFW_MEM_BYTES + 4096] __attribute__((aligned(4096), section(".gpufw")));	/* shim.ld: after the stacks, before _end */
 
 uintptr_t gpu_fw_scratch(void)
 {
