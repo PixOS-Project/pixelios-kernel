@@ -27,6 +27,7 @@
 #include "gpupower.h"
 #include "gpuclk.h"
 #include "gpurails.h"
+#include "gpul2.h"
 #include "gpurailon.h"
 #include "gpus2mpu.h"
 #include "acpm.h"
@@ -2458,6 +2459,13 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	gpu_rails();
 	pstore_save();
 #endif
+#ifdef GPU_L2
+	/* Opt-in gs201 WRITER (--gpu-l2, device/google/cheetah/docs/GPU-G710-2026-11-21.md stage b): Mali-G710 L2 on, report, off (gpul2.c);
+	 * refuses with zero writes unless the GPU is in the observed post-ABL state. */
+	con_str("SECTION", "GPU L2");
+	gpu_l2_cycle();
+	pstore_save();
+#endif
 #if defined(GPU_CLK) && !defined(GPU_CLK_LEVEL)	/* level images: gpu_clk_handover() */
 	/* Opt-in (--gpu-clk, docs/research/27): ask the ACPM DVFS channel for the G3DL2 / G3D init rate (gpuclk.c), print the CMU words again;
 	 * refuses with zero writes unless the ACPM gates are set. Runs before the power cycle. A failure (review M2) skips the power cycle. */
@@ -2600,7 +2608,7 @@ static void delay_ms(unsigned ms)
 #if defined(TOUCH_PROBE) || defined(GPU_POWER) || defined(GPU_CLK) || defined(GPU_RAILS) \
 	|| defined(GPU_RAIL_ON) || defined(GPU_JOB) || defined(WLAN_RAILS) || defined(PMIC_SRC) \
 	|| defined(WLAN_LINK_RUN) || defined(SWEET_PROBE) \
-	|| defined(ACPM_RAILS_READ) || defined(PWRKEY_READ)
+	|| defined(ACPM_RAILS_READ) || defined(PWRKEY_READ) || defined(GPU_L2)
 uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) */
 {
 	return now();

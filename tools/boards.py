@@ -160,10 +160,11 @@ def _gpu_job_values():
             "MAGIC_LO": 0x4C494F53, "MAGIC_HI": 0x50495845}   # 0x504958454C494F53 = "PIXELIOS" read as 8 ASCII bytes big-endian
 
 
-# gs201 (cheetah): only the READ-ONLY --gpu-probe uses the gpu block (build.sh refuses every other --gpu-* flag on gs201). Exactly these keys, each pinned to its
+# gs201 (cheetah): the READ-ONLY --gpu-probe and the L2-only --gpu-l2 (shim/gpul2.c) use the gpu block (build.sh refuses every other --gpu-* flag on gs201). Exactly these keys, each pinned to its
 # source (soc/google/gs201/soc.json notes.gpu: captured DT pd-g3d@18061E00 / pd-embedded_g3d@18062000 / mali@28000000, flexpmu_cal_local_gs201.h:421-441).
 _GPU_PINS_GS201 = {"pmu_g3d_cfg": 0x18061E00, "pmu_g3d_stat": 0x18061E04, "pmu_emb_cfg": 0x18062000, "pmu_emb_stat": 0x18062004,
-                   "cmu_g3d": 0x27F00000, "mali": 0x28000000}
+                   "cmu_g3d": 0x27F00000, "mali": 0x28000000,
+                   "id_expect": 0xA8620004, "l2_present": 0x1}   # observed GPU_ID / L2_PRESENT (logs/cycle-20261121T110110Z.log); --gpu-l2 refuses otherwise
 
 
 def _gpu_check(g, soc="GS101"):
