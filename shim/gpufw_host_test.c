@@ -404,6 +404,19 @@ int main(void)
 		       w[4] == 0x0203000000000000ull && w[5] == 0x2400030000000211ull && w[6] == 0x0300000000FF0000ull && w[7] == 0x2F00000000000000ull);
 	}
 #endif
+#ifdef GPU_CS
+	{	/* the job ring = panthor prepare_job_instrs words with 96 registers (addr r92, val r94), 8 scoreboards */
+		uint64_t j[CS_JOB_WORDS];
+		cs_job(j, 96, 0x200000, 56, 0xFFFF00001000ull, 0, 8);
+		assert(j[0] == ((2ull << 56) | (94ull << 48)) && j[1] == ((36ull << 56) | (94ull << 40) | 0x233) && j[2] == ((1ull << 56) | (92ull << 48) | 0x200000));
+		assert(j[3] == ((2ull << 56) | (94ull << 48) | 56) && j[4] == ((3ull << 56) | (1 << 16)) && j[5] == ((32ull << 56) | (92ull << 40) | (94ull << 32)));
+		assert(j[6] == ((1ull << 56) | (92ull << 48) | 0xFFFF00001000ull) && j[7] == ((1ull << 56) | (94ull << 48) | 1) && j[8] == ((3ull << 56) | (0xFFull << 16)));
+		assert(j[9] == ((51ull << 56) | (92ull << 40) | (94ull << 32) | 1) && j[10] == (47ull << 56) && j[11] == 0 && j[15] == 0);
+		/* lock region: panthor examples (32 KiB minimum, naturally aligned power of two) */
+		assert(cs_lock_region(0x100000, 0x1000) == (0x100000 | 14) && cs_lock_region(0x100000, 0x10000) == (0x100000 | 15));
+		assert(cs_lock_region(0x1FF000, 0x2000) == (0x000000 | 21));
+	}
+#endif
 	/* iface >= 4.1: halt through GLB_STATE */
 	fake_reset();
 	fw_version = (int)CSF_VERSION(4, 1);

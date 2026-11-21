@@ -130,3 +130,63 @@ static inline void cs_program(uint64_t w[CS_PROG_WORDS])
 	w[6] = cs_wait(0xFF);
 	w[7] = cs_error_barrier();
 }
+
+/* ---- job ring (stage d1, XNU core): the per-job instruction sequence of panthor prepare_job_instrs (panthor_sched.c:3217-3270,
+ * profiling off): flush caches, CALL the user stream, then SYNC_ADD64 +1 on the queue's sync object, ERROR_BARRIER; padded with NOPs to
+ * 16 words (128 bytes, cache-line multiple). Registers: addr = cs_reg_count - 4 (CSF_UNPRESERVED_REG_COUNT, panthor_fw.c:217), val = addr + 2. */
+#define CS_JOB_WORDS	16u
+static inline uint64_t cs_call(unsigned addr_reg, unsigned size_reg)
+{
+	return (32ull << 56) | ((uint64_t)(addr_reg & 0xFFu) << 40) | ((uint64_t)(size_reg & 0xFFu) << 32);
+}
+static inline uint64_t cs_sync_add64(unsigned addr_reg, unsigned val_reg)	/* system scope, propagate error, no wait (panthor :3265-3267) */
+{
+	return (51ull << 56) | ((uint64_t)(addr_reg & 0xFFu) << 40) | ((uint64_t)(val_reg & 0xFFu) << 32) | 1u;
+}
+static inline void cs_job(uint64_t w[CS_JOB_WORDS], unsigned reg_count, uint64_t stream_va, uint32_t stream_bytes, uint64_t sync_va, uint32_t flush_id,
+			  uint32_t sb_count)
+{
+	unsigned a = reg_count - 4u, v = a + 2u;
+	uint32_t waitall = sb_count >= 16u ? 0xFFFFu : ((1u << sb_count) - 1u);
+
+	w[0] = cs_move32(v, flush_id);
+	w[1] = (36ull << 56) | ((uint64_t)v << 40) | 0x233u;	/* FLUSH_CACHE2 clean+inv L2/LSC, inv other, no wait, signal 0 */
+	w[2] = cs_move48(a, stream_va);
+	w[3] = cs_move32(v, stream_bytes);
+	w[4] = cs_wait(1);
+	w[5] = cs_call(a, v);
+	w[6] = cs_move48(a, sync_va);
+	w[7] = cs_move48(v, 1);
+	w[8] = cs_wait(waitall);
+	w[9] = cs_sync_add64(a, v);
+	w[10] = cs_error_barrier();
+	for (unsigned i = 11; i < CS_JOB_WORDS; i++)
+		w[i] = 0;	/* NOP */
+}
+
+/* user stream of the stage-d1 self-test: store value at va, wait, flush (no ERROR_BARRIER: the job ring ends with it) */
+#define CS_STREAM_WORDS	7u
+static inline void cs_store_stream(uint64_t w[CS_STREAM_WORDS], uint64_t va, uint32_t value)
+{
+	w[0] = cs_move48(0, va);
+	w[1] = cs_move32(2, value);
+	w[2] = cs_store_multiple(2, 0, 1, 0);
+	w[3] = cs_wait(0xFF);
+	w[4] = cs_move32(3, 0);
+	w[5] = cs_flush_cache2(1, 1, 2, 0, 3, 0);
+	w[6] = cs_wait(0xFF);
+}
+
+/* AS_LOCKADDR value for [start, start+size) (panthor pack_region_range, panthor_mmu.c:570-597; minimum 32 KiB, AS_LOCK_REGION_MIN_SIZE) */
+static inline uint64_t cs_lock_region(uint64_t start, uint64_t size)
+{
+	uint64_t end = start + size - 1, x = start ^ end;
+	unsigned fls = 0, width;
+
+	while (x) {
+		fls++;
+		x >>= 1;
+	}
+	width = (fls > 15u ? fls : 15u) - 1u;
+	return (start & ~((1ull << width) - 1ull)) | width;
+}
