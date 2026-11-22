@@ -1,8 +1,10 @@
 /*
  * wlanlink.c - the table-driven BCM4389 + PCIe1 power-up interpreter (W3a), see wlanlink.h. Freestanding, no static state (the table is const).
  *
- * Every value it uses comes from out/wlan_seq.h = soc/<vendor>/<soc>/wlan_seq.json (gs101; gs201 = cheetah, S00 to S27 only) (tools/gen_wlan_seq.py [--soc gs201], cites per row in the JSON). This file adds an INDEPENDENT allowlist (w32_allowed: blocks, offsets,
- * pin masks), so a corrupted table or index cannot write anywhere else, and the runtime rules:
+ * Every value it uses comes from out/wlan_seq.h = soc/<vendor>/<soc>/wlan_seq.json (gs101; gs201 =
+ * cheetah, S00 to S27 only) (tools/gen_wlan_seq.py [--soc gs201], cites per row in the JSON).
+ * This file adds an INDEPENDENT allowlist (w32_allowed: blocks, offsets, pin masks), so a corrupted
+ * table or index cannot write anywhere else, and the runtime rules:
  *  - a block (PMA, PCS, ELBI, IA, DBI, ATU, CFG) is touched only after its probe row (a fault-guarded READ) succeeded in this run (docs/research/29 section 14: first unreadable => stop);
  *  - rows are executed in table order, the run stops at the first failing row, the teardown always runs for the steps that were started;
  *  - delays are bounded (<= 250 ms), polls are bounded by count AND by the counter.
@@ -15,8 +17,10 @@
 #include "wlansmc.h"
 #include "wlanlink.h"
 
-/* Where WLAN_EN lives (generated board_config.h, soc.json "wlan"): gs101 has its own bank gpp14 (WLAN_GPP14 / WLAN_GPP14_EN_PIN); gs201 has WLAN_EN in the PERST bank gph2
- * (WLAN_GPH2_EN_PIN = 4: pcie,wlan-gpio = <&gph2 4 0x1>, gs201-common.dtsi:375), so its WLAN_EN rows are GPH2 rows and the GPH2 pin set of the allowlist grows by that one pin. */
+/* Where WLAN_EN lives (generated board_config.h, soc.json "wlan"): gs101 has its own bank gpp14
+ * (WLAN_GPP14 / WLAN_GPP14_EN_PIN); gs201 has WLAN_EN in the PERST bank gph2 (WLAN_GPH2_EN_PIN = 4:
+ * pcie,wlan-gpio = <&gph2 4 0x1>, gs201-common.dtsi:375), so its WLAN_EN rows are GPH2 rows and the
+ * GPH2 pin set of the allowlist grows by that one pin. */
 #if defined(WLAN_GPP14) && defined(WLAN_GPP14_EN_PIN) && !defined(WLAN_GPH2_EN_PIN)
 #define WLAN_EN_OWN_BANK	1
 #define WLAN_GPH2_EN_PINS	0u
@@ -25,8 +29,10 @@
 #define WLAN_GPH2_EN_PINS	(1u << (unsigned)WLAN_GPH2_EN_PIN)
 #endif
 
-#if (SOC_GS101 || SOC_GS201) && defined(WLAN_LINK_RUN) && defined(WLAN_EN_OWN_BANK) && defined(WLAN_GPH2) && defined(WLAN_PMA) && defined(WLAN_PCS) && defined(WLAN_ELBI) && defined(WLAN_IA) && defined(WLAN_DBI) && \
-	defined(WLAN_ATU) && defined(WLAN_CFG) && defined(WLAN_MEM) && defined(WLAN_PMU_ALIVE) && defined(WLAN_GPH2_PERST_PIN)
+#if (SOC_GS101 || SOC_GS201) && defined(WLAN_LINK_RUN) && defined(WLAN_EN_OWN_BANK) && \
+	defined(WLAN_GPH2) && defined(WLAN_PMA) && defined(WLAN_PCS) && defined(WLAN_ELBI) && \
+	defined(WLAN_IA) && defined(WLAN_DBI) && defined(WLAN_ATU) && defined(WLAN_CFG) && \
+	defined(WLAN_MEM) && defined(WLAN_PMU_ALIVE) && defined(WLAN_GPH2_PERST_PIN)
 
 #include "wlan_seq.h"
 
@@ -83,14 +89,15 @@ __attribute__((noipa)) static unsigned put_hex(char *dst, unsigned cap, unsigned
 	return pos;
 }
 
-static void emit(char *buf, unsigned pos)
+static void emit(char *buf, uint32_t pos)
 {
 	if (pos >= RAMLOG_LINE_MAX)
 		pos = RAMLOG_LINE_MAX - 1;
 	buf[pos] = 0;
 	con_str("WLAN", buf);
 #ifdef WLAN_LINK_SLOWLOG
-	wait_ticks(counter_freq() / 5);	/* diagnostic: let the USB console drain before the next bus access */
+	/* diagnostic: let the USB console drain before the next bus access */
+	wait_ticks(counter_freq() / 5);
 #endif
 }
 
@@ -150,7 +157,7 @@ static int get_row(unsigned idx, int tear, struct wlan_row *o)
 }
 
 /* ---- blocks ---- */
-static uintptr_t base_of(unsigned blk)
+static uintptr_t base_of(uint32_t blk)
 {
 #if WLAN_EN_OWN_BANK
 	if (blk == WLB_GPP14)
@@ -367,16 +374,21 @@ static int cfg_ok(uint32_t off, uint32_t old, uint32_t v, const struct w32_ctx *
 }
 
 /* v may differ from old only inside mask; pa must be inside one of the writable windows, with the per-block rules. c = the live state (ctx_read). */
-static int w32_allowed(uintptr_t pa, uint32_t mask, uint32_t old, uint32_t v, const struct w32_ctx *c)
+static int32_t w32_allowed(uintptr_t pa, uint32_t mask, uint32_t old, uint32_t v,
+	const struct w32_ctx *c)
 {
 	if (((old ^ v) & ~mask) != 0u)
 		return 0;
 #if WLAN_EN_OWN_BANK
 	if (pa >= WLAN_GPP14 && pa < WLAN_GPP14 + 0x18u)
-		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPP14), 1u << (unsigned)WLAN_GPP14_EN_PIN)) == 0u && mask != 0u;
+		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPP14),
+			1u << (uint32_t)WLAN_GPP14_EN_PIN)) == 0u && mask != 0u;
 #endif
-	if (pa >= WLAN_GPH2 && pa < WLAN_GPH2 + 0x18u)	/* PERST, CLKREQ (pin 1) and, on gs201 only, WLAN_EN (WLAN_GPH2_EN_PINS; 0 on gs101) */
-		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPH2), (1u << (unsigned)WLAN_GPH2_PERST_PIN) | 2u | WLAN_GPH2_EN_PINS)) == 0u && mask != 0u;
+	/* PERST, CLKREQ (pin 1) and, on gs201 only, WLAN_EN (WLAN_GPH2_EN_PINS; 0 on gs101) */
+	if (pa >= WLAN_GPH2 && pa < WLAN_GPH2 + 0x18u)
+		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPH2),
+			(1u << (uint32_t)WLAN_GPH2_PERST_PIN) | 2u | WLAN_GPH2_EN_PINS)) == 0u &&
+			mask != 0u;
 	if (pa >= WLAN_PMA && pa < WLAN_PMA + 0x2000u)
 		return !(pa & 3u);
 	if (pa >= WLAN_PCS && pa < WLAN_PCS + 0x1000u)
@@ -703,7 +715,9 @@ int wlan_link_release(struct wlan_hold *h)
 	return bad ? 1 : 0;
 }
 
-#else	/* not gs101/gs201 / --wlan-link not built: refuse, nothing written (the strings stay the gs101 ones: bluejay objects are byte-identical) */
+#else
+/* not gs101/gs201 / --wlan-link not built: refuse, nothing written (the strings stay the gs101
+ * ones: bluejay objects are byte-identical) */
 
 int wlan_link_run(void)
 {
