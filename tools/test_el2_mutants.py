@@ -51,7 +51,7 @@ MUTANTS = [
     ("h-srt31-writes", "shim/el2h.c", r"if \(d\.rt < 31\)", "if (d.rt <= 31)", "h", "SRT 31: the unused frame word x[31] must stay"),
     ("h-fault-keeps-value", "shim/el2h.c", r"uint64_t v = r\.fault \? 0 : \(uint32_t\)r\.val;", "uint64_t v = (uint32_t)r.val;", "h", "el2_ld32 fault = 1 with a nonzero val (0xDEAD)"),
     ("h-bound-not-set", "shim/el2h.c", r"bound = 1;", "bound = 0;", "h", "the 64th served read: el2_bound must be 1"),
-    ("h-class1-no-bound", "shim/el2h.c", r"\t\t\tbound = 1;\t\t\t\t/\* class 1", "\t\t\t(void)bound;\t\t\t\t/* class 1", "h", "class 1 (translation fault off target): el2_bound + kind 5 [review r1 F4]"),
+    ("h-class1-no-bound", "shim/el2h.c", "\t\t\tbound = 1;\n\t} else if ", "\t\t\t(void)bound;\n\t} else if ", "h", "class 1 (translation fault off target): el2_bound + kind 5 [review r1 F4]"),
     ("h-nisv-returns", "shim/el2h.c", r"kind == EL2_K_GAP_EC \|\| kind == EL2_K_NISV\) \{", "kind == EL2_K_GAP_EC) {", "h", "ISV = 0 on a trap target: VM must be cleared"),
     # hvc report (SPEC 3.4 (b) items 3-4)
     ("report-imm-removed", "shim/el2.c", r" && \(esr & 0xFFFFu\) == EL2_HVC_IMM_REPORT", "", "c", "ESR_HVC(0x5346) with x0 = the function id"),

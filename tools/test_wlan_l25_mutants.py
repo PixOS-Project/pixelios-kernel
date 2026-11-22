@@ -30,7 +30,7 @@ MUTANTS = [
     ("M1 mac", "mac-mismatch-unchecked", "if (!swl25_zero(want, 6u) && memcmp(want, mac, 6) != 0) {", "if (0) {"),
     ("M1 mac", "mac-valid-unchecked", "if (swl25_zero(mac, 6u) || (mac[0] & 1u) != 0u) {", "if (0) {"),
     ("M1 mac", "mac-used-from-cfg", "swdp_net_init(&h->net, mac, c->ip, c->gw);", "swdp_net_init(&h->net, c->mac, c->ip, c->gw);"),
-    ("M1 mac", "mac-ctx-from-cfg", "swj_ctx_init_ex(&h->sup, c->pmk, mac, c->bssid", "swj_ctx_init_ex(&h->sup, c->pmk, c->mac, c->bssid"),
+    ("M1 mac", "mac-ctx-from-cfg", "swj_ctx_init_ex(&h->sup, c->pmk, mac, aa,", "swj_ctx_init_ex(&h->sup, c->pmk, c->mac, aa,"),
     ("M1 mac", "mac-get-is-a-set", "SWD4B_WLC_GET_VAR, \"WLC_GET_VAR cur_etheraddr\"", "SWD4B_WLC_SET_VAR, \"WLC_GET_VAR cur_etheraddr\""),
     ("E2 overlap", "overlap-check-dropped", "(d < x->in.blk + x->in.blk_len && d + x->in.data_len > x->in.blk)", "0"),
     ("E2 no block", "no-block-check-dropped", "if (d == 0u || x->in.data_len == 0u) {", "if (0) {"),
