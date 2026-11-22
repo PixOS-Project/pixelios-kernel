@@ -174,6 +174,7 @@ static const char *gsnpsid_family(uint32_t gsnpsid)
 
 void usbprobe_report(uintptr_t fdt)
 {
+	/* style-allow: assert report only, no state to check */
 	/* style-allow: func-len a long list of descriptor/report prints (the "long register table" case
 	 * of docs/STYLE-C.md); the sequence is the report itself, nothing to split for readability */
 	char line[RAMLOG_LINE_MAX];

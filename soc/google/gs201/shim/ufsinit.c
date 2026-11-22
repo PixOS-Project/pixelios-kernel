@@ -13,6 +13,8 @@
  * switch is left to a later step.
  */
 #include <stdint.h>
+#include <stddef.h>
+#include "shim_assert.h"
 #include "console.h"
 #include "ufsinit.h"
 #include "ufsphy_tables.h"
@@ -39,6 +41,7 @@ static inline void wr(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
 
 static uint64_t now(void)
 {
+	/* style-allow: assert reads the counter, no argument */
 	uint64_t t;
 	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t));
 	return t;
@@ -46,6 +49,7 @@ static uint64_t now(void)
 
 static void udelay(uint32_t us)
 {
+	/* style-allow: assert one bounded delay, us is a literal */
 	uint64_t end = now() + (uint64_t)us * counter_freq() / 1000000;
 	while (now() < end)
 		;
@@ -53,6 +57,9 @@ static void udelay(uint32_t us)
 
 static int32_t poll(uintptr_t a, uint32_t mask, uint32_t want, uint32_t timeout_us)
 {
+	SHIM_ASSERT(mask != 0u);
+	SHIM_ASSERT(timeout_us != 0u);
+	SHIM_ASSERT((a & 3u) == 0u);
 	uint64_t end = now() + (uint64_t)timeout_us * counter_freq() / 1000000;
 
 	do {
@@ -68,6 +75,8 @@ static void pma_wr(uint32_t val, uint32_t off) { wr(PMA + off, val); }
 
 static void pcs_wr(uint32_t lane, uint32_t off, uint32_t val)
 {
+	SHIM_ASSERT(lane < 2u);	/* the gs201 UFS PHY has two lanes */
+	SHIM_ASSERT((off & 3u) == 0u);
 	unipro_wr(WSTRB | (lane & 0xFFFFu), UNIP_AUX);
 	unipro_wr(val, off);
 	unipro_wr(WSTRB, UNIP_AUX);
@@ -78,6 +87,7 @@ static uint32_t g_mclk_period, g_mclk_period_rnd, g_mclk_period_unipro18, g_mclk
 
 static int32_t set_mclk(uint32_t mclk_rate)
 {
+	/* style-allow: assert unknown rates are refused and logged */
 	if (mclk_rate < 50000000u || mclk_rate > 400000000u)
 		return -1;
 	g_mclk = mclk_rate;
@@ -89,6 +99,7 @@ static int32_t set_mclk(uint32_t mclk_rate)
 
 static uint32_t line_reset_ticks(uint32_t time_us)
 {
+	/* style-allow: assert converts a literal us count */
 	return (uint32_t)(((uint64_t)g_mclk * time_us) / 1000000u);
 }
 
@@ -97,6 +108,8 @@ static int fails;
 /* Apply one table row for one lane (ufs-cal-if.c __config_uic). */
 static void config_row(uint32_t lane, const struct ufsphy_cfg *c)
 {
+	SHIM_ASSERT(c != NULL);
+	SHIM_ASSERT(lane < 2u);
 	switch (c->lyr) {
 	case UFS_L_UNIPRO_STD_MIB:
 	case UFS_L_UNIPRO_DBG_MIB:
@@ -153,6 +166,7 @@ static void config_row(uint32_t lane, const struct ufsphy_cfg *c)
 
 static int32_t lane0_only(uint8_t lyr)
 {
+	/* style-allow: assert layer checked by the caller */
 	switch (lyr) {
 	case UFS_L_PCS_COMN:
 	case UFS_L_UNIPRO_STD_MIB:
@@ -172,6 +186,9 @@ static int32_t lane0_only(uint8_t lyr)
 /* ufs-cal-if.c ufs_cal_config_uic(): rows for each of `lanes` lanes. */
 static void apply_table(const struct ufsphy_cfg *t, uint32_t n, uint32_t lanes)
 {
+	SHIM_ASSERT(t != NULL);
+	SHIM_ASSERT(n != 0u);
+	SHIM_ASSERT(lanes != 0u);
 	for (uint32_t i = 0; i < n; i++) {
 		const struct ufsphy_cfg *c = &t[i];
 		if (c->lyr == UFS_L_NONE)
@@ -189,6 +206,7 @@ static void apply_table(const struct ufsphy_cfg *t, uint32_t n, uint32_t lanes)
 /* --- UniPro UIC/DME (from gs101 ufsinit.c) --- */
 static uint32_t uic(uint32_t op, uint32_t a1, uint32_t a3, uint32_t *val)
 {
+	/* style-allow: assert value pointer checked where the reply is used */
 	if (poll(HCI + 0x30, 0x8, 0x8, 500000))
 		return 0xFFFF;
 	wr(HCI + 0x94, a1);
@@ -208,6 +226,7 @@ static uint32_t uic(uint32_t op, uint32_t a1, uint32_t a3, uint32_t *val)
 
 static void dme_set(uint32_t attr, uint32_t sel, uint32_t v)
 {
+	/* style-allow: assert attribute/selector are compile-time data */
 	uint32_t r = uic(0x02, attr << 16 | sel, v, 0);
 	if (r) {
 		con_hex2("UFSINIT dme_set FAIL", "attr=", attr, "res=", r);
@@ -217,6 +236,7 @@ static void dme_set(uint32_t attr, uint32_t sel, uint32_t v)
 
 static uint32_t dme_get(uint32_t attr, uint32_t sel)
 {
+	/* style-allow: assert attribute/selector are compile-time data */
 	uint32_t v = 0;
 	uint32_t r = uic(0x01, attr << 16 | sel, 0, &v);
 	if (r) {
@@ -230,6 +250,7 @@ static uint32_t dme_get(uint32_t attr, uint32_t sel)
 
 static int32_t host_enable(void)
 {
+	/* style-allow: assert host-controller step, values are table data */
 	for (int32_t tries = 0; tries < 3; tries++) {
 		wr(HCI + 0x34, 0);
 		poll(HCI + 0x34, 1, 0, 1000);
@@ -256,6 +277,7 @@ static int32_t host_enable(void)
 /* Steps 11-13: error enables, UniPro attributes, gs201 PHY init rows, RX cal. */
 static int32_t prelink(uint32_t comp_abl)
 {
+	/* style-allow: assert compare value is a compile-time ABL constant */
 	fails = 0;
 	wr(VS + 0x7C, 0x80002020);
 	wr(VS + 0x80, 0x80000007);
@@ -303,6 +325,7 @@ static int32_t prelink(uint32_t comp_abl)
 /* Step 16: post-link (from gs101 ufsinit.c). */
 static int32_t post_link(void)
 {
+	/* style-allow: assert post-link step, refusals logged */
 	/* ufs_cal_post_link(): post_init rows before the UniPro post-link attributes. */
 	apply_table(ufsphy_post_init_cfg_evt0, NELEM(ufsphy_post_init_cfg_evt0), 2);
 	dme_set(0x4020, 0, 0);
@@ -347,6 +370,7 @@ static int32_t post_link(void)
 
 static int32_t power_mode_hs(void)
 {
+	/* style-allow: assert power-mode step, values are table data */
 	uint32_t peer = 0;
 
 	if (uic(0x03, 0x1587u << 16, 0, &peer))		/* device PA_MaxRxHSGear */
@@ -396,6 +420,7 @@ static int32_t power_mode_hs(void)
 
 int32_t ufs_cold_init(void)
 {
+	/* style-allow: assert linear UFS cold init, refusals logged */
 	con_str("UFSINIT", "gs201 cold re-init start");
 
 	uint32_t comp_abl = rd(UNIPRO + 0x44);

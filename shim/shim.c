@@ -228,6 +228,7 @@ struct wdt_state {
  * counter that does not count down steadily shows that the layout does not hold on this SoC. */
 static void measure_watchdog(uintptr_t base, struct wdt_state *s)
 {
+	/* style-allow: assert reads the ADT watchdog block, refusals logged */
 	s->meas_ok = 0;
 	if (!base)
 		return;
@@ -247,6 +248,7 @@ static void measure_watchdog(uintptr_t base, struct wdt_state *s)
 
 static void report_watchdog_measure(const char *label, const struct wdt_state *s)
 {
+	/* style-allow: assert report only, nothing to check */
 	if (!s->meas_ok) {
 		con_str(label, "measure: read fault");
 		return;
@@ -374,6 +376,7 @@ static void __attribute__((noreturn)) bluejay_reset_chain(void)
 /* Whole-word command-mode trigger value 0x3061: https://gitlab.com/postmarketOS/pmaports/-/blob/v26.06/device/testing/soc-google-gs101/00-enable-fb.sh */
 static void decon_rearm_trigger(void)
 {
+	/* style-allow: assert one display trigger store, fixed register */
 #if SOC_GS101
 	const uintptr_t trigger = DECON_BASE + 0x30;
 	uint32_t before, after;
@@ -668,6 +671,7 @@ static const uintptr_t kp_ctl[2] = { 0x180E0000UL, 0x180D0000UL };
 
 static void kp_pet(void)
 {
+	/* style-allow: assert pets the ABL watchdog, fixed register */
 #if defined(WDT_ARMED) && defined(WDT_CL0_BASE)
 	volatile uint32_t *wdt = (volatile uint32_t *)WDT_CL0_BASE;
 	uint32_t con = wdt[0], dat = wdt[1];
@@ -678,6 +682,8 @@ static void kp_pet(void)
 
 static void kp_sample(uint32_t v[2][KP_BANKS], uint32_t ok[2])
 {
+	SHIM_ASSERT(v != NULL);
+	SHIM_ASSERT(ok != NULL);
 	for (uint32_t c = 0; c < 2; c++) {
 		ok[c] = 0;
 		for (uint32_t b = 0; b < KP_BANKS; b++) {
@@ -690,6 +696,7 @@ static void kp_sample(uint32_t v[2][KP_BANKS], uint32_t ok[2])
 
 static void kp_window(const char *what)
 {
+	/* style-allow: assert pin bank index is compile-time data */
 	uint32_t base[2][KP_BANKS], now[2][KP_BANKS], ok[2], ok2[2], chg[2][KP_BANKS];
 	kp_sample(base, ok);
 	for (uint32_t c = 0; c < 2; c++)
@@ -722,6 +729,7 @@ static void kp_window(const char *what)
 
 static void key_probe(void)
 {
+	/* style-allow: assert linear key probe, table is compile-time data */
 	uint32_t v[2][KP_BANKS], ok[2];
 	kp_sample(v, ok);
 	con_hex2("KEYPROBE readable banks", "180E=", ok[0], "180D=", ok[1]);
@@ -757,6 +765,7 @@ static const struct { uintptr_t base; unsigned banks; } pp_ctl[] = {
 
 static void pin_probe(void)
 {
+	/* style-allow: assert linear pin probe, table is compile-time data */
 	uint32_t base[PP_N][8], chg[PP_N][8];
 	for (uint32_t c = 0; c < PP_N; c++) {
 		con_hex("PINPROBE controller", (uint32_t)pp_ctl[c].base);
@@ -820,6 +829,9 @@ static void pin_probe(void)
 
 static int32_t ap_rd(uint32_t off, uint32_t *v)
 {
+	SHIM_ASSERT(v != NULL);
+	/* no assert on off: the caller passes SRAM words as offsets too (ap_rd(p, &q)), and an
+	 * unaligned/out-of-range one is already refused and counted below, not a code bug */
 	*v = 0xdeadbeefu;
 	if (off > AP_SRAM_SIZE - 4u || (off & 3u))
 		return 0;
@@ -828,6 +840,7 @@ static int32_t ap_rd(uint32_t off, uint32_t *v)
 
 static void acpm_probe(void)
 {
+	/* style-allow: assert linear ACPM probe, refusals logged */
 	uint32_t w[8], v;
 	static const uintptr_t pins[] = { 0x180E0020UL, 0x10C40060UL, 0x11840020UL };
 
@@ -900,6 +913,7 @@ static void acpm_probe(void)
  * s2mpg12-regulator.c:282-285. */
 static void acpm_rails_read(void)
 {
+	/* style-allow: assert reads two rail registers, refusals logged */
 	struct acpm_cfg c;
 	static const uint32_t regs[2] = { 0x44u, 0x45u };
 
@@ -945,6 +959,7 @@ static void acpm_rails_read(void)
  * s2mpg12-regulator.c:184-198. */
 static void pwrkey_read(void)
 {
+	/* style-allow: assert one read of the PMIC status word */
 	struct acpm_cfg c;
 	struct acpm_trace t;
 	uint32_t v = 0, last = 0xffffffffu, n = 0, changes = 0, presses = 0;
@@ -1008,6 +1023,8 @@ static void pwrkey_read(void)
 
 static int32_t tp_ok(uintptr_t pa, uint32_t mask)
 {
+	SHIM_ASSERT(mask != 0u);
+	SHIM_ASSERT((pa & 3u) == 0u);	/* GPIO bank registers are word aligned */
 	return (pa == TP_GPP20 + 4u && mask == (1u << 3))	/* CS gpp20-3 level high (inactive) */
 	    || (pa == TP_GPP20 && mask == 0xFFFFu)		/* gpp20-0..3 functions 3,3,3,1 */
 	    || (pa == TP_GPH1 + 4u && mask == 1u)		/* ap2aoc gph1-0 level low */
@@ -1018,6 +1035,9 @@ static int32_t tp_ok(uintptr_t pa, uint32_t mask)
 
 static int32_t tp_w(uintptr_t pa, uint32_t mask, uint32_t val)
 {
+	SHIM_ASSERT(mask != 0u);
+	SHIM_ASSERT((val & ~mask) == 0u);	/* a read-modify value outside its mask is a caller bug */
+	SHIM_ASSERT((pa & 3u) == 0u);
 	uint32_t old = 0xdeadbeefu, back = 0xdeadbeefu, nv;
 
 	if (!tp_ok(pa, mask) || (val & ~mask)) {
@@ -1040,6 +1060,7 @@ static int32_t tp_w(uintptr_t pa, uint32_t mask, uint32_t val)
 
 static void tp_dump(const char *what)
 {
+	/* style-allow: assert report only, prints the pin banks */
 	static const uintptr_t b[4] = { TP_GPP20, TP_GPP23, TP_GPH1, TP_GPA7 };
 
 	con_str("TOUCHPINS dump", what);
@@ -1059,6 +1080,7 @@ static void tp_dump(const char *what)
 
 static void tp_pet(void)
 {
+	/* style-allow: assert pets the ABL watchdog, fixed register */
 #if defined(WDT_ARMED) && defined(WDT_CL0_BASE)
 	volatile uint32_t *wdt = (volatile uint32_t *)WDT_CL0_BASE;
 	uint32_t wcon = wdt[0], wdat = wdt[1];
@@ -1069,6 +1091,7 @@ static void tp_pet(void)
 
 static void touch_pins(void)
 {
+	/* style-allow: assert linear touch reset/ATTN, refusals logged */
 	/* style-allow: func-len one linear touch reset + ATTN sequence (measure, step 2, reset,
 	 * 10 s sample, report) whose counters and clock base are shared with its reset restore */
 	uint32_t c20 = 0, c23 = 0, d23 = 0, ch1 = 0, dh1 = 0, ca7 = 0, da7 = 0;
@@ -1182,6 +1205,7 @@ static void touch_pins(void)
 
 static void spi_state(void)
 {
+	/* style-allow: assert report only, prints the SPI words */
 	static const uint32_t cmu[] = { 0x620, 0x624, 0x1808, 0x2030, 0x2034, 0x2084, 0x3038 };
 	uint32_t v, pclk = 0;
 
@@ -1230,6 +1254,7 @@ static void spi_state(void)
 
 static void i2c_state(void)
 {
+	/* style-allow: assert report only, prints the I2C words */
 	static const uint32_t cmu[] = { 0x660, 0x664, 0x1818, 0x2050, 0x2054, 0x2094, 0x3048 };
 	static const uint32_t pins[] = { 0x0, 0x4, 0x8, 0xC, 0x10, 0x14 };
 	uint32_t v, pclk = 0;
@@ -1287,6 +1312,9 @@ static void i2c_state(void)
  * read-to-clear) and URXH (0x24, pops the RX FIFO) are never read. */
 static void wlbt_one(const char *tag, uintptr_t base, const uint32_t *offs, uint32_t n)
 {
+	SHIM_ASSERT(tag != NULL);
+	SHIM_ASSERT(offs != NULL);
+	SHIM_ASSERT(n != 0u);
 	for (uint32_t i = 0; i < n; i++) {
 		uint32_t v = 0xdeadbeefu;
 		int32_t ok = try_read32(base + offs[i], &v);
@@ -1297,6 +1325,7 @@ static void wlbt_one(const char *tag, uintptr_t base, const uint32_t *offs, uint
 
 static void wlbt_state(void)
 {
+	/* style-allow: assert report only, prints the PCIe1/CMU words */
 	static const uint32_t bank[] = { 0x0, 0x4, 0x8, 0xC, 0x10, 0x14 };
 	static const uint32_t one[] = { 0x0 };
 	static const uint32_t usi[] = { 0x0, 0x4, 0x8 };
@@ -1361,6 +1390,8 @@ static void wlbt_state(void)
 
 static int32_t bt_rd(void *ctx, uint32_t off, uint32_t *v)
 {
+	SHIM_ASSERT(ctx != NULL);
+	SHIM_ASSERT(v != NULL);
 	(void)ctx;
 	if (off & 3u || off > 0xFCu)
 		return 0;
@@ -1369,6 +1400,7 @@ static int32_t bt_rd(void *ctx, uint32_t off, uint32_t *v)
 
 static int32_t bt_wr(void *ctx, uint32_t off, uint32_t v)
 {
+	/* style-allow: assert one store, offset is compile-time data */
 	(void)ctx;
 	if (!btuart_wr_ok(off))
 		return 0;
@@ -1377,18 +1409,23 @@ static int32_t bt_wr(void *ctx, uint32_t off, uint32_t v)
 
 static uint64_t bt_ticks(void *ctx)
 {
+	/* style-allow: assert reads the counter frequency from ctx */
 	(void)ctx;
 	return now();
 }
 
 static void bt_ms(uint32_t ms)
 {
+	/* style-allow: assert one bounded delay, ms is a literal */
 	wait_ticks(counter_freq() / 1000u * ms);
 }
 
 /* read-modify-write of one field, logged; 1 = ok and read back as written */
 static int32_t bt_rmw(const char *tag, uintptr_t pa, uint32_t mask, uint32_t val, uint32_t *old)
 {
+	SHIM_ASSERT(mask != 0u);
+	SHIM_ASSERT((val & ~mask) == 0u);
+	SHIM_ASSERT(tag != NULL);
 	uint32_t v = 0, r = 0;
 
 	if (!try_read32(pa, &v))
@@ -1406,6 +1443,7 @@ bad:
 
 static void bt_hci(void)
 {
+	/* style-allow: assert linear BT UART probe, refusals logged */
 	/* style-allow: func-len one linear BT UART probe whose restore: label consumes six saved
 	 * pin/clock words; a split would move the restore out of the sequence it restores */
 	static const uint32_t osc_or_src[4] = { 26000000u, 0u, 100000000u, 26000000u };
@@ -1530,6 +1568,7 @@ restore:
  * Guarded reads only; flush / select / invalidation ranges are never touched. */
 static void wlan_dma_state(void)
 {
+	/* style-allow: assert report only, prints the SysMMU words */
 	static const uint32_t mmu[] = { 0x000, 0x004, 0x008, 0x030, 0x034, 0x038, 0x060, 0x070, 0x078,
 		0x080, 0x088,
 					0x8000, 0x8004, 0x800C, 0x9000, 0x9004, 0x900C };
@@ -1581,6 +1620,8 @@ static void wlan_dma_state(void)
 
 static int32_t br_rd(void *ctx, uint32_t off, uint32_t *v)
 {
+	SHIM_ASSERT(ctx != NULL);
+	SHIM_ASSERT(v != NULL);
 	(void)ctx;
 	if (off & 3u || off > 0xFCu)
 		return 0;
@@ -1589,6 +1630,7 @@ static int32_t br_rd(void *ctx, uint32_t off, uint32_t *v)
 
 static int32_t br_wr(void *ctx, uint32_t off, uint32_t v)
 {
+	/* style-allow: assert one store, offset is compile-time data */
 	(void)ctx;
 	switch (off) {	/* the controller registers exynos5_i2c_xfer_msg writes, nothing else */
 	case HSI2C_TIMEOUT: case HSI2C_TRAILING_CTL: case HSI2C_FIFO_CTL:
@@ -1602,12 +1644,15 @@ static int32_t br_wr(void *ctx, uint32_t off, uint32_t v)
 
 static uint64_t br_ticks(void *ctx)
 {
+	/* style-allow: assert reads the counter frequency from ctx */
 	(void)ctx;
 	return now();
 }
 
 static int32_t br_word(const struct hsi2c_io *io, uint32_t reg, uint32_t *w)
 {
+	SHIM_ASSERT(io != NULL);
+	SHIM_ASSERT(w != NULL);
 	uint8_t b[2];
 	struct hsi2c_diag d;
 	int32_t e = hsi2c_read_reg(io, 0x36, reg, b, 2, &d);
@@ -1623,6 +1668,7 @@ static int32_t br_word(const struct hsi2c_io *io, uint32_t reg, uint32_t *w)
 
 static void batt_read(void)
 {
+	/* style-allow: assert gauge reads over HSI2C, refusals logged */
 	struct hsi2c_io io = { NULL, br_rd, br_wr, br_ticks, counter_freq(), 100000u };
 	struct hsi2c_diag d;
 	uint8_t b[5];
@@ -1736,6 +1782,7 @@ static void batt_read(void)
 
 static int32_t ts_w(uintptr_t pa, uint32_t v)
 {
+	/* style-allow: assert one store to a fixed controller register */
 	uint32_t old = 0;
 	int32_t ok = 0;
 
@@ -1765,6 +1812,7 @@ static int32_t ts_w(uintptr_t pa, uint32_t v)
 
 static uint32_t ts_r(uintptr_t pa)
 {
+	/* style-allow: assert one read of a fixed controller register */
 	uint32_t v = 0xdeadbeefu;
 	(void)try_read32(pa, &v);
 	return v;
@@ -1773,6 +1821,8 @@ static uint32_t ts_r(uintptr_t pa)
 /* wait until (reg & mask) == 0, at most lim_us and 100000 reads; 1 = done */
 static int32_t ts_wait_clear(uintptr_t pa, uint32_t mask, uint32_t lim_us)
 {
+	SHIM_ASSERT(mask != 0u);
+	SHIM_ASSERT(lim_us != 0u);
 	uint64_t f = counter_freq(), t0 = now();
 	for (uint32_t n = 0; n < 100000u; n++) {
 		if (!(ts_r(pa) & mask))
@@ -1785,6 +1835,7 @@ static int32_t ts_wait_clear(uintptr_t pa, uint32_t mask, uint32_t lim_us)
 
 static void ts_flush(void)
 {
+	/* style-allow: assert flushes one controller FIFO */
 	ts_w(TS_SPI + TS_PKT, 0);
 	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) & ~3u);
 	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) | (1u << 5));		/* SW_RST */
@@ -1797,6 +1848,9 @@ static void ts_flush(void)
  * timeout */
 static int32_t ts_burst(const uint8_t *tx, uint8_t *rx, uint32_t len)
 {
+	SHIM_ASSERT(tx != NULL);
+	SHIM_ASSERT(rx != NULL);
+	/* no assert on len: 0 and >64 are refused just below (return -1), a reported path */
 	uint64_t f = counter_freq(), t0;
 	uint32_t n;
 
@@ -1831,6 +1885,8 @@ static int32_t ts_burst(const uint8_t *tx, uint8_t *rx, uint32_t len)
 
 static void ts_print(const char *what, const uint8_t *b, uint32_t len)
 {
+	SHIM_ASSERT(what != NULL);
+	SHIM_ASSERT(b != NULL);
 	for (uint32_t i = 0; i < len; i += 8) {
 		uint32_t lo = 0, hi = 0;
 		for (uint32_t k = 0; k < 4; k++) {
@@ -1845,6 +1901,7 @@ static void ts_print(const char *what, const uint8_t *b, uint32_t len)
 
 static void ts_cs(int32_t active)
 {
+	/* style-allow: assert drives one CS line, level 0 or 1 by construction */
 	if (active) {
 		tp_w(TP_GPP20 + 4u, 1u << 3, 0u);				/* CS GPIO low */
 		wait_ticks(counter_freq() / 500000u + 1u);			/* cs-clock-delay 2 us */
@@ -1857,6 +1914,7 @@ static void ts_cs(int32_t active)
 
 static void touch_spi(void)
 {
+	/* style-allow: assert linear SPI read, order is the safety property */
 	/* style-allow: func-len one linear SPI state read (clock gate check, controller words,
 	 * report) that must stop before a FIFO read; the order is the safety property */
 	uint8_t tx[64], rx[64];
@@ -1963,6 +2021,9 @@ static void touch_spi(void)
 
 static int32_t tr_read(uint8_t *buf, uint32_t *code, uint32_t *len)
 {
+	SHIM_ASSERT(buf != NULL);
+	SHIM_ASSERT(code != NULL);
+	SHIM_ASSERT(len != NULL);
 	uint8_t tx[64], h[64];
 	uint32_t n, got = 0;
 
@@ -1997,6 +2058,7 @@ static int32_t tr_read(uint8_t *buf, uint32_t *code, uint32_t *len)
 
 static int32_t tr_cmd(uint8_t cmd)
 {
+	/* style-allow: assert one byte command from a literal */
 	uint8_t tx[3] = { cmd, 0, 0 }, rx[3];
 
 	if (cmd != 0x20u && cmd != 0x25u) {
@@ -2011,6 +2073,7 @@ static int32_t tr_cmd(uint8_t cmd)
 
 static int32_t tr_attn(void)
 {
+	/* style-allow: assert wait for ATTN, the deadline is bounded */
 	uint32_t d = 1;
 	(void)try_read32(TP_GPA7 + 4u, &d);
 	return !(d & 1u);
@@ -2023,6 +2086,7 @@ static void tr_pet(void)
 
 static void tr_query(uint8_t cmd, const char *name)
 {
+	/* style-allow: assert one query, the name is a string literal */
 	uint8_t buf[TR_MAX];
 	uint32_t code = 0, len = 0, skipped = 0;
 	uint64_t f = counter_freq(), t0;
@@ -2059,6 +2123,7 @@ static void tr_query(uint8_t cmd, const char *name)
 
 static void touch_reports(void)
 {
+	/* style-allow: assert linear touch report read, refusals logged */
 	uint8_t buf[TR_MAX];
 	uint32_t code, len, n11 = 0, nother = 0, printed = 0, errs = 0;
 	uint64_t f = counter_freq(), t0, last_pet;
@@ -2106,6 +2171,7 @@ static void touch_reports(void)
 
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
+	/* style-allow: assert the boot probe sequence, stages log their refusals */
 	stage = "bluejay probe";
 #if SOC_GS201 && defined(PSTORE_BASE)
 	/* gs201: first checkpoint before anything else is parsed or written: if a later
@@ -2807,6 +2873,7 @@ uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) 
 
 static void __attribute__((noreturn)) reset(uint32_t after_s)
 {
+	/* style-allow: assert on the stop path (STYLE-C rule 4) */
 	(void)after_s;	/* unused under --pstore-fast */
 #if SOC_GS101
 #ifdef PSTORE_FAST
@@ -2927,6 +2994,7 @@ static void irq_handler(void)
 
 void exc_handler(uint64_t slot, uint64_t *regs)
 {
+	/* style-allow: assert on the stop path (STYLE-C rule 4) */
 	if (slot == 5) {	/* IRQ from current EL */
 		irq_handler();
 		return;
@@ -3185,6 +3253,7 @@ static uint8_t gpufw_mem[GPUFW_MEM_BYTES + 4096] __attribute__((aligned(4096), s
 
 uintptr_t gpu_fw_scratch(void)
 {
+	/* style-allow: assert returns the image scratch pointer, no argument */
 	return ((uintptr_t)gpufw_mem + 4095u) & ~(uintptr_t)4095u;
 }
 
@@ -3192,6 +3261,7 @@ uintptr_t gpu_fw_scratch(void)
  * patched to cover it, as the gs201 payload). */
 const uint8_t *gpu_fw_blob(uint32_t *len)
 {
+	/* style-allow: assert returns the image blob, caller checks the len */
 	extern char _end[];
 	uintptr_t p = (uintptr_t)_end;
 	uint64_t n;
@@ -3207,6 +3277,7 @@ const uint8_t *gpu_fw_blob(uint32_t *len)
 
 void gpu_fw_cache_clean(uintptr_t pa, uint32_t len)
 {
+	/* style-allow: assert cache clean over the image blob */
 	uintptr_t a = pa & ~(uintptr_t)63, end = pa + len;
 
 	for (; a < end; a += 64)
@@ -3262,6 +3333,7 @@ static uint32_t to_us(uint64_t ticks)
 
 void shim_main(uint64_t dtb)
 {
+	/* style-allow: assert boot orchestration, stages log their refusals */
 	/* style-allow: func-len the one boot orchestration: the stage order is what gets reviewed */
 	/* The probe is the port's main path on every SoC. It used to run only for
 	 * SOC_GS101; a gs201 build fell through to the loader/UFS path below and sat

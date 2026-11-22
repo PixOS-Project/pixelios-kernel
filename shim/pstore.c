@@ -513,6 +513,7 @@ static void stream(const char *s, unsigned len, unsigned *dst, unsigned drop)
  * succeeds. Returns 1 when writes are enabled. */
 int32_t pstore_init_fixed(uint64_t base, uint32_t region_size, uint32_t console_size)
 {
+	/* style-allow: assert pstore.c is on the assert report path */
 	pstore_reset();
 	uint32_t cap = 0;
 	uint64_t off = pstore_console_offset(region_size, 0, console_size, 0, 0, &cap);

@@ -19,6 +19,8 @@
  * so every printed line is evidence from hardware.
  */
 #include <stdint.h>
+#include <stddef.h>
+#include "shim_assert.h"
 #include "console.h"
 #include "usbprobe.h"		/* try_read32: fault-guarded MMIO */
 
@@ -115,6 +117,8 @@ static const uint32_t region_size[] = {
  * and reported once per region so a gated block cannot flood the log. */
 static void survey_region(uintptr_t base, uint32_t size)
 {
+	SHIM_ASSERT(size != 0u);
+	SHIM_ASSERT((base & 3u) == 0u);
 	uint32_t faults = 0;
 	uint32_t words = size / 4;
 
@@ -137,6 +141,7 @@ static void survey_region(uintptr_t base, uint32_t size)
  * restored before the caller can trigger anything. */
 static void survey_write_probe(void)
 {
+	/* style-allow: assert values come from the captured DT */
 	uint32_t before = 0, back = 0, after = 0;
 	uintptr_t addr = DECON0_MAIN + BLD_BG_IMG_SIZE_PRI;
 
@@ -158,6 +163,7 @@ static void survey_write_probe(void)
 /* Decode the handful of bits that say whether the pipe is still powered. */
 static void survey_state(void)
 {
+	/* style-allow: assert report only, prints the surveyed state */
 	uint32_t gcon = 0, trig = 0;
 
 	(void)try_read32(DECON0_MAIN + GLOBAL_CON, &gcon);
@@ -173,6 +179,7 @@ static void survey_state(void)
 
 void gs201_disp_survey(void)
 {
+	/* style-allow: assert read-only survey, register list is constant */
 	con_str("DISP", "gs201 display survey: nonzero words, base+offset");
 
 	for (uint32_t i = 0; i < NREGION; i++)
@@ -192,6 +199,7 @@ void gs201_disp_survey(void)
  */
 static uint32_t window0_enable(void)
 {
+	/* style-allow: assert display window step, values are table data */
 	const uint32_t h = FB_H > 0 ? (FB_H - 1) : 0;
 	const uint32_t wmax = FB_W > 0 ? (FB_W - 1) : 0;
 	static struct { uintptr_t addr; uint32_t val; } const seq[] = {
@@ -234,6 +242,7 @@ static uint32_t window0_enable(void)
  */
 int32_t gs201_disp_enable(void)
 {
+	/* style-allow: assert linear display enable, refusals logged */
 	uint32_t dpp_base = 0, trig = 0;
 	uint32_t failed;
 

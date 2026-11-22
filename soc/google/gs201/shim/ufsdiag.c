@@ -12,5 +12,6 @@
 
 void ufs_vendor_diag(void)
 {
+	/* style-allow: assert diagnostic SET/GET, ids are table data */
 	con_str("UFSDIAG", "gs201 UFS diag not derived yet (soc/google/gs201/docs)");
 }

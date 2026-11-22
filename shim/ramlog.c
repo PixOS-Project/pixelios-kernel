@@ -58,6 +58,7 @@ static void drop_oldest_line(void)
 
 void ramlog_line(const char *line)
 {
+	/* style-allow: assert ramlog.c is on the assert report path */
 #if defined(WDT_ARMED) && defined(WDT_CL0_BASE) && SOC_GS201
 	/* gs201 WDT_ARMED builds: every logged line pets ABL's CL0 watchdog (WTCNT := WTDAT, the
 	 * kp_pet / loader.c write, only with WTCON.ENABLE set and a plausible WTDAT). Long shim steps

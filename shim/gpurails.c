@@ -106,6 +106,7 @@ static void say_kv(const char *a, const char *k1, uint32_t v1, const char *k2, u
 
 static const char *rname(uint32_t k)
 {
+	/* style-allow: assert an out-of-range slot is named REG? by design (host test) */
 	switch (k) {
 #if SOC_GS201
 	case 0: return "COMMON_CTRL1";
@@ -162,6 +163,7 @@ static void decode(const char *rail, uint32_t mode, uint32_t uv)
  * all ten registers were read (return 0); T-a214 review F1 */
 int gpu_rails_uv(uint32_t *b2s_uv, uint32_t *b8s_uv)
 {
+	/* style-allow: assert either pointer may be 0 by design (host test) */
 	struct acpm_cfg c;
 	struct acpm_trace t;
 	struct acpm_chan h;

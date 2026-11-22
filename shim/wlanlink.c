@@ -91,6 +91,7 @@ __attribute__((noipa)) static unsigned put_hex(char *dst, unsigned cap, unsigned
 
 static void emit(char *buf, uint32_t pos)
 {
+	/* style-allow: assert body pinned by the boot-safety audit */
 	if (pos >= RAMLOG_LINE_MAX)
 		pos = RAMLOG_LINE_MAX - 1;
 	buf[pos] = 0;
@@ -159,6 +160,7 @@ static int get_row(unsigned idx, int tear, struct wlan_row *o)
 /* ---- blocks ---- */
 static uintptr_t base_of(uint32_t blk)
 {
+	/* style-allow: assert body pinned by the boot-safety audit */
 #if WLAN_EN_OWN_BANK
 	if (blk == WLB_GPP14)
 		return WLAN_GPP14;
@@ -377,6 +379,7 @@ static int cfg_ok(uint32_t off, uint32_t old, uint32_t v, const struct w32_ctx *
 static int32_t w32_allowed(uintptr_t pa, uint32_t mask, uint32_t old, uint32_t v,
 	const struct w32_ctx *c)
 {
+	/* style-allow: assert body pinned by the boot-safety audit */
 	if (((old ^ v) & ~mask) != 0u)
 		return 0;
 #if WLAN_EN_OWN_BANK

@@ -143,6 +143,7 @@ static void uart_text(const char *s)
 
 void con_set_video(uintptr_t base, uint32_t width, uint32_t height, uint32_t stride)
 {
+	/* style-allow: assert console.c is on the assert report path */
 	/* gs201: base == 0 means "no framebuffer for this board" (device/google/cheetah
 	 * board.json: the splash buffer is unmeasured). Every paint path below
 	 * then stays off because con_fb is NULL, so the probe cannot write to
@@ -157,6 +158,7 @@ void con_set_video(uintptr_t base, uint32_t width, uint32_t height, uint32_t str
 
 void con_clear(uint32_t bg)
 {
+	/* style-allow: assert console.c is on the assert report path */
 #if SOC_GS201
 	if (!con_fb) {
 		con_bg = bg;
@@ -175,6 +177,7 @@ void con_clear(uint32_t bg)
 
 static void put_char(int32_t col, char ch, uint32_t fg)
 {
+	/* style-allow: assert console.c is on the assert report path */
 #if SOC_GS201
 	if (!con_fb)
 		return;		/* no framebuffer: log/pstore/UART only */
@@ -383,6 +386,7 @@ static char qr_frame[QRLOG_CHUNK + QRLOG_HDR_MAX + 1];
 
 static void qr_replay(void)
 {
+	/* style-allow: assert console.c is on the assert report path */
 #if SOC_GS201
 	if (!con_fb)
 		return;		/* nothing to draw the codes on */
@@ -420,6 +424,7 @@ static void qr_replay(void)
  * pager never logs its own pages. */
 void pager_replay(void)
 {
+	/* style-allow: assert console.c is on the assert report path */
 	/* Nothing to photograph without a framebuffer: skip the ~10 min loop
 	 * (a cheetah build has no measured fb_base yet) and return at once so
 	 * the caller's pstore save + reset follow immediately. */

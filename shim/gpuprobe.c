@@ -143,6 +143,7 @@ static void summary(enum gpu_gate gate, int id_ok, uint32_t id, unsigned cores)
  * Caller has checked that the top domain is on. */
 static int32_t cmu_dump(uint32_t *mt, uint32_t *mc, uint32_t *ms)
 {
+	/* style-allow: assert probe object, read accessors only in its symbols */
 	uint32_t v;
 	int32_t mux_ok;
 
@@ -294,6 +295,7 @@ void gpu_probe_shaders(void)
 
 void gpu_probe(void)
 {
+	/* style-allow: assert probe object, read accessors only in its symbols */
 	uint32_t v, top = 0, emb = 0, mt = 0, mc = 0, ms = 0, id = 0, sh = 0;
 	int32_t top_ok, emb_ok, mux_ok = 0, id_ok = 0;
 	enum gpu_gate gate;

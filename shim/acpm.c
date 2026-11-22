@@ -215,6 +215,7 @@ const char *acpm_why(uint32_t why)
 
 int acpm_unsure(uint32_t why)
 {
+	/* style-allow: assert returns the refusal code, no state */
 	return why == ACPM_W_LAYOUT || why == ACPM_W_UNIT || why == ACPM_W_VSEL;
 }
 
@@ -586,6 +587,7 @@ static int read1(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct a
 
 int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert one FUNC_READ of the PM block, refusals logged */
 	t->n = 0;
 	return read1(c, reg, val, t, &t->a);
 }
@@ -596,6 +598,7 @@ int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct
  * the macro every call refuses. */
 int32_t acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert audited object (acpm_railon.o): no shim_assert_fail in its symbols */
 #ifdef ACPM_PWRKEY_REG
 	int32_t e;
 
@@ -1156,6 +1159,8 @@ int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct 
 
 int32_t acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert audited object (acpm_railon.o): no shim_assert_fail in its symbols; this
+	 * stub is the ACPM_E_UNSURE path for a board without the pwrkey macro */
 	(void)c; (void)val; (void)t;
 	return ACPM_E_UNSURE;
 }

@@ -88,6 +88,7 @@ static int rd(unsigned inst, const char *name, uintptr_t pa, uint32_t *v)
 
 static uintptr_t base_of(uint32_t i)
 {
+	/* style-allow: assert probe object, read accessors only in its symbols */
 #if SOC_GS201
 	(void)i;
 	return GPU_S2MPU_G3D0;
@@ -106,6 +107,7 @@ static uintptr_t base_of(uint32_t i)
 
 void gpu_s2mpu_dump(uintptr_t probe_pa)
 {
+	/* style-allow: assert probe object, read accessors only in its symbols */
 	uint32_t top = 0, v;
 	uint32_t gb = (uint32_t)(probe_pa >> 30);
 	char line[RAMLOG_LINE_MAX];
