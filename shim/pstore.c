@@ -72,7 +72,8 @@
 /* The linked image includes both stacks (shim.ld places _stack_top and
  * _sec_stacks below _end), so the image range gate below covers the
  * stacks and every exception frame pushed beneath them. */
-/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _end = shim.ld:19; names fixed by start.S/shim.ld/build.sh, so no rename. */
+/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _end = shim.ld:19; names
+ * fixed by start.S/shim.ld/build.sh, so no rename. */
 extern char _head[], _end[]; // NOLINT(bugprone-reserved-identifier)
 
 #define PSTORE_SIG		0x43474244u	/* 'DBGC' LE in memory */

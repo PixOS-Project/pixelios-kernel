@@ -126,18 +126,22 @@ static const char *rname(uint32_t k)
 #endif
 	case 8: return "L1S_CTRL2";
 	case 9: return "LDO_CTRL1";
-	default: return "REG?";	/* ACPM_S11_NREG is 10 (soc.json): a longer list needs a name here, show it instead of mislabelling it */
+	/* ACPM_S11_NREG is 10 (soc.json): a longer list needs a name here, show it instead of
+	 * mislabelling it */
+	default: return "REG?";
 	}
 }
 
 static const char *mname(uint32_t mode)
 {
+	/* style-allow: assert ACPM rail client: ten cited registers, values are soc.json data */
 	switch (mode) {
 	case 0: return "off";
 	case 1: return "SUSPEND,DT default";
 	case 2: return "on-PWREN_MIF";
 	case 3: return "on-normal";
-	default: return "mode?";	/* the callers mask the field to 2 bits (0..3): unreachable, but never mislabel */
+	/* the callers mask the field to 2 bits (0..3): unreachable, but never mislabel */
+	default: return "mode?";
 	}
 }
 

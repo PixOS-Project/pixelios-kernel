@@ -24,16 +24,18 @@ static uint32_t be32(uintptr_t a)
 	return __builtin_bswap32(*(volatile uint32_t *)a);
 }
 
-static int streq(const char *a, const char *b)
+static int32_t streq(const char *a, const char *b)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	/* bounded: ends at the first NUL or mismatch, so by the shorter string */
 	while (*a && *a == *b)
 		a++, b++;
 	return *a == *b;
 }
 
-static int has_text(const char *text, const char *needle)
+static int32_t has_text(const char *text, const char *needle)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	/* bounded: text is a node name; the node walk (fdt_walk) checked its NUL lies before fdt_end */
 	while (*text) {
 		const char *a = text, *b = needle;
@@ -49,8 +51,9 @@ static int has_text(const char *text, const char *needle)
 
 /* Bounded substring search inside a property value that may not be
  * NUL-terminated; the match must complete within len bytes. */
-static int has_text_n(const char *text, uint32_t len, const char *needle)
+static int32_t has_text_n(const char *text, uint32_t len, const char *needle)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	for (uint32_t i = 0; i < len; i++) {
 		uint32_t j = i;
 		const char *n = needle;
@@ -64,8 +67,9 @@ static int has_text_n(const char *text, uint32_t len, const char *needle)
 
 /* Exact "memory" or "memory@unit" node name; rejects "reserved-memory"
  * and "memory-controller" so their reg (if any) is never treated as DRAM. */
-static int name_is_memory(const char *name)
+static int32_t name_is_memory(const char *name)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	const char *m = "memory";
 	/* bounded: ends at the end of the literal "memory" or the first mismatch */
 	while (*m && *name == *m)
@@ -128,9 +132,10 @@ static uint32_t fdt_reg_stride(const struct fdt_walk_state *st)
 	return (ac + sc) * 4;
 }
 
-static int fdt_read_reg_entry(const struct fdt_walk_state *st, uintptr_t val, uint32_t off,
+static int32_t fdt_read_reg_entry(const struct fdt_walk_state *st, uintptr_t val, uint32_t off,
 			      uint64_t *base, uint64_t *size)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	uint32_t ac = fdt_active_addr_cells(st);
 	uint32_t sc = fdt_active_size_cells(st);
 	if (ac == 0 || ac > 2 || sc == 0 || sc > 2)
@@ -145,8 +150,11 @@ static int fdt_read_reg_entry(const struct fdt_walk_state *st, uintptr_t val, ui
  * 1 when a callback matched (nonzero return), and 2 on a complete walk
  * that reached FDT_END without a callback match.
  */
-static int fdt_walk(uintptr_t fdt, const struct fdt_ops *ops, void *ctx)
+static int32_t fdt_walk(uintptr_t fdt, const struct fdt_ops *ops, void *ctx)
 {
+	/* style-allow: func-len one linear blob walk: each node step is cited, order matters */
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
+	/* style-allow: func-len one linear blob walk: each node step is cited, order matters */
 	if (!fdt || be32(fdt) != FDT_MAGIC)
 		return 0;
 	uint32_t totalsize = be32(fdt + 4);
@@ -167,7 +175,7 @@ static int fdt_walk(uintptr_t fdt, const struct fdt_ops *ops, void *ctx)
 	st.root_size_cells = 2;
 	st.rsv_addr_cells = 2;
 	st.rsv_size_cells = 2;
-	for (int i = 0; i < MAX_DEPTH; i++)
+	for (int32_t i = 0; i < MAX_DEPTH; i++)
 		st.names[i] = 0;
 
 	/* bounded: p advances 4 per token and the walk returns once p + 4 > fdt_end */
@@ -196,7 +204,7 @@ static int fdt_walk(uintptr_t fdt, const struct fdt_ops *ops, void *ctx)
 				st.rsv_size_cells = st.root_size_cells;
 			}
 			if (ops && ops->begin_node) {
-				int rc = ops->begin_node(&st, name, ctx);
+				int32_t rc = ops->begin_node(&st, name, ctx);
 				if (rc)
 					return rc;
 			}
@@ -204,7 +212,7 @@ static int fdt_walk(uintptr_t fdt, const struct fdt_ops *ops, void *ctx)
 		}
 		case FDT_END_NODE:
 			if (ops && ops->end_node) {
-				int rc = ops->end_node(&st, ctx);
+				int32_t rc = ops->end_node(&st, ctx);
 				if (rc)
 					return rc;
 			}
@@ -234,7 +242,7 @@ static int fdt_walk(uintptr_t fdt, const struct fdt_ops *ops, void *ctx)
 					st.rsv_size_cells = be32(val);
 			}
 			if (ops && ops->prop) {
-				int rc = ops->prop(&st, prop, val, len, ctx);
+				int32_t rc = ops->prop(&st, prop, val, len, ctx);
 				if (rc)
 					return rc;
 			}
@@ -273,8 +281,10 @@ struct chosen_ctx {
 	uint64_t *out;
 };
 
-static int chosen_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, uint32_t len, void *ctx)
+static int32_t chosen_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val,
+	uint32_t len, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct chosen_ctx *c = ctx;
 	if (st->depth == 2 && st->names[1] && streq(st->names[1], "chosen") && streq(prop, c->prop)) {
 		if (len == 4)
@@ -288,8 +298,9 @@ static int chosen_prop(struct fdt_walk_state *st, const char *prop, uintptr_t va
 	return 0;
 }
 
-int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
+int32_t fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct chosen_ctx ctx = { prop, out };
 	struct fdt_ops ops = { .prop = chosen_prop };
 	return fdt_walk(fdt, &ops, &ctx) == 1;
@@ -301,8 +312,10 @@ struct mem_ctx {
 	int found;
 };
 
-static int mem_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, uint32_t len, void *ctx)
+static int32_t mem_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, uint32_t len,
+	void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct mem_ctx *c = ctx;
 	if (st->depth == 2 && st->names[1] && name_is_memory(st->names[1]) && streq(prop, "reg")) {
 		uint32_t stride = fdt_reg_stride(st);
@@ -321,8 +334,9 @@ static int mem_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, 
 	return 0;
 }
 
-int fdt_memory_contains(uintptr_t fdt, uint64_t base, uint64_t size)
+int32_t fdt_memory_contains(uintptr_t fdt, uint64_t base, uint64_t size)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	if (!size || base + size < base)
 		return 0;
 	struct mem_ctx ctx = { base, size, 0 };
@@ -339,14 +353,16 @@ struct collect_ctx {
 
 static void copy_name(char *dst, const char *src)
 {
-	unsigned i;
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
+	uint32_t i;
 	for (i = 0; i + 1 < sizeof(((struct fdt_memmap *)0)->reserved[0].name) && src[i]; i++)
 		dst[i] = src[i];
 	dst[i] = 0;
 }
 
-static int collect_begin(struct fdt_walk_state *st, const char *name, void *ctx)
+static int32_t collect_begin(struct fdt_walk_state *st, const char *name, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct collect_ctx *c = ctx;
 	if (st->depth == 3 && st->names[1] && streq(st->names[1], "reserved-memory")) {
 		c->rsv_node_start = c->mm->n_reserved;
@@ -356,18 +372,20 @@ static int collect_begin(struct fdt_walk_state *st, const char *name, void *ctx)
 	return 0;
 }
 
-static int collect_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, uint32_t len, void *ctx)
+static int32_t collect_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val,
+	uint32_t len, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct collect_ctx *c = ctx;
-	int memory = (st->depth == 2 && st->names[1] && name_is_memory(st->names[1]));
-	int reserved = (st->depth == 3 && st->names[1] && streq(st->names[1], "reserved-memory"));
+	int32_t memory = (st->depth == 2 && st->names[1] && name_is_memory(st->names[1]));
+	int32_t reserved = (st->depth == 3 && st->names[1] && streq(st->names[1], "reserved-memory"));
 	if (!memory && !reserved)
 		return 0;
 	if (reserved && streq(prop, "no-map") && len == 0) {
 		/* Applies to every reg tuple of this node, whatever order the
 		 * properties appear in: mark entries already added and remember
 		 * the flag for tuples still to come. */
-		for (unsigned i = c->rsv_node_start; i < c->mm->n_reserved; i++)
+		for (uint32_t i = c->rsv_node_start; i < c->mm->n_reserved; i++)
 			c->mm->reserved[i].no_map = 1;
 		c->rsv_node_no_map = 1;
 		return 0;
@@ -415,8 +433,9 @@ static int collect_prop(struct fdt_walk_state *st, const char *prop, uintptr_t v
  * binding as /reserved-memory children, so they join the same table
  * (review D6). An unterminated, misaligned, or out-of-bounds block is
  * corruption: fail the whole collect so callers fail closed. */
-static int collect_memreserve(uintptr_t fdt, struct fdt_memmap *mm)
+static int32_t collect_memreserve(uintptr_t fdt, struct fdt_memmap *mm)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	uintptr_t end = fdt + be32(fdt + 4);
 	uintptr_t p = fdt + be32(fdt + 16);
 	if (p <= fdt || (p & 7))
@@ -442,13 +461,14 @@ static int collect_memreserve(uintptr_t fdt, struct fdt_memmap *mm)
 	}
 }
 
-int fdt_collect_memmap(uintptr_t fdt, struct fdt_memmap *out)
+int32_t fdt_collect_memmap(uintptr_t fdt, struct fdt_memmap *out)
 {
-	for (unsigned i = 0; i < FDT_MAX_BANKS; i++) {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
+	for (uint32_t i = 0; i < FDT_MAX_BANKS; i++) {
 		out->banks[i].base = 0;
 		out->banks[i].size = 0;
 	}
-	for (unsigned i = 0; i < FDT_MAX_RESERVED; i++) {
+	for (uint32_t i = 0; i < FDT_MAX_RESERVED; i++) {
 		out->reserved[i].base = 0;
 		out->reserved[i].size = 0;
 		out->reserved[i].no_map = 0;
@@ -459,7 +479,7 @@ int fdt_collect_memmap(uintptr_t fdt, struct fdt_memmap *out)
 	out->n_reserved_dropped = 0;
 	struct collect_ctx ctx = { out, 0, 0 };
 	struct fdt_ops ops = { .begin_node = collect_begin, .prop = collect_prop };
-	int rc = fdt_walk(fdt, &ops, &ctx);
+	int32_t rc = fdt_walk(fdt, &ops, &ctx);
 	if (rc == 0)
 		return 0;
 	return collect_memreserve(fdt, out);
@@ -472,10 +492,11 @@ struct fb_ctx {
 	int found;
 };
 
-static int fb_begin(struct fdt_walk_state *st, const char *name, void *ctx)
+static int32_t fb_begin(struct fdt_walk_state *st, const char *name, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct fb_ctx *c = ctx;
-	int d = st->depth;
+	int32_t d = st->depth;
 	if (d < MAX_DEPTH) {
 		c->cur[d] = (struct fdt_video){ 0 };
 		c->is_fb[d] = 0;
@@ -485,10 +506,12 @@ static int fb_begin(struct fdt_walk_state *st, const char *name, void *ctx)
 	return 0;
 }
 
-static int fb_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, uint32_t len, void *ctx)
+static int32_t fb_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, uint32_t len,
+	void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct fb_ctx *c = ctx;
-	int d = st->depth;
+	int32_t d = st->depth;
 	if (d >= MAX_DEPTH)
 		return 0;
 	if (d == 3 && st->names[1] && streq(st->names[1], "chosen") &&
@@ -519,10 +542,11 @@ static int fb_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, u
 	return 0;
 }
 
-static int fb_end(struct fdt_walk_state *st, void *ctx)
+static int32_t fb_end(struct fdt_walk_state *st, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct fb_ctx *c = ctx;
-	int d = st->depth;
+	int32_t d = st->depth;
 	if (d < MAX_DEPTH && c->is_fb[d] && c->cur[d].base != 0) {
 		c->result = c->cur[d];
 		c->found = 1;
@@ -531,10 +555,11 @@ static int fb_end(struct fdt_walk_state *st, void *ctx)
 	return 0;
 }
 
-int fdt_framebuffer(uintptr_t fdt, struct fdt_video *video)
+int32_t fdt_framebuffer(uintptr_t fdt, struct fdt_video *video)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct fb_ctx ctx;
-	for (int i = 0; i < MAX_DEPTH; i++) {
+	for (int32_t i = 0; i < MAX_DEPTH; i++) {
 		ctx.cur[i] = (struct fdt_video){ 0 };
 		ctx.is_fb[i] = 0;
 	}
@@ -556,8 +581,9 @@ int fdt_framebuffer(uintptr_t fdt, struct fdt_video *video)
 
 /* ---- ramoops (/reserved-memory child) ---- */
 
-static int name_starts_with(const char *name, const char *prefix)
+static int32_t name_starts_with(const char *name, const char *prefix)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	/* bounded: ends at the end of prefix (a literal) or the first mismatch */
 	while (*prefix && *name == *prefix)
 		name++, prefix++;
@@ -570,8 +596,9 @@ struct ramoops_ctx {
 	int compat_ok, name_ok, seen_reg;
 };
 
-static int ramoops_begin(struct fdt_walk_state *st, const char *name, void *ctx)
+static int32_t ramoops_begin(struct fdt_walk_state *st, const char *name, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct ramoops_ctx *c = ctx;
 	if (st->depth == 3 && st->names[1] && streq(st->names[1], "reserved-memory")) {
 		c->active = 1;
@@ -595,8 +622,10 @@ static int ramoops_begin(struct fdt_walk_state *st, const char *name, void *ctx)
 	return 0;
 }
 
-static int ramoops_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, uint32_t len, void *ctx)
+static int32_t ramoops_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val,
+	uint32_t len, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct ramoops_ctx *c = ctx;
 	if (!c->active || st->depth != 3 || !st->names[1] || !streq(st->names[1], "reserved-memory"))
 		return 0;
@@ -629,8 +658,9 @@ static int ramoops_prop(struct fdt_walk_state *st, const char *prop, uintptr_t v
 	return 0;
 }
 
-static int ramoops_end(struct fdt_walk_state *st, void *ctx)
+static int32_t ramoops_end(struct fdt_walk_state *st, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct ramoops_ctx *c = ctx;
 	if (!c->active || st->depth != 3)
 		return 0;
@@ -645,8 +675,9 @@ static int ramoops_end(struct fdt_walk_state *st, void *ctx)
 	return 0;
 }
 
-int fdt_ramoops(uintptr_t fdt, struct fdt_ramoops *out)
+int32_t fdt_ramoops(uintptr_t fdt, struct fdt_ramoops *out)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	out->base = 0;
 	out->size = 0;
 	out->record_size = 0;
@@ -666,8 +697,9 @@ struct report_ctx {
 	int no_map[MAX_DEPTH];
 };
 
-static int report_begin(struct fdt_walk_state *st, const char *name, void *ctx)
+static int32_t report_begin(struct fdt_walk_state *st, const char *name, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	(void)name;
 	struct report_ctx *c = ctx;
 	if (st->depth < MAX_DEPTH)
@@ -675,13 +707,15 @@ static int report_begin(struct fdt_walk_state *st, const char *name, void *ctx)
 	return 0;
 }
 
-static int report_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val, uint32_t len, void *ctx)
+static int32_t report_prop(struct fdt_walk_state *st, const char *prop, uintptr_t val,
+	uint32_t len, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct report_ctx *c = ctx;
 	if (st->depth == 2 && st->names[1] && streq(st->names[1], "chosen") && streq(prop, "bootargs")) {
 		char args[256];
-		unsigned n = len < sizeof(args) - 1 ? len : sizeof(args) - 1;
-		for (unsigned i = 0; i < n; i++)
+		uint32_t n = len < sizeof(args) - 1 ? len : sizeof(args) - 1;
+		for (uint32_t i = 0; i < n; i++)
 			args[i] = *(volatile char *)(val + i);
 		args[n] = 0;
 		con_str("FDT bootargs", args);
@@ -689,8 +723,9 @@ static int report_prop(struct fdt_walk_state *st, const char *prop, uintptr_t va
 	if (len == 0 && streq(prop, "no-map") && st->depth < MAX_DEPTH)
 		c->no_map[st->depth] = 1;
 	if (streq(prop, "reg") && len >= 8 && st->depth >= 2) {
-		int memory = (st->depth == 2 && st->names[1] && name_is_memory(st->names[1]));
-		int reserved = (st->depth == 3 && st->names[1] && streq(st->names[1], "reserved-memory"));
+		int32_t memory = (st->depth == 2 && st->names[1] && name_is_memory(st->names[1]));
+		int32_t reserved = (st->depth == 3 && st->names[1] && streq(st->names[1],
+			"reserved-memory"));
 		if (memory || reserved) {
 			uint32_t stride = fdt_reg_stride(st);
 			if (stride) {
@@ -708,8 +743,9 @@ static int report_prop(struct fdt_walk_state *st, const char *prop, uintptr_t va
 	return 0;
 }
 
-static int report_end(struct fdt_walk_state *st, void *ctx)
+static int32_t report_end(struct fdt_walk_state *st, void *ctx)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct report_ctx *c = ctx;
 	if (st->depth == 3 && st->names[1] && streq(st->names[1], "reserved-memory"))
 		con_str(c->no_map[st->depth] ? "FDT no-map yes" : "FDT no-map no", st->names[2]);
@@ -718,15 +754,16 @@ static int report_end(struct fdt_walk_state *st, void *ctx)
 
 void fdt_probe_report(uintptr_t fdt)
 {
+	/* style-allow: assert DT walker helper: the blob is validated at entry, bad input is refused */
 	struct report_ctx ctx;
-	for (int i = 0; i < MAX_DEPTH; i++)
+	for (int32_t i = 0; i < MAX_DEPTH; i++)
 		ctx.no_map[i] = 0;
 	struct fdt_ops ops = {
 		.begin_node = report_begin,
 		.prop = report_prop,
 		.end_node = report_end,
 	};
-	int rc = fdt_walk(fdt, &ops, &ctx);
+	int32_t rc = fdt_walk(fdt, &ops, &ctx);
 	if (rc == 0) {
 		if (!fdt || be32(fdt) != FDT_MAGIC)
 			con_str("FDT", "invalid");

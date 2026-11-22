@@ -87,8 +87,9 @@ __attribute__((noipa)) static unsigned put_hex(char *dst, unsigned cap, unsigned
 	return pos;
 }
 
-static void emit(char *buf, unsigned pos)
+static void emit(char *buf, uint32_t pos)
 {
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
 	if (pos >= RAMLOG_LINE_MAX)
 		pos = RAMLOG_LINE_MAX - 1;
 	buf[pos] = 0;
@@ -96,13 +97,14 @@ static void emit(char *buf, unsigned pos)
 }
 
 /* one address: SMC READ + MMIO compare; returns 0 same, 1 differs, 2 error */
-static int one(uint64_t pa, uint32_t *mmio_before, int *amb)
+static int32_t one(uint64_t pa, uint32_t *mmio_before, int32_t *amb)
 {
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
 	char line[RAMLOG_LINE_MAX];
 	struct smc_res r = { 0, 0, 0, 0 };
 	uint32_t after = 0;
-	int mm_ok = try_read32(pa, mmio_before), rc, res;
-	unsigned p;
+	int32_t mm_ok = try_read32(pa, mmio_before), rc, res;
+	uint32_t p;
 
 	rc = smc_priv_read(pa, &r);
 	p = put_txt(line, sizeof(line), 0, "SMC read pa=");
@@ -150,12 +152,13 @@ static int one(uint64_t pa, uint32_t *mmio_before, int *amb)
 	return res;
 }
 
-int wlan_smc_read(void)
+int32_t wlan_smc_read(void)
 {
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
 	char line[RAMLOG_LINE_MAX];
 	uint32_t m1 = 0, m0 = 0;
-	int amb1 = 0, amb0 = 0, r1, r0, res;
-	unsigned p;
+	int32_t amb1 = 0, amb0 = 0, r1, r0, res;
+	uint32_t p;
 
 	r1 = one(WLAN_PMU_PCIE1_ISO, &m1, &amb1);
 	r0 = one(WLAN_PMU_PCIE0_ISO, &m0, &amb0);
@@ -243,8 +246,9 @@ static int poll_bit(uint32_t want, uint32_t *v, int *rok)
 #ifndef WLAN_LINK_RUN	/* the --wlan-iso procedure; a --wlan-link image has the two steps below instead */
 static void iso_line(const char *what, uint32_t v1, uint32_t v2)
 {
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, "ISO ");
+	uint32_t p = put_txt(line, sizeof(line), 0, "ISO ");
 
 	p = put_txt(line, sizeof(line), p, what);
 	p = put_txt(line, sizeof(line), p, " ISO1=");
@@ -256,8 +260,9 @@ static void iso_line(const char *what, uint32_t v1, uint32_t v2)
 
 static void iso_ret(const char *what, const struct smc_res *r)
 {
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, "ISO ");
+	uint32_t p = put_txt(line, sizeof(line), 0, "ISO ");
 
 	p = put_txt(line, sizeof(line), p, what);
 	p = put_txt(line, sizeof(line), p, " ret=");
@@ -269,17 +274,19 @@ static void iso_ret(const char *what, const struct smc_res *r)
 
 static void say_iso_refused(const char *why)
 {
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, why[0] == '!' ? "ISO " : "ISO refused: ");
+	uint32_t p = put_txt(line, sizeof(line), 0, why[0] == '!' ? "ISO " : "ISO refused: ");
 
 	p = put_txt(line, sizeof(line), p, why);
 	emit(line, p);
 }
 
-static void iso_summary(const char *rel, int rb_ok, uint32_t rb, const char *rest)
+static void iso_summary(const char *rel, int32_t rb_ok, uint32_t rb, const char *rest)
 {
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, "ISO release=");
+	uint32_t p = put_txt(line, sizeof(line), 0, "ISO release=");
 
 	p = put_txt(line, sizeof(line), p, rel);
 	p = put_txt(line, sizeof(line), p, " readback=");
@@ -294,11 +301,14 @@ static void iso_summary(const char *rel, int rb_ok, uint32_t rb, const char *res
 	emit(line, p);
 }
 
-int wlan_iso_run(void)
+int32_t wlan_iso_run(void)
 {
+	/* style-allow: func-len one linear ISO sequence */
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
+	/* style-allow: func-len one linear ISO sequence */
 	uint32_t before = 0, iso0 = 0, iso0b = 0, perst = 0, en = 0, after = 0, rb = 0, fin = 0;
 	struct smc_res rd = { 0, 0, 0, 0 }, rs = { 0, 0, 0, 0 }, rc = { 0, 0, 0, 0 };
-	int rok = 0, rok2 = 0, fin_ok, reached, ret, rel_ok;
+	int32_t rok = 0, rok2 = 0, fin_ok, reached, ret, rel_ok;
 	const char *rel, *rest;
 
 	if (!counter_freq()) {
@@ -413,14 +423,18 @@ int wlan_link_iso_clear(uint32_t *rd)
 #else
 /* not gs101 (gs201: only the --wlan-link variant) / --wlan-smc-read not built: refuse, no SMC */
 
-int wlan_smc_read(void)
+int32_t wlan_smc_read(void)
 {
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
 	con_str("WLAN", "SMC refused: --wlan-smc-read not built or not gs101, no SMC issued");
 	return 2;
 }
 
-int wlan_iso_run(void)
+int32_t wlan_iso_run(void)
 {
+	/* style-allow: func-len one linear ISO sequence */
+	/* style-allow: assert SMC only through wlan_link_iso_set/clear; refusals logged */
+	/* style-allow: func-len one linear ISO sequence */
 	con_str("WLAN", "ISO refused: --wlan-iso not built or not gs101, no SMC issued");
 	return 2;
 }

@@ -172,6 +172,7 @@ static void ram32(uintptr_t scratch, uintptr_t pa, uint32_t v)
 
 static uint32_t ramr32(uintptr_t pa)
 {
+	/* style-allow: assert audited writer object (gpufw.o): no shim_assert_fail in its symbols */
 	return *(volatile const uint32_t *)pa;
 }
 

@@ -1,28 +1,35 @@
 /*
- * EL2 stage-2 trap probe, C side (--el2-trap only). Spec: S/docs/specs/SPEC-EL2-PROXY-PROBE.md DRAFT 6 section 3.3.8-3.3.9.
- * Pure functions (decode, dispatch, account) and the EL1 printer; no MMIO, no system registers, no libc.
- * The printer uses only con_hex / con_hex2 / con_str (shim/console.c:239-292): `label <16 hex>`, `label a<8 hex> b<8 hex>`, `label s`.
+ * EL2 stage-2 trap probe, C side (--el2-trap only). Spec: S/docs/specs/SPEC-EL2-PROXY-PROBE.md
+ * DRAFT 6 section 3.3.8-3.3.9.
+ * Pure functions (decode, dispatch, account) and the EL1 printer; no MMIO, no system registers, no
+ * libc.
+ * The printer uses only con_hex / con_hex2 / con_str (shim/console.c:239-292): `label <16 hex>`,
+ * `label a<8 hex> b<8 hex>`, `label s`.
  */
 #ifdef EL2_TRAP
 
 #include "console.h"
 #include "el2.h"
 
-/* ESR_ELx fields [SPEC 3.3.8 "Trap handler"; L arch/arm64/include/asm/esr.h:33,43,47,71-73,85-86,103-104,112,118,131-140] */
+/* ESR_ELx fields [SPEC 3.3.8 "Trap handler"; L
+ * arch/arm64/include/asm/esr.h:33,43,47,71-73,85-86,103-104,112,118,131-140] */
 #define EC_HVC64	0x16u
 #define EC_IABT_LOW	0x20u
 #define EC_DABT_LOW	0x24u
-#define FSC_TYPE_MASK	0x3Cu	/* FSC [5:2] = type, [1:0] = level (ESR_ELx_FSC_FAULT 0x04 = translation, level in bits [1:0]) */
+/* FSC [5:2] = type, [1:0] = level (ESR_ELx_FSC_FAULT 0x04 = translation, level in bits [1:0]) */
+#define FSC_TYPE_MASK	0x3Cu
 #define FSC_TRANSLATION	0x04u
 #define SAS_WORD	2u	/* B1 emulates 32-bit loads only [SPEC 3.3.8 class 1] */
 
 struct el2_ent el2_ring[EL2_RING_N];
-uint32_t el2_ring_n, el2_ring_ovf, el2_traps, el2_gaps, el2_bound, el2_fallback, el2_census_ok, el2_s2_on, el2_reports;
+uint32_t el2_ring_n, el2_ring_ovf, el2_traps, el2_gaps, el2_bound, el2_fallback, el2_census_ok,
+	el2_s2_on, el2_reports;
 struct el2_census_regs el2_cen;
 struct el2_s2_readback el2_rb;
 
 struct el2_dec el2_decode(uint32_t esr, uint64_t hpfar, uint64_t far)
 {
+	/* style-allow: assert EL2 trap path: must not reach the assert report/stop */
 	struct el2_dec d;
 	d.ipa = (hpfar & ~0xFull) << 8;		/* (HPFAR_EL2 & ~0xF) << 8 [SPEC 3.3.8, L kvm_arm.h:377] */
 	if (!((esr >> 10) & 1u))		/* + FAR_EL2 & 0xFFF when ESR.FnV (bit 10) = 0 */
@@ -33,7 +40,9 @@ struct el2_dec el2_decode(uint32_t esr, uint64_t hpfar, uint64_t far)
 	d.rt = 0;
 	d.sse = 0;
 	d.sf = 0;
-	if (d.isv) {				/* the syndrome fields are valid only with ISV = 1 [SPEC 3.3.8 "If ISV = 0 ... no valid syndrome"] */
+	/* the syndrome fields are valid only with ISV = 1 [SPEC 3.3.8 "If ISV = 0 ... no valid
+	 * syndrome"] */
+	if (d.isv) {
 		d.width = 1u << ((esr >> 22) & 3u);
 		d.sse = (esr >> 21) & 1u;
 		d.rt = (esr >> 16) & 0x1Fu;
@@ -42,22 +51,27 @@ struct el2_dec el2_decode(uint32_t esr, uint64_t hpfar, uint64_t far)
 	return d;
 }
 
-unsigned el2_dispatch(uint32_t esr, int on_target)
+uint32_t el2_dispatch(uint32_t esr, int32_t on_target)
 {
+	/* style-allow: assert EL2 trap path: must not reach the assert report/stop */
 	uint32_t ec = esr >> 26;
 	if (ec == EC_HVC64)
 		return EL2_K_HVC;
 	if (ec != EC_DABT_LOW && ec != EC_IABT_LOW)
-		return EL2_K_PARK;			/* any other EC: park (a trapped instruction would trap again forever) */
+		/* any other EC: park (a trapped instruction would trap again forever) */
+		return EL2_K_PARK;
 #ifdef EL2_RESIDENT
-	/* review el2-b2-report-r1 F2: under XNU a stage-2 abort of any fault type (permission, access flag, alignment) is a map defect: VM clear + GAP, never a park (a park needs Power+VolDown) */
+	/* review el2-b2-report-r1 F2: under XNU a stage-2 abort of any fault type (permission,
+	 * access flag, alignment) is a map defect: VM clear + GAP, never a park (a park needs
+	 * Power+VolDown) */
 	(void)on_target;
 	return EL2_K_GAP_EC;
 #else
 	if ((esr & FSC_TYPE_MASK) != FSC_TRANSLATION)
 		return EL2_K_PARK;			/* EC 0x24/0x20 with a fault type other than 0x04 */
 	if (!on_target || ec != EC_DABT_LOW)
-		return EL2_K_GAP_EC;			/* class 1: translation fault outside the targets (or an instruction fetch from one) */
+		/* class 1: translation fault outside the targets (or an instruction fetch from one) */
+		return EL2_K_GAP_EC;
 	struct el2_dec d = el2_decode(esr, 0, 0);
 	if (!d.isv || d.width != (1u << SAS_WORD) || d.write)
 		return EL2_K_NISV;			/* on a target but ISV = 0, SAS != 2 or WnR = 1 */
@@ -65,18 +79,21 @@ unsigned el2_dispatch(uint32_t esr, int on_target)
 #endif
 }
 
-int el2_report_match(uint32_t esr, uint64_t x0)
+int32_t el2_report_match(uint32_t esr, uint64_t x0)
 {
+	/* style-allow: assert EL2 trap path: must not reach the assert report/stop */
 	return (esr >> 26) == EC_HVC64 && (esr & 0xFFFFu) == EL2_HVC_IMM_REPORT && x0 == EL2_REPORT_FN;
 }
 
-int el2_bound_reached(uint32_t traps)
+int32_t el2_bound_reached(uint32_t traps)
 {
+	/* style-allow: assert EL2 trap path: must not reach the assert report/stop */
 	return traps >= EL2_BOUND_TRAPS;
 }
 
 void el2_account(const struct el2_ent *e)
 {
+	/* style-allow: assert EL2 trap path: must not reach the assert report/stop */
 	if (e->kind == EL2_K_BOUND) {			/* its own word, never a ring slot; always counted */
 		el2_bound = 1;
 		el2_gaps++;
@@ -89,7 +106,9 @@ void el2_account(const struct el2_ent *e)
 	if (e->kind == EL2_K_SERVED && e->fault)
 		el2_gaps++;
 	if (el2_ring_n < EL2_RING_N) {
-		struct el2_ent *r = &el2_ring[el2_ring_n++];	/* by hand: a struct assignment compiles to a memcpy call and the shim has no libc (acpm.c:729) */
+		/* by hand: a struct assignment compiles to a memcpy call and the shim has no libc
+		 * (acpm.c:729) */
+		struct el2_ent *r = &el2_ring[el2_ring_n++];
 		r->ipa = e->ipa;
 		r->elr = e->elr;
 		r->val = e->val;
@@ -105,8 +124,9 @@ void el2_account(const struct el2_ent *e)
 }
 
 /* "<pre>NN<suf>" with NN = 2 uppercase hex digits of n (1..16 print 01..10) */
-static void lab(char *dst, const char *pre, unsigned n, const char *suf)
+static void lab(char *dst, const char *pre, uint32_t n, const char *suf)
 {
+	/* style-allow: assert writes into the caller's fixed line buffer */
 	static const char hex[] = "0123456789ABCDEF";
 	/* bounded: pre is a string literal, ends at its NUL */
 	while (*pre)
@@ -119,8 +139,9 @@ static void lab(char *dst, const char *pre, unsigned n, const char *suf)
 	*dst = 0;
 }
 
-static void print_one(unsigned n, const struct el2_ent *e)
+static void print_one(uint32_t n, const struct el2_ent *e)
 {
+	/* style-allow: assert report only: formats one ring entry */
 	char l[40];
 	uint32_t ec = e->esr >> 26;
 	if (e->kind == EL2_K_SERVED) {
@@ -149,7 +170,8 @@ static void print_one(unsigned n, const struct el2_ent *e)
 	} else if (e->kind == EL2_K_NISV) {
 		lab(l, "EL2 GAP n=", n, " nisv");
 		con_hex(l, e->ipa);
-	} else {					/* kind 4 (park) cannot reach EL1; anything else is a bug: say so instead of printing nothing */
+	/* kind 4 (park) cannot reach EL1; anything else is a bug: say so instead of printing nothing */
+	} else {
 		lab(l, "EL2 GAP n=", n, "");
 		con_hex2(l, "kind=", e->kind, "esr=", e->esr);
 	}
@@ -161,12 +183,14 @@ static void print_one(unsigned n, const struct el2_ent *e)
 
 void el2_print_resident(uint64_t bootflags)
 {
+	/* style-allow: assert report only: prints the boot flags */
 	con_hex("EL2 RESIDENT bootflags", bootflags);
 }
 
 void el2_print_ring(void)
 {
-	for (unsigned i = 0; i < el2_ring_n && i < EL2_RING_N; i++)
+	/* style-allow: assert report only: prints the trap ring */
+	for (uint32_t i = 0; i < el2_ring_n && i < EL2_RING_N; i++)
 		print_one(i + 1, &el2_ring[i]);
 	if (el2_ring_ovf)
 		con_str("EL2 GAP", "ring full");
@@ -176,6 +200,7 @@ void el2_print_ring(void)
 
 void el2_print_report(void)
 {
+	/* style-allow: assert report only: prints the census and the ring */
 	if (!el2_census_ok) {
 		con_str("EL2 GAP:", "census not taken");
 		return;

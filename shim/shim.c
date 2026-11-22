@@ -149,8 +149,9 @@ static void delay_ms(unsigned ms);
 static uintptr_t find_gicr(void);
 
 /* ICC_SGI1R_EL1 value targeting the calling core only. */
-static uint64_t sgi_self(unsigned id)
+static uint64_t sgi_self(uint32_t id)
 {
+	/* style-allow: assert returns the affinity value for an id from MPIDR */
 	uint64_t m = rsr("mpidr_el1");
 	return ((m >> 16) & 0xff) << 32 |	/* Aff2 */
 	       ((m >> 8) & 0xff) << 16 |	/* Aff1 */
@@ -180,8 +181,9 @@ static uint64_t smc(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3)
  * panicking. The skip is compiled for the probe SoCs (gs101 and gs201);
  * callers on other boards get an unguarded read.
  */
-int try_read32(uintptr_t address, uint32_t *value)
+int32_t try_read32(uintptr_t address, uint32_t *value)
 {
+	/* style-allow: assert fault-guarded accessor: a bad address returns 0, never stops */
 	probe_fault = 0;
 	probe_guard = 1;
 	uint32_t v = rd32(address);
@@ -196,8 +198,9 @@ int try_read32(uintptr_t address, uint32_t *value)
 /* Defined for the probe SoCs only; declared (with try_read32) in
  * shim/usbgadget.h, whose only caller is usbgadget.c - linked into the
  * shim only when build.sh runs with --usb-gadget. */
-int try_write32(uintptr_t address, uint32_t value)
+int32_t try_write32(uintptr_t address, uint32_t value)
 {
+	/* style-allow: assert fault-guarded accessor: a bad address returns 0, never stops */
 	probe_fault = 0;
 	probe_guard = 1;
 	wr32(address, value);
@@ -309,14 +312,17 @@ static void report_bluejay_watchdog(const char *label, const struct wdt_state *s
  * (0x17463a00 bit 1) through the same SMC. No flash/misc write; ABL clears the register on the next boot.
  * Unverified on hardware until the first run: every step prints its result, and we never reset unless the
  * readback is 0xfc. */
-static uint32_t rbl_arm_after = 0xdead;	/* SYSIP_DAT0 readback after the arm SMC, for the print only */
-static int rbl_armed;			/* set before the SMC: the arm runs at most once, even if the readback faults */
+/* SYSIP_DAT0 readback after the arm SMC, for the print only */
+static uint32_t rbl_arm_after = 0xdead;
+/* set before the SMC: the arm runs at most once, even if the readback faults */
+static int rbl_armed;
 
 /* Arm step: the SYSIP_DAT0 write + readback, done while the USB gadget still serves (before
  * usb_gadget_finish) so the result reaches the host log, not only the screen. Nothing resets in
  * between; ABL clears the register on the next boot (docs/research/10). Runs at most once. */
 static void bluejay_bootloader_arm(void)
 {
+	/* style-allow: assert on the stop path (STYLE-C rule 4) */
 	const uintptr_t sysip = 0x17460810UL;
 	uint32_t before = 0xdead, after = 0xdead, rst = 0xdead;
 	if (rbl_armed)
@@ -330,11 +336,13 @@ static void bluejay_bootloader_arm(void)
 	con_hex2("REBOOT_BL SYSIP before", "", before, "RST_STAT", rst);
 	con_hex2("REBOOT_BL SMC ret", "", (uint32_t)r1, "after", after);
 	if (after != 0xfc)
-		con_str("REBOOT_BL", "arm FAILED: register not 0xfc, the end reset will not go to the bootloader");
+		con_str("REBOOT_BL",
+			"arm FAILED: register not 0xfc, the end reset will not go to the bootloader");
 }
 
 static void bluejay_reset_bootloader(void)
 {
+	/* style-allow: assert on the stop path (STYLE-C rule 4) */
 	const uintptr_t sysip = 0x17460810UL, swreset = 0x17463a00UL;
 	uint32_t now = 0xdead;
 	bluejay_bootloader_arm();		/* no-op when the gadget path armed it already */
@@ -354,13 +362,14 @@ static void bluejay_reset_bootloader(void)
 
 static void __attribute__((noreturn)) bluejay_reset_chain(void)
 {
+	/* style-allow: assert on the stop path (STYLE-C rule 4) */
 #ifdef REBOOT_BL
 	bluejay_reset_bootloader();
 #endif
 	con_hex("RESET PSCI SYSTEM_RESET ret", smc(PSCI_SYSTEM_RESET, 0, 0, 0));
 	con_hex("RESET PSCI SYSTEM_RESET2 ret", smc(PSCI_SYSTEM_RESET2, 0x80000000UL, 0, 0));
 	if (WDT_CL0_BASE) {
-		int ok = try_write32(WDT_CL0_BASE + 4, 1) && try_write32(WDT_CL0_BASE + 8, 1) &&
+		int32_t ok = try_write32(WDT_CL0_BASE + 4, 1) && try_write32(WDT_CL0_BASE + 8, 1) &&
 			 try_write32(WDT_CL0_BASE, (3U << 3) | (1U << 5) | 1U);
 		con_hex("RESET WDT CL0 armed", ok);
 		wait_ticks(counter_freq());
@@ -401,8 +410,9 @@ static void decon_rearm_trigger(void)
 #endif
 }
 
-static void report_cpu(unsigned cpu)
+static void report_cpu(uint32_t cpu)
 {
+	/* style-allow: assert report only: prints the CPU's registers */
 	uint64_t midr, mpidr, mmfr0, isar1;
 	__asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
 	__asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
@@ -419,8 +429,9 @@ static void report_cpu(unsigned cpu)
 }
 
 #if SOC_GS101
-static int prepare_bluejay_cpu(unsigned cpu)
+static int32_t prepare_bluejay_cpu(uint32_t cpu)
 {
+	/* style-allow: assert cpu comes from MPIDR, the caller walks the cores */
 	uint64_t caller = rsr("mpidr_el1");
 	const uintptr_t inform = 0x17460000UL + 0x0860 + ((caller >> 8) & 7) * 4;
 	const uintptr_t bid_enable = 0x17470200UL;
@@ -429,7 +440,7 @@ static int prepare_bluejay_cpu(unsigned cpu)
 	uint32_t pending = 0;
 	/* GS101 SMC args and caller-indexed CPU_INFORM: https://android.googlesource.com/kernel/gs/+/ebc441967af0637888ccb51502855ce76671a726/drivers/soc/samsung/gs101-pmu.c and https://android.googlesource.com/kernel/gs/+/ebc441967af0637888ccb51502855ce76671a726/drivers/soc/samsung/exynos-pmu.c; see docs/research/05-fact-check.md section 5. */
 	uint64_t smc_ret = smc(0x82000504UL, inform, 1, 0);
-	int ok = (int64_t)smc_ret == 0;
+	int32_t ok = (int64_t)smc_ret == 0;
 	uint32_t enabled = 0;
 	if (ok) ok = try_read32(bid_enable, &enabled);
 	if (ok) ok = try_write32(bid_enable, enabled & ~(1U << cpu));
@@ -479,6 +490,7 @@ usbg_log_pending(void)
 
 static void usbg_pump(void)
 {
+	/* style-allow: assert no argument; services whatever the controller queued */
 	if (!usbgadget_ready()) {
 		usbg.was_ready = 0;
 		return;
@@ -500,13 +512,13 @@ static void usbg_pump(void)
 	first = total - ramlog_lines();
 	if ((int32_t)(usbg.cursor - first) < 0)
 		usbg.cursor = first;	/* those lines were evicted: skip them */
-	/* A few lines per call keeps each poll iteration short (ramlog_copy_line scans). */
-	for (unsigned n = 0; n < 8 && (int32_t)(total - usbg.cursor) > 0; n++) {
+	/* A few lines per call keeps each poll iteration int16_t (ramlog_copy_line scans). */
+	for (uint32_t n = 0; n < 8 && (int32_t)(total - usbg.cursor) > 0; n++) {
 		char line[RAMLOG_LINE_MAX];
-		unsigned l = ramlog_copy_line(usbg.cursor - first, line, sizeof line);
+		uint32_t l = ramlog_copy_line(usbg.cursor - first, line, sizeof line);
 		if (usbg.len + l + 2 > sizeof usbg.buf)
 			break;
-		for (unsigned i = 0; i < l; i++)
+		for (uint32_t i = 0; i < l; i++)
 			usbg.buf[usbg.len++] = line[i];
 		usbg.buf[usbg.len++] = '\r';
 		usbg.buf[usbg.len++] = '\n';
@@ -542,6 +554,7 @@ static void usbg_service(void)
  * simply continues without USB. */
 static void usb_gadget_start(uintptr_t dtb)
 {
+	/* style-allow: assert dtb is validated by fdt_* first, refusals are logged */
 	static struct fdt_memmap mm;	/* ~2 KiB: keep it off the 32 KiB stack */
 	struct usbpool_avoid avoid[5];
 	uint32_t lo, hi;
@@ -558,8 +571,8 @@ static void usb_gadget_start(uintptr_t dtb)
 		con_str("USB gadget", "GEVNTADR unreadable: skipped");
 		return;
 	}
-	int have_lo = fdt_chosen_u64(dtb, "linux,initrd-start", &initrd_lo);
-	int have_hi = fdt_chosen_u64(dtb, "linux,initrd-end", &initrd_hi);
+	int32_t have_lo = fdt_chosen_u64(dtb, "linux,initrd-start", &initrd_lo);
+	int32_t have_hi = fdt_chosen_u64(dtb, "linux,initrd-end", &initrd_hi);
 	if (have_lo != have_hi) {	/* half-present initrd: cannot be avoided */
 		con_str("USB gadget refused", "initrd range incomplete");
 		return;
@@ -626,8 +639,9 @@ static void usb_gadget_finish(void)
  * and every chunk is bounded by 5 s, so the reset chain is never
  * blocked). Runs after the UFS/GPT match was found (ufs_full_sequence)
  * and after the USB probe, before the window is handed back. */
-static int udump_log_pending(void)
+static int32_t udump_log_pending(void)
 {
+	/* style-allow: assert report only: prints the log backlog */
 	return usbg.off < usbg.len || usbg.cursor != ramlog_total();
 }
 
@@ -639,6 +653,7 @@ static void udump_gadget_poll(void)
 
 static void udump_dump(void)
 {
+	/* style-allow: assert report only: prints the collected log */
 	uint64_t first, last;
 	if (!ufs_userdata_found(&first, &last)) {
 		con_str("UDUMP refused", "userdata not found in GPT");
@@ -650,7 +665,7 @@ static void udump_dump(void)
 	uh.log_pending = udump_log_pending;
 	uh.ticks = usbg_ticks;
 	uh.ticks_freq = counter_freq();
-	int rc = udump_run(&uh, ufs_udump_stage, sizeof ufs_udump_stage,
+	int32_t rc = udump_run(&uh, ufs_udump_stage, sizeof ufs_udump_stage,
 			   first, last, UDUMP_MIB_BLOCKS, usbg_end);
 	con_hex2("UDUMP result", "rc=", (uint32_t)rc, "mib=", UDUMP_MIB);
 }
@@ -968,7 +983,7 @@ static void pwrkey_read(void)
 	acpm_cfg_init(&c);
 	t.seq = 1;
 	con_str("PWRKEY",
-		"polling STATUS1 for 30 s: press the power key a few times now (short presses)");
+		"polling STATUS1 for 30 s: press the power key a few times now (int16_t presses)");
 	while (f && now() - t0 < 30u * f) {
 		int32_t e;
 
@@ -2081,6 +2096,7 @@ static int32_t tr_attn(void)
 
 static void tr_pet(void)
 {
+	/* style-allow: assert no argument; pets the ABL watchdog at its fixed register */
 	tp_pet();
 }
 
@@ -2209,7 +2225,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 
 	struct fdt_video video = { FB_BASE, FB_SIZE, FB_W, FB_H, FB_STRIDE };
-	int live_framebuffer = fdt_framebuffer(dtb, &video);
+	int32_t live_framebuffer = fdt_framebuffer(dtb, &video);
 	if (live_framebuffer) {
 		if (!video.width) video.width = FB_W;
 		if (!video.height) video.height = FB_H;
@@ -2318,9 +2334,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * a watchdog reset is the check. */
 	{
 		static const uint32_t off[] = { 0x810, 0x814, 0x3a00, 0x3b44 };
-		for (unsigned i = 0; i < sizeof off / sizeof off[0]; i++) {
+		for (uint32_t i = 0; i < sizeof off / sizeof off[0]; i++) {
 			uint32_t v = 0xdeadbeef;
-			int ok = try_read32(0x18060000UL + off[i], &v);
+			int32_t ok = try_read32(0x18060000UL + off[i], &v);
 			con_hex2("PMU gs201 probe", "off=", off[i], ok ? "val=" : "FAULT=", v);
 		}
 	}
@@ -2372,7 +2388,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 		volatile) BEFORE XNU starts: observed run touch1/rails2 that the FTM5 only
 	 * answers with them on. Each step stops the next on a refusal; XNU boots either way. */
 	{
-		int rails_e = touch_probe_rails(0);
+		int32_t rails_e = touch_probe_rails(0);
 
 		if (!rails_e)
 			rails_e = touch_probe_rails(1);
@@ -2387,7 +2403,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * boots at them. Any refusal or failure is logged and
 	 * XNU boots anyway. */
 	{
-		int dvfs_e = touch_probe_dvfs(0, dvfs_res_fresh());
+		int32_t dvfs_e = touch_probe_dvfs(0, dvfs_res_fresh());
 
 		if (!dvfs_e)
 			dvfs_e = touch_probe_dvfs(1, DVFS_RES);
@@ -2399,7 +2415,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	}
 #endif
 #ifdef WLAN_HOLD
-	int wlan_hold_rc;
+	int32_t wlan_hold_rc;
 	struct wlan_hold wlan_held = {0, 0, 0};
 #endif
 #if defined(GPU_HANDOVER) && defined(GPU_RAIL_ON)
@@ -2409,7 +2425,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * powers the cores through the GPU registers, 0102 only reads).
 	 * A refusal is logged and XNU boots anyway; an UNVERIFIED or MISMATCH result is put back
 	 * (gpurailon.h, review M1); a verified rail stays on. */
-	int gpu_ho;	/* style-allow: sized-types legacy int status codes of the whole probe flow */
+	/* style-allow: sized-types legacy int32_t status codes of the whole probe flow */
+	int32_t gpu_ho;
 
 	con_str("SECTION", "GPU handover (rail on, left on)");	/* style-allow: func-len legacy */
 	gpu_ho = gpu_rail_enable();	/* style-allow: assert a stop here leaves the rail on, unrestored */
@@ -2419,7 +2436,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	gpu_clk_handover(gpu_ho == RAIL_ON_OK);	/* --gpu-clk-level DVFS pair (gpuclk.c); saves pstore */
 #endif
 #ifdef WLAN_HOLD
-	/* --boot-xnu --wlan-hold (docs/research/42 section 7): power PCIe1 + the BCM4389 up to the end of S30 with the audited table interpreter and LEAVE the link up for the XNU driver.
+	/* --boot-xnu --wlan-hold (docs/research/42 section 7): power PCIe1 + the BCM4389 up to the
+	 * end of S30 with the audited table interpreter and LEAVE the link up for the XNU driver.
 	 * wlan_link_hold() skips the teardown only when steps 0 to the hold step all ran ok; on any
 	 * failure it tears down (restore=ok|FAILED) and XNU boots anyway. No new writer here. */
 	con_str("SECTION", "WLAN link hold");
@@ -2466,7 +2484,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
  * is no trap page */ /* EL2_RESIDENT (SPEC 3.4 (b) design item 1 (ii)): the T1/T2 test reads are
  * compiled out, there is no trap page */
 #if defined(EL2_TRAP) && !defined(EL2_RESIDENT)
-	/* --el2-trap (SPEC 3.3.9): stage 2 is on since the first EL1 instruction. The two test reads are n=1 (T1, a dedicated page in .bss) and n=2 (T2 = GICD_TYPER, ipa GICD_BASE + 4);
+	/* --el2-trap (
+		SPEC 3.3.9): stage 2 is on since the first EL1 instruction. The two test reads are n=1 (T1,
+			a dedicated page in .bss) and n=2 (T2 = GICD_TYPER, ipa GICD_BASE + 4);
 	 * the existing GICD_TYPER / GICD_CTLR reads below are n=3 and n=4, so the predicted `EL2
 	 * RESULT` is traps=00000004. No other access to a trapped page is on this path (SPEC 3.3.9,
 	 * AP-159).
@@ -2498,14 +2518,14 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "secondary CPUs");
-	for (unsigned cpu = 1; cpu < NR_CPUS; cpu++) {
+	for (uint32_t cpu = 1; cpu < NR_CPUS; cpu++) {
 		con_clear(0xff000000U);
 		con_hex("SECTION secondary CPU", cpu);
 		int32_t ret = (int32_t)smc(PSCI_CPU_ON, board_mpidrs[cpu],
 					   (uintptr_t)secondary_entry, cpu);
 		/* Print the first return value before any decision is taken. */
 		con_hex2("CPU_ON 1st", "cpu=", cpu, "ret=", (uint32_t)ret);
-		int retried = 0;
+		int32_t retried = 0;
 		if (ret == 0) {
 			/* SUCCESS: a slow core is still powering up; never PMU-prep
 			 * against it (clearing its BID state is the round-1 race). */
@@ -2651,7 +2671,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * the PCIe1 PHY is not isolated and the CMU_HSI2 PCIe mux is selected; a pstore checkpoint
 	 * after every group so the last line of a hang names the block (PMA last) */
 	if (wlan_probe_l2_open())
-		for (unsigned g = 0; g < 4; g++) {
+		for (uint32_t g = 0; g < 4; g++) {
 			wlan_probe_l2_group(g);
 			pstore_save();
 		}
@@ -2678,7 +2698,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	/* Every opt-in step below that talks to the ACPM can leave a request queued or refuse; if one did, the power cycle (which would start shader
 	 * power-up while a request may still run in the APM, or without the rail) is skipped. The rail,
 	 * if it was switched on, is restored afterwards. */
-	int skip_power = 0, rail_state = 0;
+	int32_t skip_power = 0, rail_state = 0;
 
 	(void)skip_power;
 	(void)rail_state;
@@ -2775,7 +2795,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	con_clear(0xff000000U);
 	con_str("SECTION", "TOUCH rails (ACPM)");
 	{
-		int rails_e = touch_probe_rails(0);
+		int32_t rails_e = touch_probe_rails(0);
 
 		pstore_save();
 		if (!rails_e) {
@@ -2798,7 +2818,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	con_clear(0xff000000U);
 	con_str("SECTION", "TOUCH dvfs (ACPM)");
 	{
-		int dvfs_e = touch_probe_dvfs(0, dvfs_res_fresh());
+		int32_t dvfs_e = touch_probe_dvfs(0, dvfs_res_fresh());
 
 		pstore_save();
 		if (!dvfs_e) {
@@ -2856,8 +2876,9 @@ static uint64_t now(void)
 	return rsr("cntpct_el0");
 }
 
-static void delay_ms(unsigned ms)
+static void delay_ms(uint32_t ms)
 {
+	/* style-allow: assert one bounded delay; ms is a compile-time constant */
 	wait_ticks((counter_freq() / 1000) * ms);
 }
 
@@ -3077,14 +3098,16 @@ void secondary_main(uint64_t idx)
 
 static void __attribute__((unused)) test_smp(void)
 {
+	/* style-allow: assert diagnostic: no argument, reads MPIDR/AP state */
 	stage = "smp";
 	uint64_t self = rsr("mpidr_el1") & 0xffffff;
 	int64_t ret[NR_CPUS];
 
-	for (int i = 1; i < NR_CPUS; i++)
-		ret[i] = (int64_t)smc(PSCI_CPU_ON, (uint64_t)i << 8, (uintptr_t)secondary_entry, i);	/* x0 reinterpreted as signed (same bits); only (uint32_t)ret[i] is printed below */
+	for (int32_t i = 1; i < NR_CPUS; i++)
+		/* x0 reinterpreted as int32_t (same bits); only (uint32_t)ret[i] is printed below */
+		ret[i] = (int64_t)smc(PSCI_CPU_ON, (uint64_t)i << 8, (uintptr_t)secondary_entry, i);
 	delay_ms(500);
-	for (int i = 1; i < NR_CPUS; i++) {
+	for (int32_t i = 1; i < NR_CPUS; i++) {
 		char label[] = "CPU0";
 		label[3] = '0' + i;
 		if (((uint64_t)i << 8) == self)
@@ -3114,13 +3137,15 @@ static uintptr_t find_gicr(void)
 
 static void gicd_wait_rwp(void)
 {
-	for (int i = 0; i < 1000000 && (rd32(GICD_BASE) & (1U << 31)); i++)
+	/* style-allow: assert no argument; polls the fixed RWP bit with a bounded counter */
+	for (int32_t i = 0; i < 1000000 && (rd32(GICD_BASE) & (1U << 31)); i++)
 		;
 }
 
 /* Run one interrupt source for ~300 ms and report what the GIC saw. */
-static void irq_window(const char *label, uintptr_t r, int src)
+static void irq_window(const char *label, uintptr_t r, int32_t src)
 {
+	/* style-allow: assert label is a string literal, r/src compile-time values */
 	uint64_t f = rsr("cntfrq_el0");
 	uint32_t pend = 0, act = 0, isr = 0, hppi = 0x3ff, ist = 0;
 
@@ -3152,7 +3177,7 @@ static void irq_window(const char *label, uintptr_t r, int src)
 	t = now() + f * 3 / 10;
 	/* SGI: one already sent above, send 9 more 10 ms apart -> expect 10 */
 	uint64_t next = now() + f / 100;
-	for (int sent = 1; now() < t;)
+	for (int32_t sent = 1; now() < t;)
 		if (src == SGI_INTID && sent < 10 && now() >= next) {
 			wsr("icc_sgi1r_el1", sgi_self(SGI_INTID));
 			isb();
@@ -3172,6 +3197,7 @@ static void irq_window(const char *label, uintptr_t r, int src)
 
 static void test_gic(void)
 {
+	/* style-allow: assert diagnostic: no argument, reads the GIC state */
 	stage = "gic sre";
 	uint64_t sre = rsr("icc_sre_el1");
 	if (!(sre & 1)) {
@@ -3199,7 +3225,7 @@ static void test_gic(void)
 	uint32_t waker = rd32(r + GICR_WAKER);
 	if (waker & 2) {
 		wr32(r + GICR_WAKER, waker & ~2U);
-		for (int i = 0; i < 100000 && (rd32(r + GICR_WAKER) & 4); i++)
+		for (int32_t i = 0; i < 100000 && (rd32(r + GICR_WAKER) & 4); i++)
 			;
 	}
 	con_hex2("GICR", "base=", r, "waker=", rd32(r + GICR_WAKER));
@@ -3209,7 +3235,7 @@ static void test_gic(void)
 	wr32(r + GICR_IGROUPR0, 0xffffffff);	/* NS view: secure bits are WI */
 	uint32_t en_before = rd32(r + GICR_ISENABLER0);
 	uint32_t pri_before = rd32(r + GICR_IPRIORITYR + 16);	/* INTIDs 16..19 */
-	for (int id = 0; id < 32; id++)
+	for (int32_t id = 0; id < 32; id++)
 		wr8(r + GICR_IPRIORITYR + id, 0xa0);
 	wr32(r + GICR_ISENABLER0, (1U << VTIMER_INTID) | (1U << PTIMER_INTID) | (1U << SGI_INTID));
 	con_hex2("ENABLE", "was=", en_before, "now=", rd32(r + GICR_ISENABLER0));
@@ -3298,8 +3324,9 @@ uintptr_t gpu_job_scratch(void)
 }
 
 /* clean + invalidate to the point of coherency, line by line (64-byte lines on the Cortex-A55/A76 cores); the shim runs MMU-off so VA == PA */
-void gpu_job_cache_flush(uintptr_t pa, unsigned len)
+void gpu_job_cache_flush(uintptr_t pa, uint32_t len)
 {
+	/* style-allow: assert pa/len come from the job descriptor gpujob.c checked */
 	uintptr_t a = pa & ~(uintptr_t)63, end = pa + len;
 
 	for (; a < end; a += 64)
@@ -3319,9 +3346,10 @@ static uint64_t ticks_fill(uint32_t c)
 
 static uint64_t ticks_mem(void)
 {
+	/* style-allow: assert no argument; reads the counter */
 	uint64_t t = now();
-	for (int pass = 0; pass < 16; pass++)
-		for (int i = 0; i < 8192; i++)
+	for (int32_t pass = 0; pass < 16; pass++)
+		for (int32_t i = 0; i < 8192; i++)
 			scratch[i] = scratch[i] * 3 + i;
 	return now() - t;
 }

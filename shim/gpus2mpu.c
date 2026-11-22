@@ -98,7 +98,9 @@ static uintptr_t base_of(uint32_t i)
 	case 1: return GPU_S2MPU_G3D1;
 	case 2: return GPU_S2MPU_G3D2;
 	case 3: return GPU_S2MPU_G3D3;
-	default:	/* the only caller loops i < 4: unreachable, say so if that ever changes (AGENTS rule 8); the read stays a fault-guarded read */
+	/* the only caller loops i < 4: unreachable, say so if that ever changes (AGENTS rule 8); the
+	 * read stays a fault-guarded read */
+	default:
 		con_str("GPU", "GPU GAP: S2MPU base_of: index beyond G3D3, reading G3D3");
 		return GPU_S2MPU_G3D3;
 	}

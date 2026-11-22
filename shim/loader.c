@@ -197,8 +197,11 @@ const char *loader_boot(uintptr_t dtb)
 		return "ramdisk overlaps kernel memory";
 
 #ifdef EL2_RESIDENT
-	/* review el2-b2-report-r1 F3: stage 2 stays live and EL2 owns the vectors, tables and stack inside [_head, _end); copy64/zero64 or XNU would overwrite them. Checked, not inferred (rule 7). */
-	if (payload_ranges_overlap((uint64_t)(uintptr_t)_head, (uint64_t)(uintptr_t)_end, p->phys_base, p->phys_base + p->mem_size)) {
+	/* review el2-b2-report-r1 F3: stage 2 stays live and EL2 owns the vectors, tables and stack
+	 * inside [_head, _end); copy64/zero64 or XNU would overwrite them. Checked, not inferred
+	 * (rule 7). */
+	if (payload_ranges_overlap((uint64_t)(uintptr_t)_head, (uint64_t)(uintptr_t)_end, p->phys_base,
+		p->phys_base + p->mem_size)) {
 		con_hex("EL2 GAP: image overlaps XNU RAM, _head", (uint64_t)(uintptr_t)_head);
 		con_hex("EL2 GAP: image overlaps XNU RAM, _end", (uint64_t)(uintptr_t)_end);
 		return "EL2 image inside XNU RAM";
@@ -249,11 +252,15 @@ const char *loader_boot(uintptr_t dtb)
 	ba->Video.v_depth = 32;
 	con_hex2("BOOTARG", "pa=", ba_pa, "top=", top);
 #ifdef EL2_RESIDENT
-	/* SPEC 3.4 (b) design item 2: what XNU is told and what EL2 looks like at the jump. No EL2 register is written on this path: stage 2, VBAR_EL2 and the EL2 stack stay live (item 1 (iii)). */
+	/* SPEC 3.4 (b) design item 2: what XNU is told and what EL2 looks like at the jump. No EL2
+	 * register is written on this path: stage 2, VBAR_EL2 and the EL2 stack stay live (item 1
+	 * (iii)). */
 	con_hex("ENTRY EL", probe_entry_el);
 	con_hex("EL2 IMG _head", (uint64_t)(uintptr_t)_head);
 	con_hex("EL2 IMG _end", (uint64_t)(uintptr_t)_end);
-	el2_print_report();		/* census + the S2 readbacks `EL2 S2 ON hcr/vtcr/vttbr` (+ the empty ring and RESULT traps=0 gaps=0) */
+	/* census + the S2 readbacks `EL2 S2 ON hcr/vtcr/vttbr` (+ the empty ring and RESULT traps=0
+	 * gaps=0) */
+	el2_print_report();
 	el2_print_resident(bootflags);
 #endif
 

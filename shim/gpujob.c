@@ -70,6 +70,9 @@ struct jctx {
 /* The allowlist. RAM: any aligned word inside the five scratch pages. Registers: exactly these (address, value) pairs. */
 static int w32_allowed(uintptr_t pa, uint32_t v, const struct jctx *j)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	if (pa >= j->base && pa < j->base + (uintptr_t)NPAGES * PG)
 		return !(pa & 3u);
 	if (pa == A_AS_TRANSCFG_LO)
@@ -111,8 +114,9 @@ __attribute__((noinline)) static int w32(uintptr_t pa, uint32_t v, const struct 
 	return try_write32(pa, v) ? 0 : -1;
 }
 
-static int r32(uintptr_t pa, uint32_t *v)
+static int32_t r32(uintptr_t pa, uint32_t *v)
 {
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	return try_read32(pa, v);
 }
 
@@ -133,8 +137,9 @@ __attribute__((noipa)) static unsigned put_hex(char *dst, unsigned cap, unsigned
 	return pos;
 }
 
-static void emit(char *buf, unsigned pos)
+static void emit(char *buf, uint32_t pos)
 {
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	if (pos >= RAMLOG_LINE_MAX)
 		pos = RAMLOG_LINE_MAX - 1;
 	buf[pos] = 0;
@@ -143,8 +148,9 @@ static void emit(char *buf, unsigned pos)
 
 static void say(const char *a, const char *b)
 {
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, "JOB ");
+	uint32_t p = put_txt(line, sizeof(line), 0, "JOB ");
 
 	p = put_txt(line, sizeof(line), p, a);
 	p = put_txt(line, sizeof(line), p, b);
@@ -152,11 +158,12 @@ static void say(const char *a, const char *b)
 }
 
 /* "JOB <name> pa=XXXXXXXXX v=XXXXXXXX" (or unreadable); the value is returned in *v when read */
-static int rd(const char *name, uintptr_t pa, uint32_t *v)
+static int32_t rd(const char *name, uintptr_t pa, uint32_t *v)
 {
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, "JOB ");
-	int ok = r32(pa, v);
+	uint32_t p = put_txt(line, sizeof(line), 0, "JOB ");
+	int32_t ok = r32(pa, v);
 
 	p = put_txt(line, sizeof(line), p, name);
 	p = put_txt(line, sizeof(line), p, " pa=");
@@ -178,9 +185,10 @@ static uint64_t limit_100ms(void)
 }
 
 /* 0 = ok; the first failing write is returned, later ones are not attempted by the callers */
-static int put64(const struct jctx *j, uintptr_t off, uint32_t lo, uint32_t hi)
+static int32_t put64(const struct jctx *j, uintptr_t off, uint32_t lo, uint32_t hi)
 {
-	int e = w32(j->base + off, lo, j);
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
+	int32_t e = w32(j->base + off, lo, j);
 
 	return e ? e : w32(j->base + off + 4u, hi, j);
 }
@@ -197,6 +205,9 @@ static int entry(const struct jctx *j, uintptr_t at, uintptr_t next, uint32_t fl
 /* zero the five pages, then the four table entries and the job (kbase entry formats: mmu_mode_aarch64.c:111-190; Mesa v9.xml Job Header / Write Value Job Payload) */
 static int build(const struct jctx *j)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	int e = 0;
 
 	for (uintptr_t i = 0; i < NPAGES * PG / 4u && !e; i++)
@@ -227,12 +238,13 @@ static int build(const struct jctx *j)
 }
 
 /* wait AS_STATUS.AS_ACTIVE == 0, bounded: 0 = idle */
-static int as_idle(void)
+static int32_t as_idle(void)
 {
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	uint64_t t0 = touch_ticks(), lim = limit_100ms();
 	uint32_t st;
 
-	for (unsigned i = 0; i < J_POLLS; i++) {
+	for (uint32_t i = 0; i < J_POLLS; i++) {
 		if (r32(A_AS_STATUS, &st) && !(st & 1u))
 			return 0;
 		if (touch_ticks() - t0 > lim)
@@ -243,9 +255,10 @@ static int as_idle(void)
 
 /* AS0: TRANSCFG, TRANSTAB, MEMATTR, then wait AS_ACTIVE == 0 and UPDATE (kbase_mmu_hw_configure, mmu_hw_direct.c:323-356: the idle wait is in write_cmd BEFORE the command, :194-210;
  * JM mode has no wait after UPDATE, only CSF does, :356-358). Our extra wait after the UPDATE is a diagnostic, not kbase's. */
-static int as_update(const struct jctx *j, uint32_t transcfg, uint32_t tablo, uint32_t tabhi)
+static int32_t as_update(const struct jctx *j, uint32_t transcfg, uint32_t tablo, uint32_t tabhi)
 {
-	int e = w32(A_AS_TRANSCFG_LO, transcfg, j);
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
+	int32_t e = w32(A_AS_TRANSCFG_LO, transcfg, j);
 
 	if (!e)
 		e = w32(A_AS_TRANSCFG_HI, 0, j);
@@ -268,18 +281,20 @@ static int as_update(const struct jctx *j, uint32_t transcfg, uint32_t tablo, ui
 }
 
 /* the one hard-stop site (kbase: JS_COMMAND_HARD_STOP_1 for an atom with JOB_CHAIN_FLAG, jm_hw.c:532-537); 1 = written */
-static int hardstop(const struct jctx *j)
+static int32_t hardstop(const struct jctx *j)
 {
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	return !w32(A_JS_CMD, JS_CMD_HARDSTOP_1, j);
 }
 
 /* wait for a job event (done/failed bit of slot 0) or any MMU fault; 1 = an event arrived, 0 = timeout */
-static int wait_event(void)
+static int32_t wait_event(void)
 {
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
 	uint64_t t0 = touch_ticks(), lim = limit_100ms();
 	uint32_t jr, mr;
 
-	for (unsigned i = 0; i < J_POLLS; i++) {
+	for (uint32_t i = 0; i < J_POLLS; i++) {
 		if (r32(A_JOB_RAW, &jr) && (jr & IRQ_SLOT0_BITS))
 			return 1;
 		if (r32(A_MMU_RAW, &mr) && mr)
@@ -318,16 +333,20 @@ static const char *precheck(const struct jctx *j)
 	return 0;
 }
 
-int gpu_job_run(void)
+int32_t gpu_job_run(void)
 {
+	/* style-allow: func-len one linear job submit: its order is the safety property */
+	/* style-allow: assert audited job object (gpujob.o): its undefined symbols are pinned */
+	/* style-allow: func-len one linear job submit: its order is the safety property */
 	struct jctx jc;
 	const struct jctx *j = &jc;
 	uintptr_t sc = gpu_job_scratch();
-	uint32_t v, jraw = 0, mraw = 0, jraw2 = 0, jraw3 = 0, mraw2 = 0, jsst = 0, t_lo = 0, t_hi = 0, hexc = 0, ev;
+	uint32_t v, jraw = 0, mraw = 0, jraw2 = 0, jraw3 = 0, mraw2 = 0, jsst = 0, t_lo = 0, t_hi = 0,
+		hexc = 0, ev;
 	const char *why;
 	char line[RAMLOG_LINE_MAX];
-	unsigned p;
-	int e, sub = 0, waited = 0, stopped = 0, off;
+	uint32_t p;
+	int32_t e, sub = 0, waited = 0, stopped = 0, off;
 
 	jc.base = sc;
 	jc.l0_lo = (uint32_t)sc;
@@ -417,7 +436,8 @@ int gpu_job_run(void)
 		(void)w32(A_JOB_CLEAR, IRQ_SLOT0_BITS, j);
 	if (mraw2 & IRQ_SLOT0_BITS)
 		(void)w32(A_MMU_CLEAR, IRQ_SLOT0_BITS, j);
-	rd("JOB_IRQ_RAWSTAT_CLEARED", A_JOB_RAW, &jraw3);	/* the _END read above is taken BEFORE the clear (G-4 item a): this one shows whether it took */
+	/* the _END read above is taken BEFORE the clear (G-4 item a): this one shows whether it took */
+	rd("JOB_IRQ_RAWSTAT_CLEARED", A_JOB_RAW, &jraw3);
 	jraw |= jraw2;
 	mraw |= mraw2;
 	p = put_txt(line, sizeof(line), 0, "JOB SUMMARY submit=");

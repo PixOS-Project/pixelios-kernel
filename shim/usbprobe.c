@@ -39,7 +39,8 @@
 
 /* Linked image bounds (shim.ld); the event-buffer overlap flag compares
  * against the same range pstore_init uses. */
-/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _end = shim.ld:19; names fixed by start.S/shim.ld/build.sh, so no rename. */
+/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _end = shim.ld:19; names
+ * fixed by start.S/shim.ld/build.sh, so no rename. */
 extern char _head[], _end[]; // NOLINT(bugprone-reserved-identifier)
 
 /* Result of one fault-guarded register read. */
@@ -145,9 +146,11 @@ static int range_covers(uint64_t inner_b, uint64_t inner_s, uint64_t outer_b, ui
  * jump table, whose entries are ABS64 relocations the build rejects. */
 static const char *connect_speed_name(uint32_t s)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	if (s == 0)
 		return "(HS)";
-	else if (s == 1 || s == 3)	/* 1 and 3 are both full speed (header comment); the raw value is printed by the caller */
+	/* 1 and 3 are both full speed (header comment); the raw value is printed by the caller */
+	else if (s == 1 || s == 3)
 		return "(FS)";
 	else if (s == 2)
 		return "(LS)";

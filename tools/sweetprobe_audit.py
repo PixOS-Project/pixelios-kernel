@@ -118,14 +118,14 @@ def check_acpm_slc_source_text(src: str, name: str = "acpm.c") -> None:
     call = "e=xfer_eb(&d,XM_SLCV,0u,0u,ACPM_SLC_PT_VERSION,0u,t,&t->a,h.esz_b);"
     if norm.count(call) != 1 or "returnxfer_eb(c,mode,w0,w1,w2,w3,t,x,ACPM_ELEM_BYTES);" not in norm:
         raise AssertionError(f"{name}: the SLC request is exactly {call} and xfer is the 16-byte wrapper")
-    i = code.find("int acpm_slc_version(")
+    i = code.find("int32_t acpm_slc_version(")
     a, b = _span(code[i:], "acpm_slc_version")
     body = re.sub(r"\s+", "", code[i + a:i + b])
     if "describe_n(&d,&h,EB_16|EB_32)" not in body or body.find("describe_n(") > body.find("xfer_eb(") or "refuse(&t->a,e,h.why)" not in body:
         raise AssertionError(f"{name}: acpm_slc_version describes the channel first and refuses on failure before the request")
     if re.search(r"\b(for|while)\b", body):
         raise AssertionError(f"{name}: acpm_slc_version must not loop (no retry)")
-    j = code.find("int acpm_slc_describe(")
+    j = code.find("int32_t acpm_slc_describe(")
     a, b = _span(code[j:], "acpm_slc_describe")
     dbody = re.sub(r"\s+", "", code[j + a:j + b])
     if "xfer" in dbody or "try_write32" in dbody or "ch!=ACPM_SLC_CH&&ch!=ACPM_SLC_ASYNC_CH" not in dbody:

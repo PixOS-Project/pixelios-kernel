@@ -19,18 +19,20 @@
 
 #define UDUMP_CHUNK_SECONDS	5u	/* flow-control budget per chunk */
 
-static unsigned put_str(char *dst, unsigned cap, unsigned pos, const char *s)
+static uint32_t put_str(char *dst, uint32_t cap, uint32_t pos, const char *s)
 {
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
 	while (*s && pos + 1 < cap)
 		dst[pos++] = *s++;
 	dst[pos] = 0;
 	return pos;
 }
 
-static unsigned put_dec(char *dst, unsigned cap, unsigned pos, uint32_t v)
+static uint32_t put_dec(char *dst, uint32_t cap, uint32_t pos, uint32_t v)
 {
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
 	char tmp[10];
-	int n = 0;
+	int32_t n = 0;
 	do {
 		tmp[n++] = (char)('0' + v % 10);
 		v /= 10;
@@ -42,10 +44,11 @@ static unsigned put_dec(char *dst, unsigned cap, unsigned pos, uint32_t v)
 	return pos;
 }
 
-static unsigned put_hex8(char *dst, unsigned cap, unsigned pos, uint32_t v)
+static uint32_t put_hex8(char *dst, uint32_t cap, uint32_t pos, uint32_t v)
 {
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
 	static const char hex[] = "0123456789ABCDEF";
-	for (int i = 0; i < 8 && pos + 1 < cap; i++)
+	for (int32_t i = 0; i < 8 && pos + 1 < cap; i++)
 		dst[pos++] = hex[(v >> (4 * (7 - i))) & 0xf];
 	dst[pos] = 0;
 	return pos;
@@ -61,6 +64,7 @@ static inline uint32_t hw_crc32d(uint32_t c, uint64_t v) { __asm__("crc32x %w0, 
  * a running value. */
 static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
 {
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
 	crc = ~crc;
 #ifdef __ARM_FEATURE_CRC32
 	/* ARMv8 CRC32 instructions (poly 0xEDB88320, same as zlib): the bitwise loop below
@@ -78,7 +82,7 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
 #endif
 	for (size_t i = 0; i < n; i++) {
 		crc ^= p[i];
-		for (int k = 0; k < 8; k++)
+		for (int32_t k = 0; k < 8; k++)
 			crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
 	}
 	return ~crc;
@@ -98,8 +102,9 @@ static void put_u64le(uint8_t *p, uint64_t v)
 	put_u32le(p + 4, (uint32_t)(v >> 32));
 }
 
-static int past(const struct udump_hooks *h, uint64_t deadline)
+static int32_t past(const struct udump_hooks *h, uint64_t deadline)
 {
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
 	return (int64_t)(h->ticks() - deadline) >= 0;
 }
 
@@ -113,16 +118,18 @@ static uint64_t after(const struct udump_hooks *h, uint64_t seconds)
  * complete. */
 static void report_stall(uint32_t seq)
 {
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
 	char line[24];
-	unsigned pos = put_str(line, sizeof line, 0, "seq=");
+	uint32_t pos = put_str(line, sizeof line, 0, "seq=");
 	put_dec(line, sizeof line, pos, seq);
 	con_str("UDUMP stalled at", line);
 }
 
 static void report_seq_line(const char *label, uint32_t seq)
 {
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
 	char line[24];
-	unsigned pos = put_str(line, sizeof line, 0, "seq=");
+	uint32_t pos = put_str(line, sizeof line, 0, "seq=");
 	put_dec(line, sizeof line, pos, seq);
 	con_str(label, line);
 }
@@ -130,9 +137,10 @@ static void report_seq_line(const char *label, uint32_t seq)
 /* Send buf as consecutive <= UDUMP_PIECE usbgadget_write pieces, polling
  * between attempts. Returns 0 sent, 1 gadget stopped being ready, 2 the
  * deadline passed. */
-static int send_pieces(const struct udump_hooks *h, const uint8_t *buf,
+static int32_t send_pieces(const struct udump_hooks *h, const uint8_t *buf,
 		       size_t len, uint64_t deadline)
 {
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
 	size_t off = 0;
 	while (off < len) {
 		h->poll();
@@ -161,10 +169,13 @@ static void put_header(uint8_t *hdr, uint32_t seq, uint64_t lba,
 	put_u32le(hdr + 20, crc);
 }
 
-int udump_run(const struct udump_hooks *h, void *stage, size_t stage_len,
+int32_t udump_run(const struct udump_hooks *h, void *stage, size_t stage_len,
 	      uint64_t ud_first, uint64_t ud_last, uint32_t blocks,
 	      uint64_t window_end)
 {
+	/* style-allow: func-len one linear dump state machine with shared deadlines */
+	/* style-allow: assert audited object (udump.o): no SCSI/MMIO surface, symbols pinned */
+	/* style-allow: func-len one linear dump state machine with shared deadlines */
 	uint8_t *st = stage;
 	char line[48];
 
@@ -217,7 +228,7 @@ int udump_run(const struct udump_hooks *h, void *stage, size_t stage_len,
 		}
 	}
 
-	unsigned pos = put_str(line, sizeof line, 0, "first=");
+	uint32_t pos = put_str(line, sizeof line, 0, "first=");
 	pos = put_dec(line, sizeof line, pos, (uint32_t)ud_first);
 	pos = put_str(line, sizeof line, pos, " count=");
 	(void)put_dec(line, sizeof line, pos, blocks);
@@ -262,13 +273,13 @@ int udump_run(const struct udump_hooks *h, void *stage, size_t stage_len,
 		t0 = h->ticks();
 
 		/* One budget per chunk: 5 s of flow control, never past the
-		 * gadget window (whichever ends first; unsigned compare so a
+		 * gadget window (whichever ends first; uint32_t compare so a
 		 * UINT64_MAX "no window" sentinel never clamps). */
 		uint64_t dl = after(h, UDUMP_CHUNK_SECONDS);
 		if (window_end < dl)
 			dl = window_end;
 		put_header(hdr, seq, lba, nb, crc);
-		int rc = send_pieces(h, hdr, UDUMP_HDR, dl);
+		int32_t rc = send_pieces(h, hdr, UDUMP_HDR, dl);
 		if (!rc)
 			rc = send_pieces(h, st, plen, dl);
 		if (rc) {

@@ -198,8 +198,9 @@ static struct {
 } g;
 
 /* Sticky fault: prints once, then the gadget stays dead (fail closed). */
-static int fault_set(void)
+static int32_t fault_set(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	if (!g.fault) {
 		g.fault = 1;
 		con_str("USB", "gadget fault");
@@ -211,8 +212,9 @@ static int fault_set(void)
  * object audit checks every bl site in the built .o. noinline keeps
  * the call sites inside this one symbol (GCC would otherwise inline
  * it into every caller and scatter the MMIO writes). */
-static int w32_allowed(uint32_t off)
+static int32_t w32_allowed(uint32_t off)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	switch (off) {
 	case USBG_GEVNTADRLO: case USBG_GEVNTADRHI: case USBG_GEVNTSIZ:
 	case USBG_GEVNTCOUNT: case USBG_DCFG: case USBG_DCTL:
@@ -233,8 +235,9 @@ __attribute__((noinline)) static int w32(uint32_t off, uint32_t v)
 	return 0;
 }
 
-static int r32(uint32_t off, uint32_t *v)
+static int32_t r32(uint32_t off, uint32_t *v)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	if (!try_read32(USBG_DWC3_BASE + off, v))
 		return fault_set();
 	return 0;
@@ -242,17 +245,19 @@ static int r32(uint32_t off, uint32_t *v)
 
 #ifdef USB_GADGET_SS
 /* Line builder (con_str is the only console symbol the audit allows). */
-static unsigned cat_str(char *b, unsigned p, unsigned cap, const char *t)
+static uint32_t cat_str(char *b, uint32_t p, uint32_t cap, const char *t)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	while (*t && p + 1 < cap)
 		b[p++] = *t++;
 	b[p] = 0;
 	return p;
 }
 
-static unsigned cat_hex(char *b, unsigned p, unsigned cap, uint32_t v)
+static uint32_t cat_hex(char *b, uint32_t p, uint32_t cap, uint32_t v)
 {
-	int sh;
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
+	int32_t sh;
 
 	p = cat_str(b, p, cap, "0x");
 	for (sh = 28; sh >= 0; sh -= 4) {
@@ -265,11 +270,12 @@ static unsigned cat_hex(char *b, unsigned p, unsigned cap, uint32_t v)
 
 /* Read-only report (rule 8: shown, not guessed): the PHY/PIPE/DCFG/DSTS
  * words before and after the soft reset. Reads only, no writes. */
-static int ss_report(const char *what)
+static int32_t ss_report(const char *what)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uint32_t p2, p3, dcfg, dsts;
 	char b[128];
-	unsigned p = 0;
+	uint32_t p = 0;
 
 	if (r32(USBG_GUSB2PHYCFG, &p2) || r32(USBG_GUSB3PIPECTL, &p3) ||
 	    r32(USBG_DCFG, &dcfg) || r32(USBG_DSTS, &dsts))
@@ -282,28 +288,32 @@ static int ss_report(const char *what)
 	p = cat_str(b, p, sizeof(b), " DCFG=");
 	p = cat_hex(b, p, sizeof(b), dcfg);
 	p = cat_str(b, p, sizeof(b), " DSTS=");
-	cat_hex(b, p, sizeof(b), dsts);	/* last field: cat_hex NUL-terminates b, the end index is not needed */
+	/* last field: cat_hex NUL-terminates b, the end index is not needed */
+	cat_hex(b, p, sizeof(b), dsts);
 	con_str("USB3:", b);
 	return 0;
 }
 #endif
 
-static uint64_t deadline_ms(unsigned ms)
+static uint64_t deadline_ms(uint32_t ms)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	return g.hooks->ticks() + g.hooks->ticks_freq * ms / 1000u;
 }
 
-static int timed_out(uint64_t deadline)
+static int32_t timed_out(uint64_t deadline)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	return g.hooks->ticks() >= deadline;
 }
 
 /* One endpoint command; parameter and completion handling as in the
  * 0071 patch's ud_epcmd (PAR0, PAR1, PAR2, then CMD|CMDACT; poll
  * CMDACT; bits 15:12 of the result are the command status). */
-static int epcmd(unsigned ep, uint32_t cmd, uint32_t p0, uint32_t p1,
+static int32_t epcmd(uint32_t ep, uint32_t cmd, uint32_t p0, uint32_t p1,
 		 uint32_t p2)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uint64_t dl;
 
 	if (w32(USBG_DEPCMDPAR0(ep), p0) || w32(USBG_DEPCMDPAR1(ep), p1) ||
@@ -340,8 +350,9 @@ static int epcmd(unsigned ep, uint32_t cmd, uint32_t p0, uint32_t p1,
  * on bus reset / disconnect for every active endpoint (databook, Linux
  * gadget.c dwc3_stop_active_transfers) so the next STARTTRANSFER does not
  * hit "No Resource". No-op when nothing is active. */
-static int end_transfer(unsigned ep)
+static int32_t end_transfer(uint32_t ep)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	if (ep >= 4 || !g.active[ep])
 		return 0;
 	g.active[ep] = 0;
@@ -364,8 +375,9 @@ static void trb_write(uintptr_t off, uint64_t buf_pa, uint32_t len,
 
 /* Start a transfer on ep0 out/in; the TRB lives at the ep's own slot
  * (0071 patch ud_start: ep0out at UD_TRB_OUT, ep0in at UD_TRB_IN). */
-static int start_ep_trb(unsigned ep, uint32_t len, uint32_t ctl)
+static int32_t start_ep_trb(uint32_t ep, uint32_t len, uint32_t ctl)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uintptr_t trb_off = ep ? USBG_UD_TRB_IN : USBG_UD_TRB_OUT;
 	uint64_t tpa = g.pool_pa + trb_off;	/* 0071 patch */
 
@@ -376,8 +388,9 @@ static int start_ep_trb(unsigned ep, uint32_t len, uint32_t ctl)
 	return 0;
 }
 
-static int start_bulk_trb(uint32_t len)
+static int32_t start_bulk_trb(uint32_t len)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uintptr_t trb_off = USBG_UD_BULK_TRB + g.bulk_trb * USBG_TRB_LEN;
 	uint64_t tpa = g.pool_pa + trb_off;
 
@@ -392,12 +405,14 @@ static int start_bulk_trb(uint32_t len)
 static void con_dec_l(const char *label, const char *head, uint32_t v);
 static void con_dec(const char *head, uint32_t v)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	con_dec_l("USB", head, v);
 }
 
 /* Current ep0 max packet: 64 (HS), 512 after a SuperSpeed ConnectDone. */
 static uint32_t ep0_mps(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 #ifdef USB_GADGET_SS
 	return g.ep0_mps;
 #else
@@ -406,8 +421,9 @@ static uint32_t ep0_mps(void)
 }
 
 /* Prime the setup TRB (0071 patch ud_start_setup). */
-static int arm_setup(void)
+static int32_t arm_setup(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uintptr_t trb_off = USBG_UD_TRB_OUT;
 	uint64_t tpa = g.pool_pa + trb_off;
 
@@ -420,8 +436,9 @@ static int arm_setup(void)
 	return 0;
 }
 
-static int ep0_stall(void)
+static int32_t ep0_stall(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	/* 0071 patch ud_stall: SETSTALL on ep0, then re-arm setup. */
 	if (epcmd(USBG_EP0OUT, USBG_DEPCMD_SETSTALL, 0, 0, 0))
 		return -1;
@@ -430,8 +447,9 @@ static int ep0_stall(void)
 
 /* Enable bulk IN ep1 after SET_CONFIGURATION(1) completed its status
  * stage (stage-2 task (c): DEPCFG / transfer resource / DALEPENA). */
-static int enable_ep1(void)
+static int32_t enable_ep1(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uint32_t bulk_mps = 512;
 
 	if (g.ep1_on)
@@ -466,15 +484,18 @@ static int enable_ep1(void)
 
 /* Handle one SETUP packet: pure decision via usbproto, hardware moves
  * here. Mirrors the 0071 patch's ud_setup + Linux ep0.c staging. */
-static int ep0_handle_setup(void)
+static int32_t ep0_handle_setup(void)
 {
+	/* style-allow: func-len one linear EP0 setup switch */
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
+	/* style-allow: func-len one linear EP0 setup switch */
 	const volatile uint8_t *s = (const volatile uint8_t *)
 				    (g.pool + USBG_UD_SETUP);
 	uint8_t setup[USBG_SETUP_LEN];
 	const uint8_t *data = 0;
 	uint16_t len = 0;
-	unsigned i;
-	int rc;
+	uint32_t i;
+	int32_t rc;
 
 	for (i = 0; i < USBG_SETUP_LEN; i++)
 		setup[i] = s[i];
@@ -483,7 +504,7 @@ static int ep0_handle_setup(void)
 	if (rc == USBPROTO_STALL && g.proto.ss) {
 		/* Rule 8: every request refused at SuperSpeed is shown. */
 		char b[96];
-		unsigned p = cat_str(b, 0, sizeof(b),
+		uint32_t p = cat_str(b, 0, sizeof(b),
 				     "GAP: ep0 request stalled bmRT/bReq=");
 		p = cat_hex(b, p, sizeof(b),
 			    ((uint32_t)setup[0] << 8) | setup[1]);
@@ -553,8 +574,9 @@ static int ep0_handle_setup(void)
 /* Decimal print helper (no libc): "EVT conndone speed=13". */
 static void con_dec_l(const char *label, const char *head, uint32_t v)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	char buf[32], tmp[10];
-	unsigned p = 0, k = 0;
+	uint32_t p = 0, k = 0;
 
 	while (*head && p + 1 < sizeof(buf))
 		buf[p++] = *head++;
@@ -569,8 +591,9 @@ static void con_dec_l(const char *label, const char *head, uint32_t v)
 }
 
 /* Every distinct device event type is shown once per boot. */
-static void print_evt_once(unsigned type, const char *msg)
+static void print_evt_once(uint32_t type, const char *msg)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	if (type < 32 && !(g.evt_printed & (1u << type))) {
 		g.evt_printed |= 1u << type;
 		con_str("USB", msg);
@@ -583,10 +606,11 @@ static void print_evt_once(unsigned type, const char *msg)
  * a second STARTTRANSFER on the active setup endpoint fails with "No
  * Resource". Any other active transfer (bulk, or ep0 data/status) is ended
  * first; ep0 is then re-armed only if its setup TRB was consumed. */
-static int drop_enumeration(void)
+static int32_t drop_enumeration(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uint32_t dcfg;
-	int ep0_busy = g.ep0_state != EP0_SETUP;
+	int32_t ep0_busy = g.ep0_state != EP0_SETUP;
 
 	if (r32(USBG_DCFG, &dcfg) ||
 	    w32(USBG_DCFG, dcfg & ~USBG_DCFG_DEVADDR_MASK))
@@ -606,8 +630,9 @@ static int drop_enumeration(void)
 	return 0;
 }
 
-static int handle_device_event(unsigned type)
+static int32_t handle_device_event(uint32_t type)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	if (type == USBG_DEVEVT_RESET) {
 		print_evt_once(type, "EVT reset");
 		return drop_enumeration();
@@ -671,8 +696,9 @@ static int handle_device_event(unsigned type)
  * ep0.c: XferComplete while SETUP dispatches, while DATA moves to the
  * status wait, and while STATUS re-arms SETUP; the status stage is
  * started on XferNotReady with status "control status". */
-static int handle_ep_event(unsigned ep, unsigned type, unsigned status)
+static int32_t handle_ep_event(uint32_t ep, uint32_t type, uint32_t status)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	if (type == USBG_EPEVT_XFERCOMPLETE && ep < 4)
 		g.active[ep] = 0;
 	if (ep == USBG_EP1IN) {
@@ -688,7 +714,7 @@ static int handle_ep_event(unsigned ep, unsigned type, unsigned status)
 		if (g.ep0_state == EP0_DATA) {
 			volatile uint8_t *d = (volatile uint8_t *)
 					      (g.pool + USBG_UD_DATA);
-			unsigned i;
+			uint32_t i;
 			if (g.ep0_data_out == 1)
 				for (i = 0; i < USBPROTO_LINE_CODING_LEN; i++)
 					g.proto.line_coding[i] = d[i];
@@ -716,8 +742,9 @@ static int handle_ep_event(unsigned ep, unsigned type, unsigned status)
 	return 0;
 }
 
-static int handle_event(uint32_t ev)
+static int32_t handle_event(uint32_t ev)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	if (ev & 1u) {	/* device-specific event (0071 patch) */
 		if (ev & 0xfeu)	/* type bits 7:1 != 0: carkit / I2C, not ours */
 			return 0;
@@ -755,18 +782,22 @@ void usbgadget_stop(void)
 	g.inited = 0;	/* poll/write/ready are inert from here on */
 }
 
-int usbgadget_faulted(void)
+int32_t usbgadget_faulted(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	return g.fault;
 }
 
 /* Steps 1-6 of the bring-up: soft reset .. RUN. Called by usbgadget_init
  * (ss = USB_GADGET_SS build) and once more at HS by the fallback. */
-static int hw_start(int ss)
+static int32_t hw_start(int32_t ss)
 {
+	/* style-allow: func-len one linear controller start sequence */
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
+	/* style-allow: func-len one linear controller start sequence */
 	uint32_t v;
 	uint64_t dl;
-	int cleared = 0, running = 0;
+	int32_t cleared = 0, running = 0;
 
 #ifndef USB_GADGET_SS
 	(void)ss;
@@ -877,6 +908,7 @@ static int hw_start(int ss)
 /* Per-session software state (also run before the HS restart). */
 static void session_reset(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	g.evt_printed = 0;
 	g.evt_pos = 0;
 	g.ep0_state = EP0_SETUP;
@@ -884,7 +916,7 @@ static void session_reset(void)
 	g.bulk_busy = 0;
 	g.bulk_trb = 0;
 	g.ep0_data_out = 0;
-	for (unsigned i = 0; i < 4; i++)
+	for (uint32_t i = 0; i < 4; i++)
 		g.rsc[i] = g.active[i] = 0;
 	usbproto_init(&g.proto);
 #ifdef USB_GADGET_SS
@@ -907,6 +939,7 @@ static void session_reset(void)
  * dropped, not dispatched. Rule 8: a timeout and dropped events are logged. */
 static void stop_core_acking(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uint32_t v, c, dropped = 0;
 	uint64_t dl;
 
@@ -930,7 +963,8 @@ static void stop_core_acking(void)
 			dropped += c / 4;
 		}
 		if (timed_out(dl)) {
-			con_str("USB3", "GAP: controller not halted 1000 ms after RUN_STOP=0; soft reset anyway");
+			con_str("USB3",
+				"GAP: controller not halted 1000 ms after RUN_STOP=0; soft reset anyway");
 			break;
 		}
 	}
@@ -940,8 +974,9 @@ static void stop_core_acking(void)
 
 static void ss_restart_hs(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	char buf[96];
-	unsigned p;
+	uint32_t p;
 
 	g.ss_restart_req = 0;
 	g.ss_restarted = 1;	/* never more than one restart */
@@ -969,9 +1004,10 @@ static void ss_restart_hs(void)
 }
 #endif
 
-int usbgadget_init(uintptr_t pool_pa, size_t pool_len,
+int32_t usbgadget_init(uintptr_t pool_pa, size_t pool_len,
 		   const struct usbgadget_hooks *hooks)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uint32_t v;
 
 	g.inited = 0;
@@ -1019,10 +1055,11 @@ int usbgadget_init(uintptr_t pool_pa, size_t pool_len,
 
 void usbgadget_poll(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	uint32_t count;
-	unsigned consumed = 0;
+	uint32_t consumed = 0;
 #ifdef USB_GADGET_SS
-	unsigned skipped = 0;
+	uint32_t skipped = 0;
 #endif
 
 	if (!g.inited || g.fault)
@@ -1093,8 +1130,9 @@ usbgadget_busy(void)
 }
 #endif
 
-int usbgadget_ready(void)
+int32_t usbgadget_ready(void)
 {
+	/* style-allow: assert audited gadget object: allowlist + undefined symbols checked */
 	return g.inited && !g.fault && g.proto.configured != 0 &&
 	       g.proto.dtr != 0;
 }

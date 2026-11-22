@@ -1516,10 +1516,10 @@ def usbgadget_source_selftest() -> int:
     good = open(pathlib.Path(__file__).resolve().parents[1] / "shim" / "usbgadget.c").read()
     check_usbgadget_source_text(good)  # control must pass
     cases = [
-        ("inline asm store", good.replace("static int r32", 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\nstatic int r32', 1)),
-        ("second write path", good.replace("static int r32", "static void evil(void) { try_write32(0x11110000UL + 0xC110u, 0); }\nstatic int r32", 1)),
-        ("base used in a helper", good.replace("static int r32", "static uint32_t evil(void) { return USBG_DWC3_BASE + 8; }\nstatic int r32", 1)),
-        ("literal pointer cast", good.replace("static int r32", "static void evil(void) { *(volatile uint32_t *)0x11111234 = 0; }\nstatic int r32", 1)),
+        ("inline asm store", good.replace("static int32_t r32", 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\nstatic int32_t r32', 1)),
+        ("second write path", good.replace("static int32_t r32", "static void evil(void) { try_write32(0x11110000UL + 0xC110u, 0); }\nstatic int32_t r32", 1)),
+        ("base used in a helper", good.replace("static int32_t r32", "static uint32_t evil(void) { return USBG_DWC3_BASE + 8; }\nstatic int32_t r32", 1)),
+        ("literal pointer cast", good.replace("static int32_t r32", "static void evil(void) { *(volatile uint32_t *)0x11111234 = 0; }\nstatic int32_t r32", 1)),
         ("w32 skips allowlist", good.replace("if (!w32_allowed(off))", "if (0)", 1)),
     ]
     caught = 0
@@ -1588,7 +1588,7 @@ def acpm_source_selftest() -> int:
     an allowlist that depends on the address, no asm / volatile / pointer casts."""
     good = (pathlib.Path(__file__).resolve().parents[1] / "shim" / "acpm.c").read_text()
     check_usbgadget_source_text(good, "acpm.c", **_ACPM_KW)  # control must pass
-    ins = "static int r32"
+    ins = "static int32_t r32"
     cases = [
         ("inline asm store", good.replace(ins, 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\n' + ins, 1)),
         ("second write path", good.replace(ins, "static void evil(void) { try_write32(0x17610040UL, 4); }\n" + ins, 1)),
@@ -1600,7 +1600,7 @@ def acpm_source_selftest() -> int:
          good.replace("\tif (!w32_allowed(pa, v, g))\n\t\treturn -2;\n\treturn try_write32(pa, v) ? 0 : -1;",
                       "\t(void)try_write32(pa, v);\n\tif (!w32_allowed(pa, v, g))\n\t\treturn -2;\n\treturn 0;", 1)),
         ("w32_allowed always returns 1",
-         re.sub(r"(static int w32_allowed\(uintptr_t pa, uint32_t v, const struct wguard \*g\)\n\{).*?\n\}\n",
+         re.sub(r"(static int32_t w32_allowed\(uintptr_t pa, uint32_t v, const struct wguard \*g\)\n\{).*?\n\}\n",
                 r"\1\n\treturn 1;\n}\n", good, count=1, flags=re.S)),
     ]
     caught = 0
@@ -1839,7 +1839,7 @@ def gpupower_object_variant_selftest(info, stack: bool) -> int:
 def gpupower_source_selftest() -> int:
     good = (pathlib.Path(__file__).resolve().parents[1] / "shim" / "gpupower.c").read_text()
     check_gpupower_source_text(good)  # control must pass
-    ins = "static int r32"
+    ins = "static int32_t r32"
     cases = [
         ("inline asm store", good.replace(ins, 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\n' + ins, 1)),
         ("second write path", good.replace(ins, "static void evil(void) { try_write32(0x1c5001a0UL, 1); }\n" + ins, 1)),
@@ -1858,7 +1858,7 @@ def gpupower_source_selftest() -> int:
         ("TILER_PWROFF added (0x1d0)", good.replace("G_L2_OFF\t(GPU_MALI + 0x1e0u)", "G_L2_OFF\t(GPU_MALI + 0x1d0u)", 1)),
         ("HI word of SHADER_PWRON (0x184)", good.replace("G_SHADER_ON\t(GPU_MALI + 0x180u)", "G_SHADER_ON\t(GPU_MALI + 0x184u)", 1)),
         ("write before the preconditions",
-         good.replace("int gpu_power_cycle(void)\n{\n", "int gpu_power_cycle(void)\n{\n\t(void)w32(G_TILER_ON, GPU_TILER_PRESENT);\n", 1)),
+         good.replace("int32_t gpu_power_cycle(void)\n{\n", "int32_t gpu_power_cycle(void)\n{\n\t(void)w32(G_TILER_ON, GPU_TILER_PRESENT);\n", 1)),
         ("unbounded wait (while)", good.replace("for (unsigned i = 0; i < GP_POLLS; i++)", "while (1)", 1)),
         ("unbounded wait (for(;;))", good.replace("for (unsigned i = 0; i < GP_POLLS; i++)", "for (;;)", 1)),
         ("GP_POLLS beyond the cap", good.replace("#define GP_POLLS\t100000u", "#define GP_POLLS\t4000000000u", 1)),
@@ -1879,7 +1879,7 @@ def gpupower_source_selftest() -> int:
         ("stacks powered off after the L2",
          good.replace("#ifdef GPU_POWER_STACK\n\tif (!d) {\t/* corestack path", "#ifdef GPU_POWER_STACK\n\tif (d == 99) {\t/* corestack path", 1).replace("d = power_off(G_L2_OFF, G_L2_RDY, G_L2_TR, GPU_L2_PRESENT);", "d = power_off(G_L2_OFF, G_L2_RDY, G_L2_TR, GPU_L2_PRESENT);\n\t\t\td = power_off(G_STACK_OFF, G_STACK_RDY, G_STACK_TR, GPU_STACK_PRESENT);", 1)),
         ("stacks switched on after the shaders",
-         re.sub(r"(#ifdef GPU_POWER_STACK\n\te = w32\(G_STACK_ON.*?#endif\n)(.*?)(\treturn \"ok\";)", r"\2\1\3", good, count=1, flags=re.S)),
+         re.sub(r"(#ifdef GPU_POWER_STACK\n(?:\t/\*[^\n]*\*/\n)?\te = w32\(G_STACK_ON.*?#endif\n)(.*?)(\treturn \"ok\";)", r"\2\1\3", good, count=1, flags=re.S)),
         ("stack variant skips the STACK_PRESENT check", good.replace('return "stack-present-mismatch";', "(void)w;", 1)),
         ("L2 off without draining the tiler", good.replace("if (wait_idle(G_TILER_TR)) {", "if (1) {", 1)),
         ("precheck lost the STACK_PWRTRANS refusal", good.replace('return "stack-busy";', "(void)v;", 1)),
@@ -2188,11 +2188,11 @@ def gpurailon_selftest() -> int:
         ("acpm: no 'must be off' guard", check_acpm_s11_writer_source, acpm_src, "if ((cur & ACPM_S11_ON_MASK) != 0)\t\t\t/* not exactly", "if (0)\t\t\t/* not exactly"),
         ("acpm: no voltage window", check_acpm_s11_writer_source, acpm_src, "xo.value < ACPM_S11_ON_VSEL_MIN || xo.value > ACPM_S11_ON_VSEL_MAX", "0"),
         ("acpm: a retry loop", check_acpm_s11_writer_source, acpm_src, "\treturn xfer(c, XM_PMIC, s11_w0(ACPM_S11_ON_REG), FUNC_UPDATE", "\twhile (0) { }\n\treturn xfer(c, XM_PMIC, s11_w0(ACPM_S11_ON_REG), FUNC_UPDATE"),
-        ("acpm: a second FUNC_UPDATE elsewhere", check_acpm_s11_writer_source, acpm_src, "int acpm_s11_rail_set(", "static uint32_t evil_w1(void) { return FUNC_UPDATE | 0x1000u; }\nint acpm_s11_rail_set("),
+        ("acpm: a second FUNC_UPDATE elsewhere", check_acpm_s11_writer_source, acpm_src, "int32_t acpm_s11_rail_set(", "static uint32_t evil_w1(void) { return FUNC_UPDATE | 0x1000u; }\nint32_t acpm_s11_rail_set("),
         ("shim: handover block after loader_boot", check_shim_rail_sequence, shim_src, "con_str(\"SECTION\", \"GPU handover (rail on, left on)\");", "con_str(\"SECTION\", \"GPU handover (rail on, left on)\");\n\tfor (;;) { }"),
         ("shim: handover restore for every result", check_shim_rail_sequence, shim_src, "if (gpu_ho == RAIL_UNVERIFIED || gpu_ho == RAIL_MISMATCH)", "if (1)"),
         ("shim: no restore after loader_boot failed", check_shim_rail_sequence, shim_src, "if (gpu_ho == RAIL_ON_OK)\t/* loader_boot returned", "if (0)\t/* loader_boot returned"),
-        ("shim: handover wrapped in #if 0", check_shim_rail_sequence, shim_src, "int gpu_ho;", "int gpu_ho;\n#if 0\n#endif"),
+        ("shim: handover wrapped in #if 0", check_shim_rail_sequence, shim_src, "int32_t gpu_ho;", "int32_t gpu_ho;\n#if 0\n#endif"),
         ("on: inline asm", check_gpurailon_source_text, on_src, "static void emit(", 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\nstatic void emit('),
         ("on: a raw writer", check_gpurailon_source_text, on_src, "static void emit(", "static void evil(void) { try_write32(0x17610040UL, 1); }\nstatic void emit("),
         ("on: no preflight before the enable", check_gpurailon_source_text, on_src, "if (preflight(&c))\n\t\treturn RAIL_REFUSED;", "if (0)\n\t\treturn RAIL_REFUSED;"),
@@ -3995,7 +3995,7 @@ def check_wlanlink_source_text(src: str, name: str = "wlanlink.c", pins: bool = 
 def wlanlink_source_selftest() -> int:
     good = (pathlib.Path(__file__).resolve().parents[1] / "shim" / "wlanlink.c").read_text()
     check_wlanlink_source_text(good)  # control must pass
-    ins = "static int get_row"
+    ins = "static int32_t get_row"
     cases = [
         ("inline asm store", good.replace(ins, 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\n' + ins, 1)),
         ("second write path", good.replace(ins, "static void evil(void) { try_write32(0x14440004UL, 0); }\n" + ins, 1)),
@@ -4033,10 +4033,10 @@ def wlanlink_source_selftest() -> int:
         ("S35 bank skip: BANK_ROM with the brcmfmac mask (0xF0)", good.replace("(v & 0x3E0u) != 0u)\n\t\t\t*probed |= BANK_ROM", "(v & 0xF0u) != 0u)\n\t\t\t*probed |= BANK_ROM", 1)),
         ("S35 bank skip: BANK_ROM set from any logged read", good.replace("if ((r.a & 64u) && v != 0xFFFFFFFFu", "if (v != 0xFFFFFFFFu", 1)),
         ("S35 bank skip: bankidx skipped without BANK_ROM", good.replace("if ((probed & BANK_ROM) && r.blk == WLB_MEM", "if (r.blk == WLB_MEM", 1)),
-        ("S35 bank skip: the read-back wait is not skipped", good.replace("(r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)) {\n\t\t\t\tstep_line('S', s, \"skip: bankidx", "r.kind == WLK_MMIO_WRITE) {\n\t\t\t\tstep_line('S', s, \"skip: bankidx", 1)),
-        ("S35 bank skip: the write is not skipped", good.replace("(r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)) {\n\t\t\t\tstep_line('S', s, \"skip: bankidx", "r.kind == WLK_WAIT_EQ) {\n\t\t\t\tstep_line('S', s, \"skip: bankidx", 1)),
-        ("S35 bank skip: every MEM row at 0x10 is skipped", good.replace("r.blk == WLB_MEM && r.off == 0x10u && (r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)", "r.blk == WLB_MEM && r.off == 0x10u", 1)),
-        ("S35 bank skip: every MEM write is skipped once BANK_ROM is set", good.replace("r.blk == WLB_MEM && r.off == 0x10u && (r.kind == WLK_MMIO_WRITE", "r.blk == WLB_MEM && (r.kind == WLK_MMIO_WRITE", 1)),
+        ("S35 bank skip: the read-back wait is not skipped", good.replace("r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ", "r.kind == WLK_MMIO_WRITE", 1)),
+        ("S35 bank skip: the write is not skipped", good.replace("r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ", "r.kind == WLK_WAIT_EQ", 1)),
+        ("S35 bank skip: every MEM row at 0x10 is skipped", good.replace("r.blk == WLB_MEM && r.off == 0x10u && (\n\t\t\t\tr.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)", "r.blk == WLB_MEM && r.off == 0x10u", 1)),
+        ("S35 bank skip: every MEM write is skipped once BANK_ROM is set", good.replace("r.blk == WLB_MEM && r.off == 0x10u && (\n\t\t\t\tr.kind == WLK_MMIO_WRITE", "r.blk == WLB_MEM && (r.kind == WLK_MMIO_WRITE", 1)),
         ("hold: teardown skipped on any hold run", good.replace("held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = hold;", 1)),
         ("hold: teardown skipped after a failed step", good.replace("held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && hi == WLAN_HOLD_STEP;", 1)),
         ("hold: teardown skipped before S30 is reached", good.replace("held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK;", 1)),
@@ -4049,7 +4049,7 @@ def wlanlink_source_selftest() -> int:
         ("hold: wlan_link_hold has no N refusal", good.replace("if (WLAN_LINK_N != WLAN_HOLD_STEP) {", "if (0) {", 1)),
         ("hold: another hold step", good.replace("#define WLAN_HOLD_STEP\t30u", "#define WLAN_HOLD_STEP\t31u", 1)),
         ("hold: summary says restore=ok when held", good.replace('held ? " restore=held" : tear_bad', 'tear_bad', 1)),
-        ("hold: teardown skipped by another route", good.replace("\tif (held)\n\t\tstarted = 0;", "\tif (held)\n\t\thi = 0;", 1)),
+        ("hold: teardown skipped by another route", good.replace("started = 0;", "hi = 0;", 1)),
         ("longer delay", good.replace("#define DELAY_MAX_US	250000ull", "#define DELAY_MAX_US	2500000ull", 1)),
         ("another default N", good.replace("#define WLAN_LINK_N	WLAN_SEQ_DEFAULT_N", "#define WLAN_LINK_N	WLAN_SEQ_LAST", 1)),
         ("teardown never marked started", good.replace("\t\tstarted = 1;\n", "", 1)),
@@ -5020,7 +5020,7 @@ def check_gpujob_source_text(src: str, name: str = "gpujob.c") -> None:
 def gpujob_source_selftest() -> int:
     good = (pathlib.Path(__file__).resolve().parents[1] / "shim" / "gpujob.c").read_text()
     check_gpujob_source_text(good)  # control must pass
-    ins = "static int r32"
+    ins = "static int32_t r32"
     cases = [
         ("inline asm", good.replace(ins, 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\n' + ins, 1)),
         ("a second write path", good.replace(ins, "static void evil(void) { try_write32(0x1c500030UL, 1); }\n" + ins, 1)),
@@ -5039,7 +5039,7 @@ def gpujob_source_selftest() -> int:
         ("a write before the preconditions", good.replace("\tgpu_s2mpu_dump(sc);", "\t(void)w32(A_JS_CMD_NEXT, JS_CMD_START, j);\n\tgpu_s2mpu_dump(sc);", 1)),
         ("the refusal does not return", good.replace('say("refused: ", why);\n\t\treturn 1;', 'say("refused: ", why);', 1)),
         ("precheck without the IRQ check", good.replace('return "job-irq-pending";', "(void)v;", 1)),
-        ("an unbounded wait", good.replace("for (unsigned i = 0; i < J_POLLS; i++) {\n\t\tif (r32(A_JOB_RAW", "for (;;) {\n\t\tif (r32(A_JOB_RAW", 1)),
+        ("an unbounded wait", good.replace("for (uint32_t i = 0; i < J_POLLS; i++) {\n\t\tif (r32(A_JOB_RAW", "for (;;) {\n\t\tif (r32(A_JOB_RAW", 1)),
         ("J_POLLS beyond the cap", good.replace("#define J_POLLS\t\t200000u", "#define J_POLLS\t\t4000000000u", 1)),
         ("no AS0 disable", good.replace("off = as_update(j, GPU_JOB_TRANSCFG_OFF, 0, 0);", "off = 0;", 1)),
         ("the data page moved to an arbitrary DRAM address", good.replace("e = entry(j, 0x3000u + 8u * 1u, 0x4000u, GPU_JOB_PTE_LEAF);", "e = put64(j, 0x3000u + 8u * 1u, 0x80000000u | GPU_JOB_PTE_LEAF, 0);", 1)),

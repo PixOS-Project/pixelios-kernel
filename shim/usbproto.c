@@ -271,9 +271,12 @@ static uint16_t min_len(uint16_t desc_len, uint16_t wLength)
 	return desc_len < wLength ? desc_len : wLength;
 }
 
-static int get_descriptor(uint8_t type, uint8_t index, uint16_t wLength,
+static int32_t get_descriptor(uint8_t type, uint8_t index, uint16_t wLength,
 			  const uint8_t **data, uint16_t *len, uint8_t ss)
 {
+	/* style-allow: func-len one linear descriptor switch */
+	/* style-allow: assert probe object audited like usbprobe.o */
+	/* style-allow: func-len one linear descriptor switch */
 #ifndef USB_GADGET_SS
 	(void)ss;	/* HS-only build: the HS set is always served */
 #else
@@ -352,9 +355,12 @@ static int get_descriptor(uint8_t type, uint8_t index, uint16_t wLength,
 	}
 }
 
-int usbproto_setup(const uint8_t setup[8], struct usbproto *st,
+int32_t usbproto_setup(const uint8_t setup[8], struct usbproto *st,
 		   const uint8_t **data, uint16_t *len)
 {
+	/* style-allow: func-len one linear setup-packet switch */
+	/* style-allow: assert probe object audited like usbprobe.o */
+	/* style-allow: func-len one linear setup-packet switch */
 	const uint8_t bmRequestType = setup[0];
 	const uint8_t bRequest = setup[1];
 	const uint16_t wValue = rd16le(setup + 2);

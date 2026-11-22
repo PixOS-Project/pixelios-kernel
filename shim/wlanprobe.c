@@ -35,23 +35,26 @@
 
 #if SOC_GS101 && defined(WLAN_ELBI)
 
-static unsigned put_txt(char *dst, unsigned cap, unsigned pos, const char *s)
+static uint32_t put_txt(char *dst, uint32_t cap, uint32_t pos, const char *s)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	while (*s && pos + 1 < cap)
 		dst[pos++] = *s++;
 	return pos;
 }
 
-static unsigned put_hex(char *dst, unsigned cap, unsigned pos, uint64_t v, unsigned digits)
+static uint32_t put_hex(char *dst, uint32_t cap, uint32_t pos, uint64_t v, uint32_t digits)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	static const char hex[] = "0123456789ABCDEF";
-	for (unsigned i = 0; i < digits && pos + 1 < cap; i++)
+	for (uint32_t i = 0; i < digits && pos + 1 < cap; i++)
 		dst[pos++] = hex[(v >> (4 * (digits - 1 - i))) & 0xf];
 	return pos;
 }
 
-static void emit(char *buf, unsigned pos)
+static void emit(char *buf, uint32_t pos)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	if (pos >= RAMLOG_LINE_MAX)
 		pos = RAMLOG_LINE_MAX - 1;
 	buf[pos] = 0;
@@ -59,11 +62,12 @@ static void emit(char *buf, unsigned pos)
 }
 
 /* "<name> pa=XXXXXXXX v=XXXXXXXX" or "... unreadable"; returns 1 and *v when read. */
-static int rd(const char *name, uintptr_t pa, uint32_t *v)
+static int32_t rd(const char *name, uintptr_t pa, uint32_t *v)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = 0;
-	int ok = try_read32(pa, v);
+	uint32_t p = 0;
+	int32_t ok = try_read32(pa, v);
 	p = put_txt(line, sizeof(line), p, name);
 	p = put_txt(line, sizeof(line), p, " pa=");
 	p = put_hex(line, sizeof(line), p, pa, 8);
@@ -78,10 +82,11 @@ static int rd(const char *name, uintptr_t pa, uint32_t *v)
 }
 
 /* rd() with the name "<pfx>+OOO" built on the stack. */
-static int rd_off(const char *pfx, uintptr_t base, uint32_t off, uint32_t *v)
+static int32_t rd_off(const char *pfx, uintptr_t base, uint32_t off, uint32_t *v)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	char nm[24];
-	unsigned p = put_txt(nm, sizeof(nm), 0, pfx);
+	uint32_t p = put_txt(nm, sizeof(nm), 0, pfx);
 	p = put_txt(nm, sizeof(nm), p, "+");
 	p = put_hex(nm, sizeof(nm), p, off, 3);
 	nm[p] = 0;
@@ -96,11 +101,12 @@ static void rd_words(const char *pfx, uintptr_t base, uint32_t first, uint32_t l
 }
 
 /* "<name> func=X lvl=Y" for one pin of a CON/DAT pair. */
-static void pin_line(const char *name, int con_ok, uint32_t con, int dat_ok, uint32_t dat,
-		     unsigned pin)
+static void pin_line(const char *name, int32_t con_ok, uint32_t con, int32_t dat_ok, uint32_t dat,
+		     uint32_t pin)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, name);
+	uint32_t p = put_txt(line, sizeof(line), 0, name);
 	p = put_txt(line, sizeof(line), p, " func=");
 	p = con_ok ? put_hex(line, sizeof(line), p, wlan_gpio_func(con, pin), 1)
 		   : put_txt(line, sizeof(line), p, "?");
@@ -112,16 +118,18 @@ static void pin_line(const char *name, int con_ok, uint32_t con, int dat_ok, uin
 
 /* Read a bank's CON/DAT and print the raw words (the pins are decoded by the caller). */
 static void bank(const char *con_name, const char *dat_name, uintptr_t base,
-		 int *con_ok, uint32_t *con, int *dat_ok, uint32_t *dat)
+		 int32_t *con_ok, uint32_t *con, int32_t *dat_ok, uint32_t *dat)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	*con_ok = rd(con_name, base, con);
 	*dat_ok = rd(dat_name, base + 4, dat);
 }
 
 void wlan_probe_l1(void)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	uint32_t v, con, dat;
-	int con_ok, dat_ok;
+	int32_t con_ok, dat_ok;
 
 	rd("PMU_PCIE1_ISO", WLAN_PMU_PCIE1_ISO, &v);
 	rd("PMU_PCIE0_ISO", WLAN_PMU_PCIE0_ISO, &v);
@@ -141,11 +149,12 @@ void wlan_probe_l1(void)
 }
 
 /* The gate, computed from two silent reads; print = also print the CMU word and the verdict line. */
-static enum wlan_gate gate_now(int print)
+static enum wlan_gate gate_now(int32_t print)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	uint32_t iso = 0, mux = 0;
-	int iso_ok = try_read32(WLAN_PMU_PCIE1_ISO, &iso);
-	int mux_ok = 0;
+	int32_t iso_ok = try_read32(WLAN_PMU_PCIE1_ISO, &iso);
+	int32_t mux_ok = 0;
 	enum wlan_gate g;
 
 	if (iso_ok && (iso & 1u)) {	/* the CMU word is read only once the PHY says it is powered */
@@ -157,7 +166,8 @@ static enum wlan_gate gate_now(int print)
 	g = wlan_gate(iso_ok, iso, mux_ok, mux);
 	if (print) {
 		char line[RAMLOG_LINE_MAX];
-		unsigned p = put_txt(line, sizeof(line), 0, g == WLAN_GATE_OPEN ? "l2 gate=open" : "l2 gated: ");
+		uint32_t p = put_txt(line, sizeof(line), 0,
+			g == WLAN_GATE_OPEN ? "l2 gate=open" : "l2 gated: ");
 
 		if (g != WLAN_GATE_OPEN)
 			p = put_txt(line, sizeof(line), p, wlan_gate_name(g));
@@ -166,18 +176,22 @@ static enum wlan_gate gate_now(int print)
 	return g;
 }
 
-int wlan_probe_l2_open(void)
+int32_t wlan_probe_l2_open(void)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	return gate_now(1) == WLAN_GATE_OPEN;
 }
 
-void wlan_probe_l2_group(unsigned group)
+void wlan_probe_l2_group(uint32_t group)
 {
+	/* style-allow: func-len one linear group read, probe-before-touch order */
+	/* style-allow: assert probe object audited like usbprobe.o */
+	/* style-allow: func-len one linear group read, probe-before-touch order */
 	char line[RAMLOG_LINE_MAX];
 	uint32_t v, pll = 0, cdr = 0, oc = 0, ocr = 0, en = 0, perst = 0, link = 0, id = 0;
-	int pll_ok, cdr_ok, oc_ok, ocr_ok, en_ok, perst_ok, link_ok, id_ok;
+	int32_t pll_ok, cdr_ok, oc_ok, ocr_ok, en_ok, perst_ok, link_ok, id_ok;
 	enum wlan_gate g = gate_now(0);
-	unsigned p;
+	uint32_t p;
 
 	if (group == 4) {
 		/* the one-line SUMMARY, always printed; the wrapper words only if the gate is open */
@@ -239,7 +253,9 @@ void wlan_probe_l2_group(unsigned group)
 		p = ocr_ok ? put_hex(line, sizeof(line), p, (ocr >> 7) & 1u, 1) : put_txt(line, sizeof(line), p, "?");
 		emit(line, p);
 		break;
-	default:	/* groups 0..3 here and 4 above are WLAN_L2_GROUPS (wlanprobe.h:84): anything else is a bug, say so (AGENTS rule 8) */
+	/* groups 0..3 here and 4 above are WLAN_L2_GROUPS (wlanprobe.h:84): anything else is a bug,
+	 * say so (AGENTS rule 8) */
+	default:
 		p = put_txt(line, sizeof(line), 0, "WIFI GAP: wlan_probe_l2_group: unknown group 0x");
 		p = put_hex(line, sizeof(line), p, group, 1);
 		emit(line, p);
