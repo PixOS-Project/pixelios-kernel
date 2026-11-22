@@ -115,7 +115,8 @@ static inline void wr8(uintptr_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 
 extern char secondary_entry[];
 #if SOC_GS201
-extern void gs201_disp_survey(void);	/* soc/google/gs201/shim/disp.c (built only where the SoC has one) */
+/* soc/google/gs201/shim/disp.c (built only where the SoC has one) */
+extern void gs201_disp_survey(void);
 extern int gs201_disp_enable(void);
 #endif
 /* The probe sections (watchdog, FDT, PSCI/CPU report, pstore, USB) are built for
@@ -221,7 +222,8 @@ struct wdt_state {
 
 #if SOC_GS201
 /* Read-only: WTCON (+0), WTDAT (+4) and WTCNT (+8) twice, 100 ms apart on the generic timer, so the
- * report gives the counter's real rate and the timeout the bootloader armed (WTDAT / rate). Offsets are
+ * report gives the counter's real rate and the timeout the bootloader armed (WTDAT / rate). Offsets
+ * are
  * the s3c2410 layout (torvalds drivers/watchdog/s3c2410_wdt.c, docs/research/05-fact-check.md); a
  * counter that does not count down steadily shows that the layout does not hold on this SoC. */
 static void measure_watchdog(uintptr_t base, struct wdt_state *s)
@@ -251,7 +253,8 @@ static void report_watchdog_measure(const char *label, const struct wdt_state *s
 	}
 	con_hex2(label, "WTCON=", s->m_wtcon, "WTDAT=", s->m_wtdat);
 	con_hex2(label, "WTCNT0=", s->m_cnt0, "WTCNT1=", s->m_cnt1);
-	uint32_t rate = 0, timeout_s = 0;	/* WDT ticks per second; seconds from WTDAT reload to reset */
+	/* WDT ticks per second; seconds from WTDAT reload to reset */
+	uint32_t rate = 0, timeout_s = 0;
 	if (s->m_cnt0 > s->m_cnt1 && s->m_dt)
 		rate = (uint32_t)((uint64_t)(s->m_cnt0 - s->m_cnt1) * counter_freq() / s->m_dt);
 	if (rate)
@@ -675,9 +678,9 @@ static void kp_pet(void)
 
 static void kp_sample(uint32_t v[2][KP_BANKS], uint32_t ok[2])
 {
-	for (unsigned c = 0; c < 2; c++) {
+	for (uint32_t c = 0; c < 2; c++) {
 		ok[c] = 0;
-		for (unsigned b = 0; b < KP_BANKS; b++) {
+		for (uint32_t b = 0; b < KP_BANKS; b++) {
 			v[c][b] = 0;
 			if (try_read32(kp_ctl[c] + b * 0x20u + 4u, &v[c][b]))
 				ok[c] |= 1u << b;
@@ -689,26 +692,28 @@ static void kp_window(const char *what)
 {
 	uint32_t base[2][KP_BANKS], now[2][KP_BANKS], ok[2], ok2[2], chg[2][KP_BANKS];
 	kp_sample(base, ok);
-	for (unsigned c = 0; c < 2; c++)
-		for (unsigned b = 0; b < KP_BANKS; b++)
+	for (uint32_t c = 0; c < 2; c++)
+		for (uint32_t b = 0; b < KP_BANKS; b++)
 			chg[c][b] = 0;
 	con_str("KEYPROBE", what);
-	for (unsigned t = 0; t < 600; t++) {		/* 600 x 20 ms = 12 s */
+	for (uint32_t t = 0; t < 600; t++) {		/* 600 x 20 ms = 12 s */
 		kp_sample(now, ok2);
-		for (unsigned c = 0; c < 2; c++)
-			for (unsigned b = 0; b < KP_BANKS; b++)
+		for (uint32_t c = 0; c < 2; c++)
+			for (uint32_t b = 0; b < KP_BANKS; b++)
 				if ((ok[c] & ok2[c] & (1u << b)) != 0)
 					chg[c][b] |= now[c][b] ^ base[c][b];
 		if ((t % 50) == 0)
 			kp_pet();
 		wait_ticks(counter_freq() / 50);
 	}
-	unsigned any = 0;
-	for (unsigned c = 0; c < 2; c++)
-		for (unsigned b = 0; b < KP_BANKS; b++)
+	uint32_t any = 0;
+	for (uint32_t c = 0; c < 2; c++)
+		for (uint32_t b = 0; b < KP_BANKS; b++)
 			if (chg[c][b]) {
-				con_hex2("KEYPROBE changed", "bank_pa=", (uint32_t)(kp_ctl[c] + b * 0x20u), "bits=", chg[c][b]);
-				con_hex2("KEYPROBE   idle", "bank_pa=", (uint32_t)(kp_ctl[c] + b * 0x20u), "dat=", base[c][b]);
+				con_hex2("KEYPROBE changed", "bank_pa=", (uint32_t)(kp_ctl[c] + b * 0x20u),
+					"bits=", chg[c][b]);
+				con_hex2("KEYPROBE   idle", "bank_pa=", (uint32_t)(kp_ctl[c] + b * 0x20u), "dat=",
+					base[c][b]);
 				any++;
 			}
 	if (!any)
@@ -720,8 +725,8 @@ static void key_probe(void)
 	uint32_t v[2][KP_BANKS], ok[2];
 	kp_sample(v, ok);
 	con_hex2("KEYPROBE readable banks", "180E=", ok[0], "180D=", ok[1]);
-	for (unsigned c = 0; c < 2; c++)
-		for (unsigned b = 0; b < KP_BANKS; b++)
+	for (uint32_t c = 0; c < 2; c++)
+		for (uint32_t b = 0; b < KP_BANKS; b++)
 			if (ok[c] & (1u << b)) {
 				uint32_t con = 0;
 				(void)try_read32(kp_ctl[c] + b * 0x20u, &con);
@@ -753,21 +758,21 @@ static const struct { uintptr_t base; unsigned banks; } pp_ctl[] = {
 static void pin_probe(void)
 {
 	uint32_t base[PP_N][8], chg[PP_N][8];
-	for (unsigned c = 0; c < PP_N; c++) {
+	for (uint32_t c = 0; c < PP_N; c++) {
 		con_hex("PINPROBE controller", (uint32_t)pp_ctl[c].base);
-		for (unsigned b = 0; b < pp_ctl[c].banks; b++) {
+		for (uint32_t b = 0; b < pp_ctl[c].banks; b++) {
 			uintptr_t pa = pp_ctl[c].base + b * 0x20u;
 			uint32_t con = 0xdeadbeef, dat = 0xdeadbeef;
-			int ok = try_read32(pa, &con) && try_read32(pa + 4u, &dat);
+			int32_t ok = try_read32(pa, &con) && try_read32(pa + 4u, &dat);
 			base[c][b] = dat;
 			chg[c][b] = 0;
 			con_hex2(ok ? "PINPROBE bank" : "PINPROBE FAULT", "pa=", (uint32_t)pa, "con=", con);
 			con_hex2("PINPROBE      ", "pa=", (uint32_t)pa, "dat=", dat);
 		}
 	}
-	for (unsigned t = 0; t < 500; t++) {		/* 500 x 20 ms = 10 s */
-		for (unsigned c = 0; c < PP_N; c++)
-			for (unsigned b = 0; b < pp_ctl[c].banks; b++) {
+	for (uint32_t t = 0; t < 500; t++) {		/* 500 x 20 ms = 10 s */
+		for (uint32_t c = 0; c < PP_N; c++)
+			for (uint32_t b = 0; b < pp_ctl[c].banks; b++) {
 				uint32_t dat = 0;
 				if (try_read32(pp_ctl[c].base + b * 0x20u + 4u, &dat))
 					chg[c][b] |= dat ^ base[c][b];
@@ -782,10 +787,11 @@ static void pin_probe(void)
 		}
 		wait_ticks(counter_freq() / 50);
 	}
-	for (unsigned c = 0; c < PP_N; c++)
-		for (unsigned b = 0; b < pp_ctl[c].banks; b++)
+	for (uint32_t c = 0; c < PP_N; c++)
+		for (uint32_t b = 0; b < pp_ctl[c].banks; b++)
 			if (chg[c][b])
-				con_hex2("PINPROBE changed", "pa=", (uint32_t)(pp_ctl[c].base + b * 0x20u), "bits=", chg[c][b]);
+				con_hex2("PINPROBE changed", "pa=", (uint32_t)(pp_ctl[c].base + b * 0x20u),
+					"bits=", chg[c][b]);
 	con_str("PINPROBE", "done");
 }
 #endif
@@ -796,7 +802,8 @@ static void pin_probe(void)
  * Addresses, captured cheetah DT (device/google/cheetah/hardware/kernel-devicetree.dts, acpm_ipc
  * l. 6180-6195): mailbox 0x18210000 (size 0x1000), APM SRAM 0x18500000 (size 0x48000),
  * initdata-base 0xA000; s2mpg12mfd acpm-ipc-channel = 2 (l. 11510).
- * Layout, google-modules/soc/gs 057ab18a drivers/soc/google/acpm/fw_header/framework.h:36-82, 125-134
+ * Layout, google-modules/soc/gs 057ab18a drivers/soc/google/acpm/fw_header/framework.h:36-82,
+ * 125-134
  * (u32 pointers, CONFIG_GS_ACPM_MODULE): acpm_framework.ipc_channels @+0x08, ipc_ap_max @+0x18;
  * struct ipc_channel stride 0x48 as hand-derived for gs101 (docs/research/23, verified there on a
  * dump) = guess on gs201 until this dump is compared. Mailbox INTSR0 = +0x2c (acpm_ipc.h:108).
@@ -811,7 +818,7 @@ static void pin_probe(void)
 #define AP_STRIDE	0x48u
 #define AP_PMIC_CH	2u
 
-static int ap_rd(uint32_t off, uint32_t *v)
+static int32_t ap_rd(uint32_t off, uint32_t *v)
 {
 	*v = 0xdeadbeefu;
 	if (off > AP_SRAM_SIZE - 4u || (off & 3u))
@@ -824,21 +831,25 @@ static void acpm_probe(void)
 	uint32_t w[8], v;
 	static const uintptr_t pins[] = { 0x180E0020UL, 0x10C40060UL, 0x11840020UL };
 
-	for (unsigned i = 0; i < sizeof pins / sizeof pins[0]; i++) {
+	for (uint32_t i = 0; i < sizeof pins / sizeof pins[0]; i++) {
 		uint32_t con = 0xdeadbeefu, dat = 0xdeadbeefu, pud = 0xdeadbeefu;
-		int ok = try_read32(pins[i], &con) && try_read32(pins[i] + 4u, &dat) && try_read32(pins[i] + 8u, &pud);
-		con_hex2(ok ? "ACPMPROBE pin" : "ACPMPROBE pin FAULT", "pa=", (uint32_t)pins[i], "con=", con);
+		int32_t ok = try_read32(pins[i], &con) && try_read32(pins[i] + 4u, &dat)
+			&& try_read32(pins[i] + 8u, &pud);
+		con_hex2(ok ? "ACPMPROBE pin" : "ACPMPROBE pin FAULT", "pa=", (uint32_t)pins[i], "con=",
+			con);
 		con_hex2("ACPMPROBE pin", "dat=", dat, "pud=", pud);
 	}
 	v = 0xdeadbeefu;
-	con_hex2(try_read32(AP_MBOX + 0x2cu, &v) ? "ACPMPROBE mbox" : "ACPMPROBE mbox FAULT", "INTSR0@", (uint32_t)(AP_MBOX + 0x2cu), "=", v);
-	for (unsigned i = 0; i < 8; i++)
+	con_hex2(try_read32(AP_MBOX + 0x2cu, &v) ? "ACPMPROBE mbox" : "ACPMPROBE mbox FAULT",
+		"INTSR0@", (uint32_t)(AP_MBOX + 0x2cu), "=", v);
+	for (uint32_t i = 0; i < 8; i++)
 		if (!ap_rd(AP_INIT + 4u * i, &w[i])) {
-			con_hex2("ACPMPROBE FAULT", "init+", 4u * i, "pa=", (uint32_t)(AP_SRAM + AP_INIT + 4u * i));
+			con_hex2("ACPMPROBE FAULT", "init+", 4u * i, "pa=",
+				(uint32_t)(AP_SRAM + AP_INIT + 4u * i));
 			con_str("ACPMPROBE", "done (fault)");
 			return;
 		}
-	for (unsigned i = 0; i < 8; i += 2)
+	for (uint32_t i = 0; i < 8; i += 2)
 		con_hex2("ACPMPROBE init", "w", w[i], "w+1", w[i + 1]);
 	uint32_t tab = w[2], n = w[6];
 	con_hex2("ACPMPROBE table", "ipc_channels=", tab, "ipc_ap_max=", n);
@@ -858,15 +869,16 @@ static void acpm_probe(void)
 		con_hex2("ACPMPROBE   ", "esz=", esz, "desc@", d);
 		if (id != AP_PMIC_CH)
 			continue;
-		for (unsigned k = 0; k < 18; k += 2) {
+		for (uint32_t k = 0; k < 18; k += 2) {
 			uint32_t a = 0, b = 0;
 			ap_rd(d + 4u * k, &a);
 			ap_rd(d + 4u * (k + 1u), &b);
 			con_hex2("ACPMPROBE pmic desc", "w", a, "w+1", b);
 		}
-		/* rx_* (AP->APM) at words 4..6, tx_* (APM->AP) at 10..12: SRAM offsets of the index words / buffers */
-		static const unsigned ix[] = { 4, 5, 10, 11 };
-		for (unsigned k = 0; k < 4; k++) {
+		/* rx_* (AP->APM) at words 4..6, tx_* (APM->AP) at 10..12: SRAM offsets of the index
+		 * words / buffers */
+		static const uint32_t ix[] = { 4, 5, 10, 11 };
+		for (uint32_t k = 0; k < 4; k++) {
 			uint32_t p = 0, q = 0xdeadbeefu;
 			ap_rd(d + 4u * ix[k], &p);
 			ap_rd(p, &q);
@@ -878,20 +890,24 @@ static void acpm_probe(void)
 #endif
 
 #if defined(ACPM_RAILS_READ) && SOC_GS201
-/* Ask the APM to READ the two S2MPG12 touch rail registers (L25M_CTRL 0x44, L26M_CTRL 0x45; soc.json gs201 acpm). Goes through
- * shim/acpm.c acpm_pmic_read: describe + validate the channel, refuse unless both queues are empty, then ONE FUNC_READ request per
- * register (writes: one SRAM request slot, the request queue front, the mailbox doorbell; after the reply the reply rear and INTCR0).
- * Nothing is written to the PMIC: acpm.c cannot build an UPDATE in a gs201 image (#error). Decode: s2mpg12-regulator.c:282-285. */
+/* Ask the APM to READ the two S2MPG12 touch rail registers (L25M_CTRL 0x44,
+	L26M_CTRL 0x45; soc.json gs201 acpm). Goes through
+ * shim/acpm.c acpm_pmic_read: describe + validate the channel, refuse unless both queues are empty,
+ * then ONE FUNC_READ request per
+ * register (writes: one SRAM request slot, the request queue front, the mailbox doorbell; after the
+ * reply the reply rear and INTCR0).
+ * Nothing is written to the PMIC: acpm.c cannot build an UPDATE in a gs201 image (#error). Decode:
+ * s2mpg12-regulator.c:282-285. */
 static void acpm_rails_read(void)
 {
 	struct acpm_cfg c;
 	static const uint32_t regs[2] = { 0x44u, 0x45u };
 
 	acpm_cfg_init(&c);
-	for (unsigned i = 0; i < 2; i++) {
+	for (uint32_t i = 0; i < 2; i++) {
 		struct acpm_trace t;
 		uint32_t v = 0xdeadbeefu;
-		int e;
+		int32_t e;
 
 		acpm_xfer_zero(&t.a);
 		acpm_xfer_zero(&t.b);
@@ -903,23 +919,30 @@ static void acpm_rails_read(void)
 		con_hex2("ACPMREAD    ", "req1=", t.a.req[1], "rep1=", t.a.rep[1]);
 		if (e) {
 			con_str("ACPMREAD reason", acpm_why(t.a.why));
-			con_hex2("ACPMREAD state", "rr/rf=", (t.a.state[0] << 16) | (t.a.state[1] & 0xffffu), "sr/sf=", (t.a.state[2] << 16) | (t.a.state[3] & 0xffffu));
+			con_hex2("ACPMREAD state", "rr/rf=", (t.a.state[0] << 16) | (t.a.state[1] & 0xffffu),
+				"sr/sf=", (t.a.state[2] << 16) | (t.a.state[3] & 0xffffu));
 			break;		/* no further request after any failure */
 		}
 		if (i == 0)
-			con_hex2("ACPMREAD LDO25M", "value=", v, "mV=", (v & 0x80u) ? 700u + 25u * (v & 0x3fu) : 0u);
+			con_hex2("ACPMREAD LDO25M", "value=", v, "mV=",
+				(v & 0x80u) ? 700u + 25u * (v & 0x3fu) : 0u);
 		else
-			con_hex2("ACPMREAD LDO26M", "mode(7:6)=", (v >> 6) & 3u, "mV=", 1800u + 25u * (v & 0x3fu));
+			con_hex2("ACPMREAD LDO26M", "mode(7:6)=", (v >> 6) & 3u, "mV=",
+				1800u + 25u * (v & 0x3fu));
 	}
 	con_str("ACPMREAD", "done");
 }
 #endif
 
 #if defined(PWRKEY_READ) && SOC_GS201
-/* Power key, step 1 (READ only): poll S2MPG12 PM STATUS1 (soc.json gs201 acpm.pwrkey, 0x0A bit 0) over ACPM for 30 s and log every
- * change of the register, so a press/release by hand shows which value means pressed. Each poll is one FUNC_READ through
- * acpm.c acpm_pwrkey_read (the transaction the touch-rail reads use, observed working 2026-11-19); nothing is written to the PMIC.
- * Never touches the read-to-clear INT registers. Stops at the first failed read. Source: s2mpg12-regulator.c:184-198. */
+/* Power key, step 1 (READ only): poll S2MPG12 PM STATUS1 (soc.json gs201 acpm.pwrkey,
+	0x0A bit 0) over ACPM for 30 s and log every
+ * change of the register, so a press/release by hand shows which value means pressed. Each poll is
+ * one FUNC_READ through
+ * acpm.c acpm_pwrkey_read (the transaction the touch-rail reads use, observed working 2026-11-19);
+ * nothing is written to the PMIC.
+ * Never touches the read-to-clear INT registers. Stops at the first failed read. Source:
+ * s2mpg12-regulator.c:184-198. */
 static void pwrkey_read(void)
 {
 	struct acpm_cfg c;
@@ -929,9 +952,10 @@ static void pwrkey_read(void)
 
 	acpm_cfg_init(&c);
 	t.seq = 1;
-	con_str("PWRKEY", "polling STATUS1 for 30 s: press the power key a few times now (short presses)");
+	con_str("PWRKEY",
+		"polling STATUS1 for 30 s: press the power key a few times now (short presses)");
 	while (f && now() - t0 < 30u * f) {
-		int e;
+		int32_t e;
 
 		acpm_xfer_zero(&t.a);
 		acpm_xfer_zero(&t.b);
@@ -959,30 +983,40 @@ static void pwrkey_read(void)
 #endif
 
 #if defined(TOUCH_PINS) && SOC_GS201
-/* Touch steps 2+3 (gs201, WRITES): put the touch pins into the state Linux uses, then release the IC's reset and watch ATTN.
- * Bank offsets: google-modules/soc/gs 057ab18a drivers/pinctrl/gs/pinctrl-gs201.c:85-90,130-143 (CON +0, DAT +4, PUD +8, DRV +0xC;
- * CONPDN +0x10, PUDPDN +0x14 for gpp/gph); controller bases from the captured cheetah DT. Pin states, same DT:
- * spi0-bus gpp20-0..2 function 3 (l. 10085-10090), ts_spi_cs_active gpp20-3 function 1 = GPIO output, CS active low
- * (l. 10325-10331), ap2aoc-spi-sel gph1-0 driven low = AP (l. 14355-14361; TOUCH-RESEARCH), ts-reset gpp23-2 active low
- * (l. 10460; syna_spi_hw_reset releases it and waits 200 ms). ts-irq gpa7-0 input, active low (l. 6503-6508).
- * The ONLY writes are the five (register, mask) pairs of tp_ok(), each a read-modify-write inside its mask, read back.
- * Nothing is written unless every bank still reads as measured on 2026-11-18/19 (logs/cycle-20261118T222012Z.log,
- * logs/cycle-20261119T061342Z.log). The state stays as set; the next reset restores ABL's. Touch-research steps 2 and 3. */
+/* Touch steps 2+3 (gs201, WRITES): put the touch pins into the state Linux uses,
+	then release the IC's reset and watch ATTN.
+ * Bank offsets: google-modules/soc/gs 057ab18a drivers/pinctrl/gs/pinctrl-gs201.c:85-90,130-143
+ * (CON +0, DAT +4, PUD +8, DRV +0xC;
+ * CONPDN +0x10, PUDPDN +0x14 for gpp/gph); controller bases from the captured cheetah DT. Pin
+ * states, same DT:
+ * spi0-bus gpp20-0..2 function 3 (l. 10085-10090), ts_spi_cs_active gpp20-3 function 1 = GPIO
+ * output, CS active low
+ * (l. 10325-10331), ap2aoc-spi-sel gph1-0 driven low = AP (l. 14355-14361; TOUCH-RESEARCH),
+ * ts-reset gpp23-2 active low
+ * (l. 10460; syna_spi_hw_reset releases it and waits 200 ms). ts-irq gpa7-0 input, active low (l.
+ * 6503-6508).
+ * The ONLY writes are the five (register, mask) pairs of tp_ok(), each a read-modify-write inside
+ * its mask, read back.
+ * Nothing is written unless every bank still reads as measured on 2026-11-18/19
+ * (logs/cycle-20261118T222012Z.log,
+ * logs/cycle-20261119T061342Z.log). The state stays as set; the next reset restores ABL's.
+ * Touch-research steps 2 and 3. */
 #define TP_GPP20	0x10C40000UL
 #define TP_GPP23	0x10C40060UL
 #define TP_GPH1		0x11840020UL
 #define TP_GPA7		0x180E0020UL
 
-static int tp_ok(uintptr_t pa, uint32_t mask)
+static int32_t tp_ok(uintptr_t pa, uint32_t mask)
 {
 	return (pa == TP_GPP20 + 4u && mask == (1u << 3))	/* CS gpp20-3 level high (inactive) */
 	    || (pa == TP_GPP20 && mask == 0xFFFFu)		/* gpp20-0..3 functions 3,3,3,1 */
 	    || (pa == TP_GPH1 + 4u && mask == 1u)		/* ap2aoc gph1-0 level low */
 	    || (pa == TP_GPH1 && mask == 0xFu)			/* gph1-0 output */
-	    || (pa == TP_GPP23 + 4u && mask == (1u << 2));	/* reset gpp23-2 level: high = released, low = ABL's state (restore) */
+	    /* reset gpp23-2 level: high = released, low = ABL's state (restore) */
+	    || (pa == TP_GPP23 + 4u && mask == (1u << 2));
 }
 
-static int tp_w(uintptr_t pa, uint32_t mask, uint32_t val)
+static int32_t tp_w(uintptr_t pa, uint32_t mask, uint32_t val)
 {
 	uint32_t old = 0xdeadbeefu, back = 0xdeadbeefu, nv;
 
@@ -1009,10 +1043,10 @@ static void tp_dump(const char *what)
 	static const uintptr_t b[4] = { TP_GPP20, TP_GPP23, TP_GPH1, TP_GPA7 };
 
 	con_str("TOUCHPINS dump", what);
-	for (unsigned i = 0; i < 4; i++) {
+	for (uint32_t i = 0; i < 4; i++) {
 		uint32_t v[6];
-		unsigned n = i == 3 ? 4u : 6u;
-		for (unsigned k = 0; k < 6; k++) {
+		uint32_t n = i == 3 ? 4u : 6u;
+		for (uint32_t k = 0; k < 6; k++) {
 			v[k] = 0xdeadbeefu;
 			if (k < n)
 				try_read32(b[i] + 4u * k, &v[k]);
@@ -1035,23 +1069,30 @@ static void tp_pet(void)
 
 static void touch_pins(void)
 {
+	/* style-allow: func-len one linear touch reset + ATTN sequence (measure, step 2, reset,
+	 * 10 s sample, report) whose counters and clock base are shared with its reset restore */
 	uint32_t c20 = 0, c23 = 0, d23 = 0, ch1 = 0, dh1 = 0, ca7 = 0, da7 = 0;
 
 	tp_dump("before");
-	if (!(try_read32(TP_GPP20, &c20) && try_read32(TP_GPP23, &c23) && try_read32(TP_GPP23 + 4u, &d23) &&
-	      try_read32(TP_GPH1, &ch1) && try_read32(TP_GPH1 + 4u, &dh1) && try_read32(TP_GPA7, &ca7) &&
+	if (!(try_read32(TP_GPP20, &c20) && try_read32(TP_GPP23, &c23) && try_read32(TP_GPP23 + 4u,
+		&d23) &&
+	      try_read32(TP_GPH1, &ch1) && try_read32(TP_GPH1 + 4u, &dh1) && try_read32(TP_GPA7,
+	      	&ca7) &&
 	      try_read32(TP_GPA7 + 4u, &da7))) {
 		con_str("TOUCHPINS", "read fault: nothing written");
 		return;
 	}
-	/* expected (measured): gpp20-0..3 input; gpp23-2 output driven low; gph1-0 input reading low; gpa7-0 input */
-	if ((c20 & 0xFFFFu) != 0 || ((c23 >> 8) & 0xFu) != 1u || (d23 & (1u << 2)) || (ch1 & 0xFu) != 0 || (dh1 & 1u) ||
+	/* expected (measured): gpp20-0..3 input; gpp23-2 output driven low; gph1-0 input reading
+	 * low; gpa7-0 input */
+	if ((c20 & 0xFFFFu) != 0 || ((c23 >> 8) & 0xFu) != 1u || (d23 & (1u << 2)) || (ch1 & 0xFu) != 0
+		|| (dh1 & 1u) ||
 	    (ca7 & 0xFu) != 0) {
 		con_str("TOUCHPINS", "state differs from the measured one: nothing written");
 		return;
 	}
 	con_hex2("TOUCHPINS attn before", "gpa7dat=", da7, "bit0=", da7 & 1u);
-	/* step 2: CS level inactive before the pin becomes an output, then the functions; ap2aoc low before it becomes an output */
+	/* step 2: CS level inactive before the pin becomes an output, then the functions; ap2aoc low
+	 * before it becomes an output */
 	if (!tp_w(TP_GPP20 + 4u, 1u << 3, 1u << 3) || !tp_w(TP_GPP20, 0xFFFFu, 0x1333u) ||
 	    !tp_w(TP_GPH1 + 4u, 1u, 0u) || !tp_w(TP_GPH1, 0xFu, 1u)) {
 		con_str("TOUCHPINS", "step 2 failed: reset NOT released");
@@ -1059,20 +1100,21 @@ static void touch_pins(void)
 		return;
 	}
 	tp_dump("after step 2");
-	wait_ticks(counter_freq() / 50);		/* 20 ms more in reset (syna_spi_hw_reset reset_active_ms) */
-	/* step 3: release reset, then sample ATTN: 1 ms steps for 300 ms, then 10 ms steps up to 10 s */
+	/* 20 ms more in reset (syna_spi_hw_reset reset_active_ms) */
+	wait_ticks(counter_freq() / 50);
+	/* step 3: release reset, then sample ATTN: 1 ms steps for 300 ms, then 10 ms steps up to 10
+	 * s */
 	uint64_t f = counter_freq(), t0;
-	/* DAT of an output reads the pad: the first run (logs/cycle-20261119T075048Z.log) read 0 right after writing 1, so the level
-	 * is watched for 100 ms (an RC on the reset line would rise within that, guess). If it never reads high, something holds the
-	 * line low: put the reset back to low (ABL's state) at once rather than drive against it, and stop. */
+	/* DAT of an output reads the pad: the first run (logs/cycle-20261119T075048Z.log) read 0
+	 * right after writing 1, so the level is watched for 100 ms (an RC on the reset line would
+	 * rise within that, guess). If it never reads high, something holds the line low: put the
+	 * reset back to low (ABL's state) at once rather than drive against it, and stop. */
 	tp_w(TP_GPP23 + 4u, 1u << 2, 1u << 2);
 	t0 = now();
 	uint32_t hi_ms = 0xffffffffu, rs = 0, rsamples = 0;
-	for (;;) {
-		uint64_t ms = (now() - t0) * 1000u / f;
+	uint64_t ms = 0;
+	for (ms = 0; ms < 100u; ms = (now() - t0) * 1000u / f) {
 		uint32_t d = 0;
-		if (ms >= 100u)
-			break;
 		if (try_read32(TP_GPP23 + 4u, &d)) {
 			rsamples++;
 			if ((d & (1u << 2)) && hi_ms == 0xffffffffu)
@@ -1091,11 +1133,9 @@ static void touch_pins(void)
 		return;
 	}
 	uint32_t prev = 1, edges = 0, lows = 0, samples = 0, first_low_ms = 0xffffffffu, last_ms = 0;
-	for (;;) {
+	ms = 0;
+	for (; ms < 10000u; ms = (now() - t0) * 1000u / f) {
 		uint32_t d = 0xffffffffu;
-		uint64_t ms = (now() - t0) * 1000u / f;
-		if (ms >= 10000u)
-			break;
 		if (try_read32(TP_GPA7 + 4u, &d)) {
 			uint32_t b = d & 1u;
 			samples++;
@@ -1125,14 +1165,17 @@ static void touch_pins(void)
 #endif
 
 #if defined(SPI_STATE) && SOC_GS201
-/* Touch step 4a, READ-ONLY: clock and controller state of the touch SPI (spi@10D10000 = USI0 of PERIC1) as ABL leaves it.
- * Clock chain, google-modules/soc/gs 057ab18a drivers/soc/google/cal-if/gs201: CMU_PERIC1 0x10C00000 (cmucal-sfr.c:46);
- * PLL_CON0_MUX_CLKCMU_PERIC1_USI0_USI_USER +0x620 (bit 4 sel: 0 OSCCLK_PERIC1 26 MHz, 1 CLKCMU_PERIC1_IP; bit 16 busy;
- * sfr.c:595,5744-5745, node.c:1163-1166,3580), PLL_CON1 +0x624; DIV_CLK_PERIC1_USI0_USI +0x1808 (bits 3:0; sfr.c:980,6687);
- * gates USI0 IPCLK +0x2030, PCLK +0x2034, RSTNSYNC +0x2084 (CG_VAL 21, MANUAL 20, AUTO 28; sfr.c:2745-2752,11954-11977);
- * QCH_CON_USI0_USI_QCH +0x3038 (sfr.c:4066). USI mode: syscon 0x10C21000 + samsung,usi-offset 0 (captured DT l. 5367-5371,
- * 16572-16586). SPI registers (s3c64xx, shim/touchprobe.h) are read only when the PCLK gate is on or under automatic gating
- * (a clock-stopped block can stall the bus); TX/RX data (+0x18/+0x1C) are never read (a read pops the FIFO). */
+/* Touch step 4a, READ-ONLY: clock and controller state of the touch SPI (spi@10D10000 = USI0 of
+ * PERIC1) as ABL leaves it. Clock chain, google-modules/soc/gs 057ab18a
+ * drivers/soc/google/cal-if/gs201: CMU_PERIC1 0x10C00000 (cmucal-sfr.c:46);
+ * PLL_CON0_MUX_CLKCMU_PERIC1_USI0_USI_USER +0x620 (bit 4 sel: 0 OSCCLK_PERIC1 26 MHz, 1
+ * CLKCMU_PERIC1_IP; bit 16 busy; sfr.c:595,5744-5745, node.c:1163-1166,3580), PLL_CON1 +0x624;
+ * DIV_CLK_PERIC1_USI0_USI +0x1808 (bits 3:0; sfr.c:980,6687); gates USI0 IPCLK +0x2030, PCLK
+ * +0x2034, RSTNSYNC +0x2084 (CG_VAL 21, MANUAL 20, AUTO 28; sfr.c:2745-2752,11954-11977);
+ * QCH_CON_USI0_USI_QCH +0x3038 (sfr.c:4066). USI mode: syscon 0x10C21000 + samsung,usi-offset 0
+ * (captured DT l. 5367-5371, 16572-16586). SPI registers (s3c64xx, shim/touchprobe.h) are read
+ * only when the PCLK gate is on or under automatic gating (a clock-stopped block can stall the
+ * bus); TX/RX data (+0x18/+0x1C) are never read (a read pops the FIFO). */
 #define SS_CMU	0x10C00000UL
 #define SS_SPI	0x10D10000UL
 #define SS_USIM	0x10C21000UL
@@ -1142,37 +1185,44 @@ static void spi_state(void)
 	static const uint32_t cmu[] = { 0x620, 0x624, 0x1808, 0x2030, 0x2034, 0x2084, 0x3038 };
 	uint32_t v, pclk = 0;
 
-	for (unsigned i = 0; i < sizeof cmu / sizeof cmu[0]; i++) {
+	for (uint32_t i = 0; i < sizeof cmu / sizeof cmu[0]; i++) {
 		v = 0xdeadbeefu;
-		con_hex2(try_read32(SS_CMU + cmu[i], &v) ? "SPISTATE cmu" : "SPISTATE cmu FAULT", "off=", cmu[i], "val=", v);
+		con_hex2(try_read32(SS_CMU + cmu[i], &v) ? "SPISTATE cmu" : "SPISTATE cmu FAULT", "off=",
+			cmu[i], "val=", v);
 		if (cmu[i] == 0x2034)
 			pclk = v;
 	}
 	v = 0xdeadbeefu;
-	con_hex2(try_read32(SS_USIM, &v) ? "SPISTATE usi" : "SPISTATE usi FAULT", "mode@", (uint32_t)SS_USIM, "=", v);
+	con_hex2(try_read32(SS_USIM, &v) ? "SPISTATE usi" : "SPISTATE usi FAULT", "mode@",
+		(uint32_t)SS_USIM, "=", v);
 	if (!(pclk & ((1u << 21) | (1u << 28))) || pclk == 0xdeadbeefu) {
 		con_str("SPISTATE", "PCLK gate off and not automatic: SPI registers not read");
 		con_str("SPISTATE", "done");
 		return;
 	}
-	static const uint32_t spi[] = { 0x00, 0x04, 0x08, 0x0c, 0x10, 0x14, 0x20, 0x24, 0x28, 0x2c, 0xc0, 0xc4, 0xc8, 0xdc };
-	for (unsigned i = 0; i < sizeof spi / sizeof spi[0]; i++) {
+	static const uint32_t spi[] = { 0x00, 0x04, 0x08, 0x0c, 0x10, 0x14, 0x20, 0x24, 0x28, 0x2c,
+		0xc0, 0xc4, 0xc8, 0xdc };
+	for (uint32_t i = 0; i < sizeof spi / sizeof spi[0]; i++) {
 		v = 0xdeadbeefu;
-		con_hex2(try_read32(SS_SPI + spi[i], &v) ? "SPISTATE spi" : "SPISTATE spi FAULT", "off=", spi[i], "val=", v);
+		con_hex2(try_read32(SS_SPI + spi[i], &v) ? "SPISTATE spi" : "SPISTATE spi FAULT", "off=",
+			spi[i], "val=", v);
 	}
 	con_str("SPISTATE", "done");
 }
 #endif
 
 #if defined(I2C_STATE) && SOC_GS201
-/* Battery step 2, READ-ONLY: state of the fuel-gauge / charger bus hsi2c@10D60000 (= USI13 of PERIC1) as ABL leaves it, to learn
- * whether the bus is already set up. Sources, google-modules/soc/gs 057ab18a: controller register map
- * drivers/i2c/busses/i2c-exynos5.c:46-228; USI mode = syscon 0x10C21000 + samsung,usi-offset 0x14 bits 2:0 (4 = I2C,
- * i2c-exynos5.c:225-226,1175-1186; captured DT l. 5366-5370, 5569-5590); CMU_PERIC1 0x10C00000 (cal-if/gs201/cmucal-sfr.c:46):
- * USI13 user mux +0x660, DIV +0x1818, IPCLK gate +0x2050, PCLK gate +0x2054, RSTNSYNC +0x2094, QCH +0x3048 (sfr.c:607,986,
- * 2750,2761-2762,4070); pins hsi2c13-bus = gpp25-0/1 function 2, bank gpp25 at pinctrl@10C40000 + 0xA0 (pinctrl-gs201.c:135,
- * captured DT l. 10289-10294, 10411-10419). Controller registers are read only when the PCLK gate is on or automatic; RX_DATA
- * (+0x38, pops the FIFO) and MANUAL_CMD (+0x4C) are never read. Nothing is written. */
+/* Battery step 2, READ-ONLY: state of the fuel-gauge / charger bus hsi2c@10D60000 (= USI13 of
+ * PERIC1) as ABL leaves it, to learn whether the bus is already set up. Sources,
+ * google-modules/soc/gs 057ab18a: controller register map
+ * drivers/i2c/busses/i2c-exynos5.c:46-228; USI mode = syscon 0x10C21000 + samsung,usi-offset
+ * 0x14 bits 2:0 (4 = I2C, i2c-exynos5.c:225-226,1175-1186; captured DT l. 5366-5370, 5569-5590);
+ * CMU_PERIC1 0x10C00000 (cal-if/gs201/cmucal-sfr.c:46): USI13 user mux +0x660, DIV +0x1818,
+ * IPCLK gate +0x2050, PCLK gate +0x2054, RSTNSYNC +0x2094, QCH +0x3048 (sfr.c:607,986,
+ * 2750,2761-2762,4070); pins hsi2c13-bus = gpp25-0/1 function 2, bank gpp25 at pinctrl@10C40000
+ * + 0xA0 (pinctrl-gs201.c:135, captured DT l. 10289-10294, 10411-10419). Controller registers
+ * are read only when the PCLK gate is on or automatic; RX_DATA (+0x38, pops the FIFO) and
+ * MANUAL_CMD (+0x4C) are never read. Nothing is written. */
 #define IS_CMU	0x10C00000UL
 #define IS_I2C	0x10D60000UL
 #define IS_USIM	0x10C21014UL
@@ -1184,51 +1234,62 @@ static void i2c_state(void)
 	static const uint32_t pins[] = { 0x0, 0x4, 0x8, 0xC, 0x10, 0x14 };
 	uint32_t v, pclk = 0;
 
-	for (unsigned i = 0; i < sizeof cmu / sizeof cmu[0]; i++) {
+	for (uint32_t i = 0; i < sizeof cmu / sizeof cmu[0]; i++) {
 		v = 0xdeadbeefu;
-		con_hex2(try_read32(IS_CMU + cmu[i], &v) ? "I2CSTATE cmu" : "I2CSTATE cmu FAULT", "off=", cmu[i], "val=", v);
+		con_hex2(try_read32(IS_CMU + cmu[i], &v) ? "I2CSTATE cmu" : "I2CSTATE cmu FAULT", "off=",
+			cmu[i], "val=", v);
 		if (cmu[i] == 0x2054)
 			pclk = v;
 	}
 	v = 0xdeadbeefu;
-	con_hex2(try_read32(IS_USIM, &v) ? "I2CSTATE usi" : "I2CSTATE usi FAULT", "mode@", (uint32_t)IS_USIM, "=", v);
-	for (unsigned i = 0; i < sizeof pins / sizeof pins[0]; i++) {
+	con_hex2(try_read32(IS_USIM, &v) ? "I2CSTATE usi" : "I2CSTATE usi FAULT", "mode@",
+		(uint32_t)IS_USIM, "=", v);
+	for (uint32_t i = 0; i < sizeof pins / sizeof pins[0]; i++) {
 		v = 0xdeadbeefu;
-		con_hex2(try_read32(IS_GPP25 + pins[i], &v) ? "I2CSTATE gpp25" : "I2CSTATE gpp25 FAULT", "off=", pins[i], "val=", v);
+		con_hex2(try_read32(IS_GPP25 + pins[i], &v) ? "I2CSTATE gpp25" : "I2CSTATE gpp25 FAULT",
+			"off=", pins[i], "val=", v);
 	}
 	if (!(pclk & ((1u << 21) | (1u << 28))) || pclk == 0xdeadbeefu) {
 		con_str("I2CSTATE", "PCLK gate off and not automatic: controller registers not read");
 		con_str("I2CSTATE", "done");
 		return;
 	}
-	static const uint32_t reg[] = { 0x00, 0x04, 0x08, 0x0C, 0x10, 0x20, 0x24, 0x2C, 0x30, 0x40, 0x44, 0x48, 0x50, 0x54, 0x58, 0x5C,
+	static const uint32_t reg[] = { 0x00, 0x04, 0x08, 0x0C, 0x10, 0x20, 0x24, 0x2C, 0x30, 0x40,
+		0x44, 0x48, 0x50, 0x54, 0x58, 0x5C,
 					0x60, 0x64, 0x68, 0x6C, 0x70, 0xC4, 0xC8 };
-	for (unsigned i = 0; i < sizeof reg / sizeof reg[0]; i++) {
+	for (uint32_t i = 0; i < sizeof reg / sizeof reg[0]; i++) {
 		v = 0xdeadbeefu;
-		con_hex2(try_read32(IS_I2C + reg[i], &v) ? "I2CSTATE i2c" : "I2CSTATE i2c FAULT", "off=", reg[i], "val=", v);
+		con_hex2(try_read32(IS_I2C + reg[i], &v) ? "I2CSTATE i2c" : "I2CSTATE i2c FAULT", "off=",
+			reg[i], "val=", v);
 	}
 	con_str("I2CSTATE", "done");
 }
 #endif
 
 #if defined(WLBT_STATE) && SOC_GS201
-/* Wi-Fi / Bluetooth step 1 (gs201, READ-ONLY): the state ABL leaves on the BCM4389 control lines, the BT UART and the Wi-Fi PCIe PHY
- * isolation word, before any write (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md). Addresses: from DTS
- * (device/google/cheetah/hardware/kernel-devicetree.dts) and pinctrl-gs201.c (soc/gs 057ab18a; bank layout CON +0, DAT +4, PUD +8,
+/* Wi-Fi / Bluetooth step 1 (gs201, READ-ONLY): the state ABL leaves on the BCM4389 control lines,
+	the BT UART and the Wi-Fi PCIe PHY
+ * isolation word, before any write (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md).
+ * Addresses: from DTS
+ * (device/google/cheetah/hardware/kernel-devicetree.dts) and pinctrl-gs201.c (soc/gs 057ab18a; bank
+ * layout CON +0, DAT +4, PUD +8,
  * DRV +C, CONPDN +10, PUDPDN +14, :59-62):
- *   gph2  0x14440000 (:148)  PERST 0, CLKREQ 1, WLAN_EN 4, DEV_WAKE 5 (pcie@14520000 / wlan node, DTS l.12585-12632)
+ * gph2 0x14440000 (:148) PERST 0, CLKREQ 1, WLAN_EN 4, DEV_WAKE 5 (pcie@14520000 / wlan node, DTS
+ * l.12585-12632)
  *   gpa6  0x180E0000 (:86)   WL HOST_WAKE 1, BT HOST_WAKE 6
  *   gpp16 0x10840200 (:122)  BT_REG_ON 2, BT DEV_WAKE 3 (btbcm node, DTS l.5827-5837)
  *   gpa3  0x180D0060 (:77)   UART18 pins 0..3 (DTS l.7273-7298)
- *   USI18 sysreg 0x180204E0 (+usi-offset 4), PMU PCIe PHY isolation 0x18063EC4 (syscon 0x18060000 + pmu-offset 0x3ec4), CMU_HSI2
+ * USI18 sysreg 0x180204E0 (+usi-offset 4), PMU PCIe PHY isolation 0x18063EC4 (syscon 0x18060000 +
+ * pmu-offset 0x3ec4), CMU_HSI2
  *   0x14400800 (TXCO/OSCCLK word, as bluejay's wlanprobe).
- * The UART18 registers come LAST (clock gate not yet resolved: an SError/hang there loses nothing logged before). UERSTAT (0x14,
+ * The UART18 registers come LAST (clock gate not yet resolved: an SError/hang there loses nothing
+ * logged before). UERSTAT (0x14,
  * read-to-clear) and URXH (0x24, pops the RX FIFO) are never read. */
-static void wlbt_one(const char *tag, uintptr_t base, const uint32_t *offs, unsigned n)
+static void wlbt_one(const char *tag, uintptr_t base, const uint32_t *offs, uint32_t n)
 {
-	for (unsigned i = 0; i < n; i++) {
+	for (uint32_t i = 0; i < n; i++) {
 		uint32_t v = 0xdeadbeefu;
-		int ok = try_read32(base + offs[i], &v);
+		int32_t ok = try_read32(base + offs[i], &v);
 
 		con_hex2(tag, ok ? "off=" : "FAULT off=", offs[i], "val=", v);
 	}
@@ -1239,7 +1300,8 @@ static void wlbt_state(void)
 	static const uint32_t bank[] = { 0x0, 0x4, 0x8, 0xC, 0x10, 0x14 };
 	static const uint32_t one[] = { 0x0 };
 	static const uint32_t usi[] = { 0x0, 0x4, 0x8 };
-	static const uint32_t uart[] = { 0x00, 0x04, 0x08, 0x0C, 0x10, 0x18, 0x28, 0x2C, 0x30, 0x34, 0x38, 0xC4, 0xC8, 0xCC };
+	static const uint32_t uart[] = { 0x00, 0x04, 0x08, 0x0C, 0x10, 0x18, 0x28, 0x2C, 0x30, 0x34,
+		0x38, 0xC4, 0xC8, 0xCC };
 
 	wlbt_one("WLBT gph2", 0x14440000UL, bank, 6);
 	wlbt_one("WLBT gpa6", 0x180E0000UL, bank, 6);
@@ -1248,12 +1310,15 @@ static void wlbt_state(void)
 	wlbt_one("WLBT usi18 sysreg", 0x180204E0UL, usi, 3);
 	wlbt_one("WLBT cmu_hsi2 800", 0x14400800UL, one, 1);
 	wlbt_one("WLBT pmu 3ec4", 0x18063EC4UL, one, 1);
-	/* UART18 clocks = DT <0x74 0x0b> MUX_APM_FUNC and <0x74 0x0e> DOUT_CLK_APM_USI0_UART (gs201.h:15-20): CMU_APM 0x18000000
-	 * (cmucal-sfr.c:22) MUX APM_FUNC 0x1000 (parents OSCCLK_APM, FUNCSRC, PAD), FUNCSRC 0x1004 (PLL_ALV 787 MHz /2 /4 /16,
-	 * cmucal-node.c:145-154, 3557), gate APM_FUNC 0x2084, DIV USI0_UART 0x180c, IPCLK 0x209c, PCLK 0x20a0, RSTNSYNC 0x20f8,
-	 * QCH 0x3064 (cmucal-sfr.c:188-190, 642, 1076, 1103-1109, 2948) */
+	/* UART18 clocks = DT <0x74 0x0b> MUX_APM_FUNC and <0x74 0x0e> DOUT_CLK_APM_USI0_UART
+	 * (gs201.h:15-20): CMU_APM 0x18000000 (cmucal-sfr.c:22) MUX APM_FUNC 0x1000 (parents
+	 * OSCCLK_APM, FUNCSRC, PAD), FUNCSRC 0x1004 (PLL_ALV 787 MHz /2 /4 /16,
+	 * cmucal-node.c:145-154, 3557), gate APM_FUNC 0x2084, DIV USI0_UART 0x180c, IPCLK 0x209c,
+	 * PCLK 0x20a0, RSTNSYNC 0x20f8, QCH 0x3064 (cmucal-sfr.c:188-190, 642, 1076, 1103-1109,
+	 * 2948) */
 	{
-		static const uint32_t apm[] = { 0x1000, 0x1004, 0x2084, 0x180c, 0x209c, 0x20a0, 0x20f8, 0x3064 };
+		static const uint32_t apm[] = { 0x1000, 0x1004, 0x2084, 0x180c, 0x209c, 0x20a0, 0x20f8,
+			0x3064 };
 		wlbt_one("WLBT cmu_apm", 0x18000000UL, apm, sizeof apm / sizeof apm[0]);
 	}
 	con_str("WLBT", "uart18 next");
@@ -1263,18 +1328,29 @@ static void wlbt_state(void)
 #endif
 
 #if defined(BT_HCI) && SOC_GS201
-/* Bluetooth step 2 (gs201, WRITES pins, the USI18 mode, UART18 and the BT power GPIOs): power the BCM4389 BT core and ask it
- * "HCI_Reset" + "Read_Local_Version" over UART18 at 115200 8N1 with RTS/CTS, no firmware download. Every write is recorded and
- * restored at the end (BT_REG_ON low first). Facts (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md):
- *   state before (observed 2026-11-19, WLBT_STATE): gpa3 CON 0, gpp16 CON 0x33 (pins 2/3 input), USI18 sysreg 0, UART18 in USI reset
- *   UART18 clock = MUX_APM_FUNC (DT <0x74 0x0b>) -> DOUT_CLK_APM_USI1_UART (<0x74 0x0e>, gs201.h:15-20): CMU_APM 0x18000000 MUX
- *     0x1000 [1:0] (OSCCLK_APM, FUNCSRC, PAD, OSCCLK_APM; cmucal-node.c:145-150), FUNCSRC 0x1004 [1:0] (ALV/2, /4, /16, /8;
- *     :151-156), DIV 0x1814 [6:0] (cmucal-sfr.c:644, :5847), gates IPCLK 0x20ac PCLK 0x20b0 RSTNSYNC 0x2100 (:1104-1111). Rates
+/* Bluetooth step 2 (gs201, WRITES pins, the USI18 mode,
+	UART18 and the BT power GPIOs): power the BCM4389 BT core and ask it
+ * "HCI_Reset" + "Read_Local_Version" over UART18 at 115200 8N1 with RTS/CTS, no firmware download.
+ * Every write is recorded and
+ * restored at the end (BT_REG_ON low first). Facts
+ * (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md):
+ * state before (observed 2026-11-19, WLBT_STATE): gpa3 CON 0, gpp16 CON 0x33 (pins 2/3 input),
+ * USI18 sysreg 0, UART18 in USI reset
+ * UART18 clock = MUX_APM_FUNC (DT <0x74 0x0b>) -> DOUT_CLK_APM_USI1_UART (<0x74 0x0e>,
+ * gs201.h:15-20): CMU_APM 0x18000000 MUX
+ * 0x1000 [1:0] (OSCCLK_APM, FUNCSRC, PAD, OSCCLK_APM; cmucal-node.c:145-150), FUNCSRC 0x1004 [1:0]
+ * (ALV/2, /4, /16, /8;
+ * :151-156), DIV 0x1814 [6:0] (cmucal-sfr.c:644, :5847), gates IPCLK 0x20ac PCLK 0x20b0 RSTNSYNC
+ * 0x2100 (:1104-1111). Rates
  *     cmucal-node.c:3531-3536 (OSCCLK_APM 26 MHz, ALV/2 394, /4 197, /16 50, /8 99 MHz).
- *   USI mode: sysreg 0x180204E0 + usi-offset 4, [2:0] := USI_UART_SW_CONF 1 (exynos_tty.c:299-300, :2655-2656; DT l.14660)
- *   pins: uart18-bus gpa3-0..3 function 2, pud 0 (DT l.12377-12380); gpa3 = 0x180D0060 (pinctrl-gs201.c:77)
- *   bt-reg-on gpp16-2 / bt-dev-wake gpp16-3: function 1 (output), pud 0 (DT l.17075-17080, 17206-17211); gpp16 = 0x10840200 (:122)
- *   power-up: REG_ON low, 30 ms, REG_ON high, DEV_WAKE high, 10-20 ms (bluetooth/broadcom 07ab6e37 nitrous.c:615-646); we wait 200 ms
+ * USI mode: sysreg 0x180204E0 + usi-offset 4, [2:0] := USI_UART_SW_CONF 1 (exynos_tty.c:299-300,
+ * :2655-2656; DT l.14660)
+ * pins: uart18-bus gpa3-0..3 function 2, pud 0 (DT l.12377-12380); gpa3 = 0x180D0060
+ * (pinctrl-gs201.c:77)
+ * bt-reg-on gpp16-2 / bt-dev-wake gpp16-3: function 1 (output), pud 0 (DT l.17075-17080,
+ * 17206-17211); gpp16 = 0x10840200 (:122)
+ * power-up: REG_ON low, 30 ms, REG_ON high, DEV_WAKE high, 10-20 ms (bluetooth/broadcom 07ab6e37
+ * nitrous.c:615-646); we wait 200 ms
  *   HCI: btbcm.c:274-332 (v6.12) via shim/btuart.h (host-tested). */
 #include "btuart.h"
 #define BT_UART	0x181B0000UL
@@ -1283,7 +1359,7 @@ static void wlbt_state(void)
 #define BT_GPA3	0x180D0060UL
 #define BT_GPP16 0x10840200UL
 
-static int bt_rd(void *ctx, uint32_t off, uint32_t *v)
+static int32_t bt_rd(void *ctx, uint32_t off, uint32_t *v)
 {
 	(void)ctx;
 	if (off & 3u || off > 0xFCu)
@@ -1291,7 +1367,7 @@ static int bt_rd(void *ctx, uint32_t off, uint32_t *v)
 	return try_read32(BT_UART + off, v);
 }
 
-static int bt_wr(void *ctx, uint32_t off, uint32_t v)
+static int32_t bt_wr(void *ctx, uint32_t off, uint32_t v)
 {
 	(void)ctx;
 	if (!btuart_wr_ok(off))
@@ -1311,7 +1387,7 @@ static void bt_ms(uint32_t ms)
 }
 
 /* read-modify-write of one field, logged; 1 = ok and read back as written */
-static int bt_rmw(const char *tag, uintptr_t pa, uint32_t mask, uint32_t val, uint32_t *old)
+static int32_t bt_rmw(const char *tag, uintptr_t pa, uint32_t mask, uint32_t val, uint32_t *old)
 {
 	uint32_t v = 0, r = 0;
 
@@ -1330,22 +1406,27 @@ bad:
 
 static void bt_hci(void)
 {
+	/* style-allow: func-len one linear BT UART probe whose restore: label consumes six saved
+	 * pin/clock words; a split would move the restore out of the sequence it restores */
 	static const uint32_t osc_or_src[4] = { 26000000u, 0u, 100000000u, 26000000u };
 	static const uint32_t src[4] = { 394000000u, 197000000u, 50000000u, 99000000u };
 	struct btuart_io io = { NULL, bt_rd, bt_wr, bt_ticks, counter_freq() };
 	struct btuart_diag d;
 	struct hci_local_version ver = { 0, 0, 0, 0, 0, 0 };
 	uint32_t mux = 0, fsrc = 0, div = 0, gi = 0, gp = 0, gr = 0, clk;
-	uint32_t old_sys = 0, old_a3con = 0, old_a3pud = 0, old_p16con = 0, old_p16dat = 0, old_p16pud = 0;
-	int e, powered = 0;
+	uint32_t old_sys = 0, old_a3con = 0, old_a3pud = 0, old_p16con = 0, old_p16dat = 0,
+		old_p16pud = 0;
+	int32_t e, powered = 0;
 	uint8_t junk[64];
 
 	if (!io.tick_hz) {
 		con_str("BTHCI", "no counter: not run");
 		return;
 	}
-	if (!try_read32(BT_CMU + 0x1000, &mux) || !try_read32(BT_CMU + 0x1004, &fsrc) || !try_read32(BT_CMU + 0x1814, &div) ||
-	    !try_read32(BT_CMU + 0x20ac, &gi) || !try_read32(BT_CMU + 0x20b0, &gp) || !try_read32(BT_CMU + 0x2100, &gr)) {
+	if (!try_read32(BT_CMU + 0x1000, &mux) || !try_read32(BT_CMU + 0x1004, &fsrc)
+		|| !try_read32(BT_CMU + 0x1814, &div) ||
+	    !try_read32(BT_CMU + 0x20ac, &gi) || !try_read32(BT_CMU + 0x20b0, &gp)
+	    	|| !try_read32(BT_CMU + 0x2100, &gr)) {
 		con_str("BTHCI", "CMU_APM read fault: not run");
 		return;
 	}
@@ -1354,7 +1435,8 @@ static void bt_hci(void)
 	con_hex2("BTHCI cmu", "pclk=", gp, "rstnsync=", gr);
 	clk = (mux & 3u) == 1u ? src[fsrc & 3u] : osc_or_src[mux & 3u];
 	if ((mux & 3u) == 2u || !(gi & (1u << 21)) || !(gp & (1u << 21))) {
-		con_str("BTHCI", "UART18 clock source PAD or gates off: not run (no clock writes in this step)");
+		con_str("BTHCI",
+			"UART18 clock source PAD or gates off: not run (no clock writes in this step)");
 		return;
 	}
 	clk /= (div & 0x7fu) + 1u;
@@ -1373,7 +1455,8 @@ static void bt_hci(void)
 	if (e)
 		goto restore;
 
-	/* 4 BT power: gpp16-2 REG_ON, gpp16-3 DEV_WAKE outputs, low; 30 ms; REG_ON high; DEV_WAKE high */
+	/* 4 BT power: gpp16-2 REG_ON, gpp16-3 DEV_WAKE outputs, low; 30 ms; REG_ON high; DEV_WAKE
+	 * high */
 	if (!bt_rmw("BTHCI gpp16 dat low", BT_GPP16 + 0x4, 0xCu, 0x0u, &old_p16dat) ||
 	    !bt_rmw("BTHCI gpp16 pud", BT_GPP16 + 0x8, 0xFF00u, 0x0000u, &old_p16pud) ||
 	    !bt_rmw("BTHCI gpp16 con", BT_GPP16 + 0x0, 0xFF00u, 0x1100u, &old_p16con)) {
@@ -1395,7 +1478,7 @@ static void bt_hci(void)
 		con_hex2("BTHCI after power", "ufstat=", fs, "-", 0);
 	}
 	/* drain whatever arrived on power-up (bounded) */
-	for (unsigned k = 0; k < 4; k++) {
+	for (uint32_t k = 0; k < 4; k++) {
 		e = btuart_read(&io, junk, 1, 20000u, &d);
 		if (e)
 			break;
@@ -1424,11 +1507,14 @@ restore:
 	if (powered) {
 		(void)bt_rmw("BTHCI restore gpp16 dat", BT_GPP16 + 0x4, 0xCu, old_p16dat & 0xCu, NULL);
 		bt_ms(5);
-		(void)bt_rmw("BTHCI restore gpp16 con", BT_GPP16 + 0x0, 0xFF00u, old_p16con & 0xFF00u, NULL);
-		(void)bt_rmw("BTHCI restore gpp16 pud", BT_GPP16 + 0x8, 0xFF00u, old_p16pud & 0xFF00u, NULL);
+		(void)bt_rmw("BTHCI restore gpp16 con", BT_GPP16 + 0x0, 0xFF00u, old_p16con & 0xFF00u,
+			NULL);
+		(void)bt_rmw("BTHCI restore gpp16 pud", BT_GPP16 + 0x8, 0xFF00u, old_p16pud & 0xFF00u,
+			NULL);
 	}
 	(void)btuart_teardown(&io);
-	(void)try_write32(BT_UART + BTUART_USI_CON, 1u);	/* back into USI reset, as observed before */
+	/* back into USI reset, as observed before */
+	(void)try_write32(BT_UART + BTUART_USI_CON, 1u);
 	(void)bt_rmw("BTHCI restore gpa3 con", BT_GPA3 + 0x0, 0xFFFFu, old_a3con & 0xFFFFu, NULL);
 	(void)bt_rmw("BTHCI restore gpa3 pud", BT_GPA3 + 0x8, 0xFFFFu, old_a3pud & 0xFFFFu, NULL);
 	(void)bt_rmw("BTHCI restore usi18 mode", BT_SYSREG, 0x7u, old_sys & 0x7u, NULL);
@@ -1437,34 +1523,39 @@ restore:
 #endif
 
 #if defined(WLAN_DMA_STATE) && SOC_GS201
-/* Wi-Fi DMA path, READ-ONLY (docs/research/44-cheetah-pcie-dma-and-msgbuf.md section 2): with the PCIe1 link held up, read the PCIe
- * SysMMU sysmmu@145C0000 (iommu-whi.h:94-139), the HSI2 S2MPU s2mpu_hsi2@145E0000 (kvm_s2mpu.h / s2mpu-regs.h; L1 attr of GB 34..38 =
- * the XNU RAM, VID 0..7), sysreg HSI2 +0x730, and the root port Command (DBI 0x14800000 +0x04) and +0x8E8. Guarded reads only;
- * flush / select / invalidation ranges are never touched. */
+/* Wi-Fi DMA path, READ-ONLY (docs/research/44-cheetah-pcie-dma-and-msgbuf.md section 2): with
+ * the PCIe1 link held up, read the PCIe SysMMU sysmmu@145C0000 (iommu-whi.h:94-139), the HSI2
+ * S2MPU s2mpu_hsi2@145E0000 (kvm_s2mpu.h / s2mpu-regs.h; L1 attr of GB 34..38 = the XNU RAM, VID
+ * 0..7), sysreg HSI2 +0x730, and the root port Command (DBI 0x14800000 +0x04) and +0x8E8.
+ * Guarded reads only; flush / select / invalidation ranges are never touched. */
 static void wlan_dma_state(void)
 {
-	static const uint32_t mmu[] = { 0x000, 0x004, 0x008, 0x030, 0x034, 0x038, 0x060, 0x070, 0x078, 0x080, 0x088,
+	static const uint32_t mmu[] = { 0x000, 0x004, 0x008, 0x030, 0x034, 0x038, 0x060, 0x070, 0x078,
+		0x080, 0x088,
 					0x8000, 0x8004, 0x800C, 0x9000, 0x9004, 0x900C };
 	static const uint32_t s2[] = { 0x000, 0x004, 0x010, 0x060, 0x064, 0x068, 0x100, 0x104, 0x2000 };
 	uint32_t v;
 
-	for (unsigned i = 0; i < sizeof mmu / sizeof mmu[0]; i++) {
+	for (uint32_t i = 0; i < sizeof mmu / sizeof mmu[0]; i++) {
 		v = 0xdeadbeefu;
-		con_hex2(try_read32(0x145C0000UL + mmu[i], &v) ? "DMA sysmmu" : "DMA sysmmu FAULT", "off=", mmu[i], "val=", v);
+		con_hex2(try_read32(0x145C0000UL + mmu[i], &v) ? "DMA sysmmu" : "DMA sysmmu FAULT", "off=",
+			mmu[i], "val=", v);
 	}
-	for (unsigned i = 0; i < sizeof s2 / sizeof s2[0]; i++) {
+	for (uint32_t i = 0; i < sizeof s2 / sizeof s2[0]; i++) {
 		v = 0xdeadbeefu;
-		con_hex2(try_read32(0x145E0000UL + s2[i], &v) ? "DMA s2mpu" : "DMA s2mpu FAULT", "off=", s2[i], "val=", v);
+		con_hex2(try_read32(0x145E0000UL + s2[i], &v) ? "DMA s2mpu" : "DMA s2mpu FAULT", "off=",
+			s2[i], "val=", v);
 	}
-	for (unsigned vid = 0; vid < 8; vid++)
-		for (unsigned gb = 34; gb <= 38; gb++) {
+	for (uint32_t vid = 0; vid < 8; vid++)
+		for (uint32_t gb = 34; gb <= 38; gb++) {
 			uint32_t off = 0x4004u + vid * 0x200u + gb * 8u;
 			v = 0xdeadbeefu;
 			(void)try_read32(0x145E0000UL + off, &v);
 			con_hex2("DMA s2mpu l1attr", "vid/gb=", vid << 8 | gb, "val=", v);
 		}
 	v = 0xdeadbeefu;
-	con_hex2(try_read32(0x14420730UL, &v) ? "DMA sysreg" : "DMA sysreg FAULT", "off=", 0x730u, "val=", v);
+	con_hex2(try_read32(0x14420730UL, &v) ? "DMA sysreg" : "DMA sysreg FAULT", "off=", 0x730u,
+		"val=", v);
 	v = 0xdeadbeefu;
 	con_hex2(try_read32(0x14800004UL, &v) ? "DMA rc" : "DMA rc FAULT", "cmd@4=", 0x4u, "val=", v);
 	v = 0xdeadbeefu;
@@ -1474,18 +1565,21 @@ static void wlan_dma_state(void)
 #endif
 
 #if defined(BATT_READ) && SOC_GS201
-/* Battery step 3 (gs201, WRITES the HSI2C controller only): register READS from the MAX77759 on hsi2c@10D60000 through shim/hsi2c.h
- * (the exynos5 polled sequence, host-tested). The controller is used in the state ABL leaves (I2C_STATE, observed 2026-11-19) and
- * never initialised or reset; the only byte sent to a device is a register number. Devices and registers (read from source, bms
- * 0dc346205b6b / gs 057ab18a; see device/google/cheetah/docs/BATTERY-2026-11-19.md): PMIC 0x66 reg 0x00 ID (0x3B = MAX77759,
- * max77759.h:30); fuel gauge 0x36 16-bit LSB-first words: DevName 0x21 (0x62xx/0x63xx = M5), Status 0x00, RepCap 0x05 (mAh),
- * RepSOC 0x06 (1/256 %), Temp 0x08 (1/256 C), VCell 0x09 (78.125 uV), Current 0x0A (s16, 312.5 uA at 5 mOhm), AvgCurrent 0x0B,
- * TTE 0x11 / TTF 0x20 (5.625 s), FullCapRep 0x35 (mAh), TaskPeriod 0x3C (0x1680 = lsb x1); charger 0x69 bytes 0xB4..0xB8
- * (CHG_INT_OK, CHG_DETAILS_00..03). Never the read-to-clear candidates CHG_INT 0xB0/0xB1. 10 rounds, 2 s apart. */
+/* Battery step 3 (gs201, WRITES the HSI2C controller only): register READS from the MAX77759 on
+ * hsi2c@10D60000 through shim/hsi2c.h (the exynos5 polled sequence, host-tested). The controller
+ * is used in the state ABL leaves (I2C_STATE, observed 2026-11-19) and never initialised or
+ * reset; the only byte sent to a device is a register number. Devices and registers (read from
+ * source, bms 0dc346205b6b / gs 057ab18a; see device/google/cheetah/docs/BATTERY-2026-11-19.md):
+ * PMIC 0x66 reg 0x00 ID (0x3B = MAX77759, max77759.h:30); fuel gauge 0x36 16-bit LSB-first
+ * words: DevName 0x21 (0x62xx/0x63xx = M5), Status 0x00, RepCap 0x05 (mAh), RepSOC 0x06 (1/256
+ * %), Temp 0x08 (1/256 C), VCell 0x09 (78.125 uV), Current 0x0A (s16, 312.5 uA at 5 mOhm),
+ * AvgCurrent 0x0B, TTE 0x11 / TTF 0x20 (5.625 s), FullCapRep 0x35 (mAh), TaskPeriod 0x3C (0x1680
+ * = lsb x1); charger 0x69 bytes 0xB4..0xB8 (CHG_INT_OK, CHG_DETAILS_00..03). Never the
+ * read-to-clear candidates CHG_INT 0xB0/0xB1. 10 rounds, 2 s apart. */
 #include "hsi2c.h"
 #define BR_I2C	0x10D60000UL
 
-static int br_rd(void *ctx, uint32_t off, uint32_t *v)
+static int32_t br_rd(void *ctx, uint32_t off, uint32_t *v)
 {
 	(void)ctx;
 	if (off & 3u || off > 0xFCu)
@@ -1493,12 +1587,13 @@ static int br_rd(void *ctx, uint32_t off, uint32_t *v)
 	return try_read32(BR_I2C + off, v);
 }
 
-static int br_wr(void *ctx, uint32_t off, uint32_t v)
+static int32_t br_wr(void *ctx, uint32_t off, uint32_t v)
 {
 	(void)ctx;
 	switch (off) {	/* the controller registers exynos5_i2c_xfer_msg writes, nothing else */
-	case HSI2C_TIMEOUT: case HSI2C_TRAILING_CTL: case HSI2C_FIFO_CTL: case HSI2C_INT_STATUS: case HSI2C_ADDR:
-	case HSI2C_CTL: case HSI2C_INT_ENABLE: case HSI2C_AUTO_CONF: case HSI2C_TX_DATA:
+	case HSI2C_TIMEOUT: case HSI2C_TRAILING_CTL: case HSI2C_FIFO_CTL:
+	case HSI2C_INT_STATUS: case HSI2C_ADDR: case HSI2C_CTL:
+	case HSI2C_INT_ENABLE: case HSI2C_AUTO_CONF: case HSI2C_TX_DATA:
 		return try_write32(BR_I2C + off, v);
 	default:
 		return 0;
@@ -1511,15 +1606,15 @@ static uint64_t br_ticks(void *ctx)
 	return now();
 }
 
-static int br_word(const struct hsi2c_io *io, uint32_t reg, uint32_t *w)
+static int32_t br_word(const struct hsi2c_io *io, uint32_t reg, uint32_t *w)
 {
 	uint8_t b[2];
 	struct hsi2c_diag d;
-	int e = hsi2c_read_reg(io, 0x36, reg, b, 2, &d);
+	int32_t e = hsi2c_read_reg(io, 0x36, reg, b, 2, &d);
 
 	if (e) {
 		con_hex2("BATT fg read failed", "reg=", reg, "err=", (uint32_t)e);
-		con_hex2("BATT    diag", "int=", d.int_status, "trans=", d.trans_status);
+		con_hex2("BATT    diag", "int32_t=", d.int_status, "trans=", d.trans_status);
 		return 0;
 	}
 	*w = (uint32_t)b[0] | ((uint32_t)b[1] << 8);
@@ -1532,7 +1627,7 @@ static void batt_read(void)
 	struct hsi2c_diag d;
 	uint8_t b[5];
 	uint32_t w, id;
-	int e;
+	int32_t e;
 
 	if (!io.tick_hz) {
 		con_str("BATT", "no counter: not run");
@@ -1541,34 +1636,40 @@ static void batt_read(void)
 	e = hsi2c_read_reg(&io, 0x66, 0x00, b, 1, &d);
 	con_hex2("BATT pmic 0x66 id", "err=", (uint32_t)e, "id=", e ? 0xffffffffu : b[0]);
 	if (e) {
-		con_hex2("BATT    diag", "int=", d.int_status, "trans=", d.trans_status);
+		con_hex2("BATT    diag", "int32_t=", d.int_status, "trans=", d.trans_status);
 		con_hex2("BATT    diag", "step=", d.step, "fifo=", d.fifo_status);
 		con_str("BATT", "stopped after the first failed transfer");
 		return;
 	}
 	if (!br_word(&io, 0x21, &id))
 		return;
-	con_hex2("BATT fg devname", "raw=", id, "m5=", ((id >> 8) == 0x62 || (id >> 8) == 0x63) ? 1u : 0u);
+	con_hex2("BATT fg devname", "raw=", id, "m5=", ((id >> 8) == 0x62
+		|| (id >> 8) == 0x63) ? 1u : 0u);
 	if (br_word(&io, 0x3C, &w))
 		con_hex2("BATT fg taskperiod", "raw=", w, "lsb_x2=", w == 0x2D00u ? 1u : 0u);
-	for (unsigned round = 0; round < 10; round++) {
+	for (uint32_t round = 0; round < 10; round++) {
 		uint32_t st, cap, soc, tmp, vc, cur, acur, full, tte, ttf;
 
-		if (!br_word(&io, 0x00, &st) || !br_word(&io, 0x05, &cap) || !br_word(&io, 0x06, &soc) || !br_word(&io, 0x08, &tmp) ||
-		    !br_word(&io, 0x09, &vc) || !br_word(&io, 0x0A, &cur) || !br_word(&io, 0x0B, &acur) || !br_word(&io, 0x35, &full) ||
+		if (!br_word(&io, 0x00, &st) || !br_word(&io, 0x05, &cap) || !br_word(&io, 0x06, &soc)
+			|| !br_word(&io, 0x08, &tmp) ||
+		    !br_word(&io, 0x09, &vc) || !br_word(&io, 0x0A, &cur) || !br_word(&io, 0x0B, &acur)
+		    	|| !br_word(&io, 0x35, &full) ||
 		    !br_word(&io, 0x11, &tte) || !br_word(&io, 0x20, &ttf))
 			return;
 		e = hsi2c_read_reg(&io, 0x69, 0xB4, b, 5, &d);
 		con_hex2("BATT round", "n=", round, "status=", st);
 		con_hex2("BATT soc", "pct=", soc >> 8, "repcap_mah=", cap);
-		con_hex2("BATT volt", "mv=", (uint32_t)((uint64_t)vc * 78125u / 1000000u), "fullcap_mah=", full);
+		con_hex2("BATT volt", "mv=", (uint32_t)((uint64_t)vc * 78125u / 1000000u), "fullcap_mah=",
+			full);
 		con_hex2("BATT curr", "raw=", cur, "avg_raw=", acur);
-		con_hex2("BATT curr", "ma_abs=", (uint32_t)((((cur & 0x8000u) ? 0x10000u - cur : cur) * 3125u) / 10000u),
+		con_hex2("BATT curr", "ma_abs=",
+			(uint32_t)((((cur & 0x8000u) ? 0x10000u - cur : cur) * 3125u) / 10000u),
 			 "charging=", (cur & 0x8000u) ? 0u : (cur ? 1u : 0u));
 		con_hex2("BATT temp", "c=", (uint32_t)((int32_t)(int16_t)tmp / 256), "raw=", tmp);
-		con_hex2("BATT tte/ttf", "tte_min=", tte * 5625u / 60000u, "ttf_min=", ttf * 5625u / 60000u);
+		con_hex2("BATT tte/ttf", "tte_min=", tte * 5625u / 60000u, "ttf_min=",
+			ttf * 5625u / 60000u);
 		if (e)
-			con_hex2("BATT chg read failed", "err=", (uint32_t)e, "int=", d.int_status);
+			con_hex2("BATT chg read failed", "err=", (uint32_t)e, "int32_t=", d.int_status);
 		else {
 			con_hex2("BATT chg", "int_ok=", b[0], "dtls00=", b[1]);
 			con_hex2("BATT chg", "dtls01=", b[2], "dtls02=", b[3]);
@@ -1581,23 +1682,38 @@ static void batt_read(void)
 #endif
 
 #if defined(TOUCH_SPI) && SOC_GS201 && defined(TOUCH_PINS) && defined(SPI_STATE)
-/* Touch step 4 (gs201, WRITES): clock the touch SPI (USI0 of PERIC1, spi@10D10000) from OSCCLK_PERIC1, put the USI into SPI mode,
- * init the s3c64xx engine as Google's driver does, then (a) a self-loopback burst that never selects the chip and (b) a READ of the
- * TouchComm report the IC holds since its reset (TX 0xFF, no command). Runs after touch_pins() (pins + reset released) and
+/* Touch step 4 (gs201, WRITES): clock the touch SPI (USI0 of PERIC1,
+	spi@10D10000) from OSCCLK_PERIC1, put the USI into SPI mode,
+ * init the s3c64xx engine as Google's driver does, then (a) a self-loopback burst that never
+ * selects the chip and (b) a READ of the
+ * TouchComm report the IC holds since its reset (TX 0xFF, no command). Runs after touch_pins()
+ * (pins + reset released) and
  * spi_state() (read-only dump). Sources, google-modules/soc/gs 057ab18a:
- *  - CMU (cal-if/gs201/cmucal-sfr.c:595,980,5744-5745,6687-6688; node.c:1163-1166,3580): USI0 user mux 0x10C00620 bit 4 := 0
- *    (OSCCLK_PERIC1 26 MHz), busy bit 16; divider 0x10C01808 [3:0] := 5 -> ipclk 4.33 MHz, SCK = ipclk / 4 (spi-s3c64xx.c:845-847)
- *    = 1.08 MHz (touchscreen spi-max-frequency 10 MHz, DT l. 16600). The ABL uses oscclk + divider for its own SPI buses
+ * - CMU (cal-if/gs201/cmucal-sfr.c:595,980,5744-5745,6687-6688; node.c:1163-1166,3580): USI0 user
+ * mux 0x10C00620 bit 4 := 0
+ * (OSCCLK_PERIC1 26 MHz), busy bit 16; divider 0x10C01808 [3:0] := 5 -> ipclk 4.33 MHz, SCK = ipclk
+ * / 4 (spi-s3c64xx.c:845-847)
+ * = 1.08 MHz (touchscreen spi-max-frequency 10 MHz, DT l. 16600). The ABL uses oscclk + divider for
+ * its own SPI buses
  *    (docs/research/21 section 1.2); the TOP source rate is unknown here.
- *  - USI mode: syscon 0x10C21000 + usi-offset 0 (DT l. 5367-5371, 16584-16586), USI_SW_CONF_MASK 7 := USI_SPI_SW_CONF BIT(1)
- *    (spi-s3c64xx.c:150-152, 1593-1594); USI_CON (+0xC4) := 0 = USI_RESET released (:141, :143, :1439).
- *  - hwinit (:1453-1480): CS_REG := SIG_INACT, INT_EN 0, MODE_CFG 0, PACKET_CNT 0, PENDING_CLR 0x1e then 0, SWAP_CFG 0 (8-bit
- *    transfers write SWAP 0 even in swap-mode, :832-835), MODE_CFG := TRAILCNT (0x3ff << 19); flush = SW_RST pulse.
- *    CH_CFG 0 = master, CPOL 0, CPHA 0 (synaptics,spi-mode 0). FB_CLK := fb_delay & 3 = 0 (:992; DT samsung,spi-feedback-delay 0).
- *  - CS: manual (samsung,spi-chip-select-mode 0): CS GPIO gpp20-3 low, cs-clock-delay 2 us, CS_REG := 0 (:655-677); end reverse.
- *  - Loopback: MODE_CFG bit 3 S3C64XX_SPI_MODE_SELF_LOOPBACK (:838-839), with the CS GPIO HIGH (chip not selected).
- *  - Read: TX 0xFF (syna_pal_mem_set(buf, 0xff), TOUCH-RESEARCH 1.1); v1 header [A5][code][len_lo][len_hi] (TOUCH-RESEARCH 1.3).
- * Every write goes through ts_w() (address allowlist; CMU/USI-mode writes may change only their field). Polls are bounded by time
+ * - USI mode: syscon 0x10C21000 + usi-offset 0 (DT l. 5367-5371, 16584-16586), USI_SW_CONF_MASK 7
+ * := USI_SPI_SW_CONF BIT(1)
+ * (spi-s3c64xx.c:150-152, 1593-1594); USI_CON (+0xC4) := 0 = USI_RESET released (:141, :143,
+ * :1439).
+ * - hwinit (:1453-1480): CS_REG := SIG_INACT, INT_EN 0, MODE_CFG 0, PACKET_CNT 0, PENDING_CLR 0x1e
+ * then 0, SWAP_CFG 0 (8-bit
+ * transfers write SWAP 0 even in swap-mode, :832-835), MODE_CFG := TRAILCNT (0x3ff << 19); flush =
+ * SW_RST pulse.
+ * CH_CFG 0 = master, CPOL 0, CPHA 0 (synaptics,spi-mode 0). FB_CLK := fb_delay & 3 = 0 (:992; DT
+ * samsung,spi-feedback-delay 0).
+ * - CS: manual (samsung,spi-chip-select-mode 0): CS GPIO gpp20-3 low, cs-clock-delay 2 us, CS_REG
+ * := 0 (:655-677); end reverse.
+ * - Loopback: MODE_CFG bit 3 S3C64XX_SPI_MODE_SELF_LOOPBACK (:838-839), with the CS GPIO HIGH (chip
+ * not selected).
+ * - Read: TX 0xFF (syna_pal_mem_set(buf, 0xff), TOUCH-RESEARCH 1.1); v1 header
+ * [A5][code][len_lo][len_hi] (TOUCH-RESEARCH 1.3).
+ * Every write goes through ts_w() (address allowlist; CMU/USI-mode writes may change only their
+ * field). Polls are bounded by time
  * AND count. Nothing is restored: the next reset returns the ABL state. */
 #define TS_SPI		0x10D10000UL
 #define TS_MUX		0x10C00620UL
@@ -1618,10 +1734,10 @@ static void batt_read(void)
 #define TS_RXLVL(v)	(((v) >> 15) & 0x1ffu)
 #define TS_TXLVL(v)	(((v) >> 6) & 0x1ffu)
 
-static int ts_w(uintptr_t pa, uint32_t v)
+static int32_t ts_w(uintptr_t pa, uint32_t v)
 {
 	uint32_t old = 0;
-	int ok = 0;
+	int32_t ok = 0;
 
 	if (pa == TS_MUX || pa == TS_DIV || pa == TS_USIM) {
 		uint32_t field = pa == TS_MUX ? (1u << 4) : pa == TS_DIV ? 0xFu : 0x7u;
@@ -1632,7 +1748,8 @@ static int ts_w(uintptr_t pa, uint32_t v)
 		ok = 1;
 	} else if (pa >= TS_SPI && pa < TS_SPI + 0x100u) {
 		uint32_t o = (uint32_t)(pa - TS_SPI);
-		ok = o == TS_CH || o == TS_MODE || o == TS_CS || o == TS_INTEN || o == TS_TX || o == TS_PKT || o == TS_PND ||
+		ok = o == TS_CH || o == TS_MODE || o == TS_CS || o == TS_INTEN || o == TS_TX || o == TS_PKT
+			|| o == TS_PND ||
 		     o == TS_SWAP || o == TS_FB || o == TS_USICON;
 	}
 	if (!ok) {
@@ -1654,10 +1771,10 @@ static uint32_t ts_r(uintptr_t pa)
 }
 
 /* wait until (reg & mask) == 0, at most lim_us and 100000 reads; 1 = done */
-static int ts_wait_clear(uintptr_t pa, uint32_t mask, unsigned lim_us)
+static int32_t ts_wait_clear(uintptr_t pa, uint32_t mask, uint32_t lim_us)
 {
 	uint64_t f = counter_freq(), t0 = now();
-	for (unsigned n = 0; n < 100000u; n++) {
+	for (uint32_t n = 0; n < 100000u; n++) {
 		if (!(ts_r(pa) & mask))
 			return 1;
 		if ((now() - t0) * 1000000u / f >= lim_us)
@@ -1671,22 +1788,23 @@ static void ts_flush(void)
 	ts_w(TS_SPI + TS_PKT, 0);
 	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) & ~3u);
 	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) | (1u << 5));		/* SW_RST */
-	for (unsigned n = 0; n < 200u && TS_RXLVL(ts_r(TS_SPI + TS_STAT)); n++)
+	for (uint32_t n = 0; n < 200u && TS_RXLVL(ts_r(TS_SPI + TS_STAT)); n++)
 		(void)ts_r(TS_SPI + TS_RX);
 	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) & ~(1u << 5));
 }
 
-/* one burst of len (<= 64) bytes, CS handled by the caller; rx gets len bytes; 0 = ok, -1 timeout */
-static int ts_burst(const uint8_t *tx, uint8_t *rx, unsigned len)
+/* one burst of len (<= 64) bytes, CS handled by the caller; rx gets len bytes; 0 = ok, -1
+ * timeout */
+static int32_t ts_burst(const uint8_t *tx, uint8_t *rx, uint32_t len)
 {
 	uint64_t f = counter_freq(), t0;
-	unsigned n;
+	uint32_t n;
 
 	if (len == 0 || len > 64u)
 		return -1;
 	ts_flush();
 	ts_w(TS_SPI + TS_PKT, len | (1u << 16));
-	for (unsigned i = 0; i < len; i++)
+	for (uint32_t i = 0; i < len; i++)
 		ts_w(TS_SPI + TS_TX, tx[i]);
 	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) | 3u);			/* RX_CH_ON | TX_CH_ON */
 	t0 = now();
@@ -1704,18 +1822,18 @@ static int ts_burst(const uint8_t *tx, uint8_t *rx, unsigned len)
 		ts_w(TS_SPI + TS_CH, ch & ~3u);
 		return -1;
 	}
-	for (unsigned i = 0; i < len; i++)
+	for (uint32_t i = 0; i < len; i++)
 		rx[i] = (uint8_t)ts_r(TS_SPI + TS_RX);
 	ts_w(TS_SPI + TS_CH, ts_r(TS_SPI + TS_CH) & ~3u);
 	ts_w(TS_SPI + TS_PKT, 0);
 	return 0;
 }
 
-static void ts_print(const char *what, const uint8_t *b, unsigned len)
+static void ts_print(const char *what, const uint8_t *b, uint32_t len)
 {
-	for (unsigned i = 0; i < len; i += 8) {
+	for (uint32_t i = 0; i < len; i += 8) {
 		uint32_t lo = 0, hi = 0;
-		for (unsigned k = 0; k < 4; k++) {
+		for (uint32_t k = 0; k < 4; k++) {
 			if (i + k < len)
 				lo |= (uint32_t)b[i + k] << (24u - 8u * k);
 			if (i + 4 + k < len)
@@ -1725,7 +1843,7 @@ static void ts_print(const char *what, const uint8_t *b, unsigned len)
 	}
 }
 
-static void ts_cs(int active)
+static void ts_cs(int32_t active)
 {
 	if (active) {
 		tp_w(TP_GPP20 + 4u, 1u << 3, 0u);				/* CS GPIO low */
@@ -1739,6 +1857,8 @@ static void ts_cs(int active)
 
 static void touch_spi(void)
 {
+	/* style-allow: func-len one linear SPI state read (clock gate check, controller words,
+	 * report) that must stop before a FIFO read; the order is the safety property */
 	uint8_t tx[64], rx[64];
 	uint32_t attn = 0;
 
@@ -1774,17 +1894,17 @@ static void touch_spi(void)
 
 	/* (a) self-loopback, chip NOT selected (GPIO CS stays high), internal NSSOUT active */
 	static const uint8_t pat[4] = { 0x5A, 0xA5, 0x3C, 0xC3 };
-	for (unsigned i = 0; i < 4; i++) {
+	for (uint32_t i = 0; i < 4; i++) {
 		tx[i] = pat[i];
 		rx[i] = 0xEE;
 	}
 	ts_w(TS_SPI + TS_MODE, (0x3ffu << 19) | (1u << 3));
 	ts_w(TS_SPI + TS_CS, 0);
-	int e = ts_burst(tx, rx, 4);
+	int32_t e = ts_burst(tx, rx, 4);
 	ts_w(TS_SPI + TS_CS, 1);
 	ts_w(TS_SPI + TS_MODE, 0x3ffu << 19);
 	ts_print("TOUCHSPI loopback rx", rx, 4);
-	int lb = !e && rx[0] == 0x5A && rx[1] == 0xA5 && rx[2] == 0x3C && rx[3] == 0xC3;
+	int32_t lb = !e && rx[0] == 0x5A && rx[1] == 0xA5 && rx[2] == 0x3C && rx[3] == 0xC3;
 	con_str("TOUCHSPI loopback", lb ? "PASS" : "FAIL");
 	if (!lb) {
 		con_str("TOUCHSPI", "done (loopback failed: no chip access)");
@@ -1794,7 +1914,7 @@ static void touch_spi(void)
 	/* (b) read the pending report: 4-byte header with TX 0xFF */
 	(void)try_read32(TP_GPA7 + 4u, &attn);
 	con_hex2("TOUCHSPI attn before read", "gpa7dat=", attn, "bit0=", attn & 1u);
-	for (unsigned i = 0; i < 64; i++) {
+	for (uint32_t i = 0; i < 64; i++) {
 		tx[i] = 0xFF;
 		rx[i] = 0xEE;
 	}
@@ -1806,12 +1926,13 @@ static void touch_spi(void)
 		con_str("TOUCHSPI", "done (header read timed out)");
 		return;
 	}
-	unsigned len = (unsigned)rx[2] | ((unsigned)rx[3] << 8);
+	uint32_t len = (uint32_t)rx[2] | ((uint32_t)rx[3] << 8);
 	con_hex2("TOUCHSPI hdr", "code=", rx[1], "len=", len);
-	/* v1: the payload comes in a continued read that resends [A5][03], then payload, then 0x5A (TOUCH-RESEARCH 1.3) */
+	/* v1: the payload comes in a continued read that resends [A5][03], then payload, then 0x5A
+	 * (TOUCH-RESEARCH 1.3) */
 	if (rx[0] == 0xA5 && len > 0 && len + 3u <= 64u) {
 		wait_ticks(counter_freq() / 1000u);
-		for (unsigned i = 0; i < 64; i++)
+		for (uint32_t i = 0; i < 64; i++)
 			rx[i] = 0xEE;
 		ts_cs(1);
 		e = ts_burst(tx, rx, len + 3u);
@@ -1828,27 +1949,32 @@ static void touch_spi(void)
 #endif
 
 #if defined(TOUCH_REPORTS) && defined(TOUCH_SPI) && SOC_GS201
-/* Touch step 5 (gs201): after touch_spi() (engine up, identify read): two READ-ONLY TouchComm v1 queries and a 30 s watch of the
- * reports while the user touches the screen. Command packet [cmd][len_lo][len_hi] with no payload (syna_tcm_v1_write,
- * TOUCH-RESEARCH 1.3). ONLY GET_APPLICATION_INFO 0x20 and GET_TOUCH_REPORT_CONFIG 0x25 can be sent (tr_cmd refuses anything else:
- * no reset, no config write, no firmware/flash command). Messages: header [A5][code][len16] read with TX 0xFF, then a continued
- * read of len + 3 bytes ([A5][03] + payload + 0x5A), in 64-byte bursts with CS held (the FIFO is 64 bytes). */
+/* Touch step 5 (gs201): after touch_spi() (engine up,
+	identify read): two READ-ONLY TouchComm v1 queries and a 30 s watch of the
+ * reports while the user touches the screen. Command packet [cmd][len_lo][len_hi] with no payload
+ * (syna_tcm_v1_write,
+ * TOUCH-RESEARCH 1.3). ONLY GET_APPLICATION_INFO 0x20 and GET_TOUCH_REPORT_CONFIG 0x25 can be sent
+ * (tr_cmd refuses anything else:
+ * no reset, no config write, no firmware/flash command). Messages: header [A5][code][len16] read
+ * with TX 0xFF, then a continued
+ * read of len + 3 bytes ([A5][03] + payload + 0x5A), in 64-byte bursts with CS held (the FIFO is 64
+ * bytes). */
 #define TR_MAX	320u
 
-static int tr_read(uint8_t *buf, unsigned *code, unsigned *len)
+static int32_t tr_read(uint8_t *buf, uint32_t *code, uint32_t *len)
 {
 	uint8_t tx[64], h[64];
-	unsigned n, got = 0;
+	uint32_t n, got = 0;
 
-	for (unsigned i = 0; i < 64; i++)
+	for (uint32_t i = 0; i < 64; i++)
 		tx[i] = 0xFF;
 	ts_cs(1);
-	int e = ts_burst(tx, h, 4);
+	int32_t e = ts_burst(tx, h, 4);
 	ts_cs(0);
 	if (e)
 		return -1;
 	*code = h[1];
-	*len = (unsigned)h[2] | ((unsigned)h[3] << 8);
+	*len = (uint32_t)h[2] | ((uint32_t)h[3] << 8);
 	if (h[0] != 0xA5)
 		return -2;
 	if (*len == 0)
@@ -1858,7 +1984,7 @@ static int tr_read(uint8_t *buf, unsigned *code, unsigned *len)
 		n = TR_MAX;
 	ts_cs(1);
 	while (got < n) {
-		unsigned c = n - got > 64u ? 64u : n - got;
+		uint32_t c = n - got > 64u ? 64u : n - got;
 		if (ts_burst(tx, buf + got, c)) {
 			ts_cs(0);
 			return -3;
@@ -1869,7 +1995,7 @@ static int tr_read(uint8_t *buf, unsigned *code, unsigned *len)
 	return 0;
 }
 
-static int tr_cmd(uint8_t cmd)
+static int32_t tr_cmd(uint8_t cmd)
 {
 	uint8_t tx[3] = { cmd, 0, 0 }, rx[3];
 
@@ -1878,12 +2004,12 @@ static int tr_cmd(uint8_t cmd)
 		return -1;
 	}
 	ts_cs(1);
-	int e = ts_burst(tx, rx, 3);
+	int32_t e = ts_burst(tx, rx, 3);
 	ts_cs(0);
 	return e;
 }
 
-static int tr_attn(void)
+static int32_t tr_attn(void)
 {
 	uint32_t d = 1;
 	(void)try_read32(TP_GPA7 + 4u, &d);
@@ -1898,21 +2024,22 @@ static void tr_pet(void)
 static void tr_query(uint8_t cmd, const char *name)
 {
 	uint8_t buf[TR_MAX];
-	unsigned code = 0, len = 0, skipped = 0;
+	uint32_t code = 0, len = 0, skipped = 0;
 	uint64_t f = counter_freq(), t0;
 
 	if (tr_cmd(cmd)) {
 		con_str("TOUCHREP cmd write failed", name);
 		return;
 	}
-	/* wait for the response (a status code < 0x10), skipping reports, up to CMD_RESPONSE_TIMEOUT_MS 3000 (TOUCH-RESEARCH 1.8) */
+	/* wait for the response (a status code < 0x10), skipping reports, up to
+	 * CMD_RESPONSE_TIMEOUT_MS 3000 (TOUCH-RESEARCH 1.8) */
 	t0 = now();
 	while ((now() - t0) * 1000u / f < 3000u) {
 		if (!tr_attn()) {
 			wait_ticks(f / 2000u + 1u);
 			continue;
 		}
-		int e = tr_read(buf, &code, &len);
+		int32_t e = tr_read(buf, &code, &len);
 		if (e) {
 			con_hex2("TOUCHREP read error", "e=", (uint32_t)e, "code=", code);
 			return;
@@ -1922,7 +2049,8 @@ static void tr_query(uint8_t cmd, const char *name)
 			continue;
 		}
 		con_hex2("TOUCHREP resp", "status=", code, "len=", len);
-		con_hex2("TOUCHREP resp", "skipped_reports=", skipped, "ms=", (uint32_t)((now() - t0) * 1000u / f));
+		con_hex2("TOUCHREP resp", "skipped_reports=", skipped, "ms=",
+			(uint32_t)((now() - t0) * 1000u / f));
 		ts_print(name, buf + 2, len > 96u ? 96u : len);
 		return;
 	}
@@ -1932,7 +2060,7 @@ static void tr_query(uint8_t cmd, const char *name)
 static void touch_reports(void)
 {
 	uint8_t buf[TR_MAX];
-	unsigned code, len, n11 = 0, nother = 0, printed = 0, errs = 0;
+	uint32_t code, len, n11 = 0, nother = 0, printed = 0, errs = 0;
 	uint64_t f = counter_freq(), t0, last_pet;
 
 	tr_query(0x20u, "TOUCHREP appinfo");
@@ -2044,7 +2172,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	con_hex2("FB geom", "w=", video.width, "h=", video.height);
 	con_hex2("FB layout", "stride=", video.stride, "size=", (uint32_t)video.size);
 	if (!video.base)
-		con_str("FB", "NONE: no live video node, no measured fb_base; screen off, log via pstore/USB/UART");
+		con_str("FB",
+			"NONE: no live video node, no measured fb_base; screen off, log via pstore/USB/UART");
 #endif
 	con_hex("ENTRY EL", probe_entry_el);
 	pr3_marker_run();	/* style-allow: func-len legacy */ /* style-allow: sized-types legacy */
@@ -2093,7 +2222,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	bt_hci();
 #endif
 #if defined(WLAN_LINK_RUN) && SOC_GS201 && !defined(WLAN_HOLD)
-	/* cheetah: the boot-xnu path never reaches the bluejay probe sections; run the gs201 link table here (wlanlink.c). A --wlan-hold image runs it once, as wlan_link_hold() before loader_boot. */
+	/* cheetah: the boot-xnu path never reaches the bluejay probe sections; run the gs201 link
+	 * table here (wlanlink.c). A --wlan-hold image runs it once, as wlan_link_hold() before
+	 * loader_boot. */
 	(void)wlan_link_run();
 #endif
 #if defined(BATT_READ) && SOC_GS201
@@ -2128,7 +2259,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 		}
 	}
 #endif
-#ifndef WDT_ARMED	/* armed builds wrote nothing: no disable result to report (it used to print "read fault") */
+/* armed builds wrote nothing: no disable result to report (it used to print "read fault") */
+#ifndef WDT_ARMED
 	report_bluejay_watchdog("WDT CL0", &wdt_cl0);
 	report_bluejay_watchdog("WDT CL1", &wdt_cl1);
 #endif
@@ -2170,7 +2302,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	con_hex("UFS cold init rc", (uint32_t)ufs_cold_init());
 #endif
 #if defined(TOUCH_PROBE) && defined(TOUCH_RAILS_WRITE)
-	/* --boot-xnu --touch-probe=rails: switch the touch rails on (ACPM, volatile) BEFORE XNU starts: observed run touch1/rails2 that the FTM5 only
+	/* --boot-xnu --touch-probe=rails: switch the touch rails on (ACPM,
+		volatile) BEFORE XNU starts: observed run touch1/rails2 that the FTM5 only
 	 * answers with them on. Each step stops the next on a refusal; XNU boots either way. */
 	{
 		int rails_e = touch_probe_rails(0);
@@ -2184,7 +2317,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #if defined(TOUCH_PROBE) && defined(TOUCH_DVFS)
 	/* --boot-xnu --touch-probe=dvfsr: read the CPU cluster rates (ACPM FREQ_GET) before XNU starts. --touch-probe=dvfs --dvfs K0,K1,K2 also asks the
-	 * firmware for those rates (volatile, table rows below the ceilings, docs/research/25), so XNU boots at them. Any refusal or failure is logged and
+	 * firmware for those rates (volatile, table rows below the ceilings, docs/research/25), so XNU
+	 * boots at them. Any refusal or failure is logged and
 	 * XNU boots anyway. */
 	{
 		int dvfs_e = touch_probe_dvfs(0, dvfs_res_fresh());
@@ -2203,9 +2337,12 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	struct wlan_hold wlan_held = {0, 0, 0};
 #endif
 #if defined(GPU_HANDOVER) && defined(GPU_RAIL_ON)
-	/* --boot-xnu --gpu-handover: switch the shader rail BUCK2S on (audited ACPM writer, gpurailon.c: zero writes unless it reads exactly off with OUT1 in the
-	 * window) and LEAVE it on for XNU, which has no ACPM client (docs/research/30; patch 0103 powers the cores through the GPU registers, 0102 only reads).
-	 * A refusal is logged and XNU boots anyway; an UNVERIFIED or MISMATCH result is put back (gpurailon.h, review M1); a verified rail stays on. */
+	/* --boot-xnu --gpu-handover: switch the shader rail BUCK2S on (audited ACPM writer,
+		gpurailon.c: zero writes unless it reads exactly off with OUT1 in the
+	 * window) and LEAVE it on for XNU, which has no ACPM client (docs/research/30; patch 0103
+	 * powers the cores through the GPU registers, 0102 only reads).
+	 * A refusal is logged and XNU boots anyway; an UNVERIFIED or MISMATCH result is put back
+	 * (gpurailon.h, review M1); a verified rail stays on. */
 	int gpu_ho;	/* style-allow: sized-types legacy int status codes of the whole probe flow */
 
 	con_str("SECTION", "GPU handover (rail on, left on)");	/* style-allow: func-len legacy */
@@ -2217,13 +2354,15 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #ifdef WLAN_HOLD
 	/* --boot-xnu --wlan-hold (docs/research/42 section 7): power PCIe1 + the BCM4389 up to the end of S30 with the audited table interpreter and LEAVE the link up for the XNU driver.
-	 * wlan_link_hold() skips the teardown only when steps 0 to the hold step all ran ok; on any failure it tears down (restore=ok|FAILED) and XNU boots anyway. No new writer here. */
+	 * wlan_link_hold() skips the teardown only when steps 0 to the hold step all ran ok; on any
+	 * failure it tears down (restore=ok|FAILED) and XNU boots anyway. No new writer here. */
 	con_str("SECTION", "WLAN link hold");
 	wlan_hold_rc = wlan_link_hold(&wlan_held);
 	wlan_h1_after_hold(wlan_hold_rc);	/* style-allow: assert stop path (STYLE-C.md) */
 #endif
 #if defined(WLAN_HOLD) && SOC_GS201
-	pstore_save();	/* gs201: the hold result reaches pstore before the DMA-state reads and the jump */
+	/* gs201: the hold result reaches pstore before the DMA-state reads and the jump */
+	pstore_save();
 #endif
 #if defined(WLAN_DMA_STATE) && SOC_GS201 && defined(WLAN_HOLD)
 	if (wlan_hold_rc == 0)
@@ -2234,28 +2373,39 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 		con_str("BOOT XNU failed", why ? why : "?");
 		pstore_save();
 #ifdef WLAN_HOLD
-		/* loader_boot returned: XNU is not coming. A held link (hold returned 0, summary restore=held) is torn down with the same audited T rows (wlan_link_release, no new writer), like the GPU rail
-		 * below. The `restore=held` / `LINK release` lines reach the screen and pstore (the USB log starts after this block). The fall-through only reads; the "WLAN link" section is compiled out of a hold image. */
+		/* loader_boot returned: XNU is not coming. A held link (hold returned 0, summary
+		 * restore=held) is torn down with the same audited T rows (wlan_link_release, no new
+		 * writer), like the GPU rail below. The `restore=held` / `LINK release` lines reach the
+		 * screen and pstore (the USB log starts after this block). The fall-through only reads;
+		 * the "WLAN link" section is compiled out of a hold image. */
 		if (wlan_hold_rc == 0 && wlan_link_release(&wlan_held) != 0)
-			con_str("WLAN", "BOOT XNU failed: the held PCIe1/BCM4389 link was NOT torn down; reset the phone");
+			con_str("WLAN",
+				"BOOT XNU failed: the held PCIe1/BCM4389 link was NOT torn down; reset the phone");
 		pstore_save();
 #endif
 #if defined(GPU_HANDOVER) && defined(GPU_RAIL_ON)
-		if (gpu_ho == RAIL_ON_OK)	/* loader_boot returned, XNU is not coming: do not leave the rail on (review L2) */
+		if (gpu_ho == RAIL_ON_OK)	/* loader_boot returned: do not leave the rail on */
 			gpu_rail_restore(gpu_ho, RAIL_POWER_NONE);
 #endif
 		delay_ms(3000);
 	}
 #endif
 #ifdef USB_GADGET
-#if !SOC_GS201	/* gs201 arms the live log right after the first pstore checkpoint (top of bluejay_probe) */
+/* gs201 arms the live log right after the first pstore checkpoint (top of bluejay_probe) */
+#if !SOC_GS201
 	usb_gadget_start(dtb);		/* live log from here on */
 #endif
 #endif
-#if defined(EL2_TRAP) && !defined(EL2_RESIDENT)	/* EL2_RESIDENT (SPEC 3.4 (b) design item 1 (ii)): the T1/T2 test reads are compiled out, there is no trap page */
+/* EL2_RESIDENT (SPEC 3.4 (b) design item 1 (ii)): the T1/T2 test reads are compiled out, there
+ * is no trap page */ /* EL2_RESIDENT (SPEC 3.4 (b) design item 1 (ii)): the T1/T2 test reads are
+ * compiled out, there is no trap page */
+#if defined(EL2_TRAP) && !defined(EL2_RESIDENT)
 	/* --el2-trap (SPEC 3.3.9): stage 2 is on since the first EL1 instruction. The two test reads are n=1 (T1, a dedicated page in .bss) and n=2 (T2 = GICD_TYPER, ipa GICD_BASE + 4);
-	 * the existing GICD_TYPER / GICD_CTLR reads below are n=3 and n=4, so the predicted `EL2 RESULT` is traps=00000004. No other access to a trapped page is on this path (SPEC 3.3.9, AP-159).
-	 * Only if stage 2 is on (el2_t1_pa is 0 after a fallback). A discarded volatile load stays a single `ldr w` (ISV = 1); tools/el2_audit.py checks the disassembly. */
+	 * the existing GICD_TYPER / GICD_CTLR reads below are n=3 and n=4, so the predicted `EL2
+	 * RESULT` is traps=00000004. No other access to a trapped page is on this path (SPEC 3.3.9,
+	 * AP-159).
+	 * Only if stage 2 is on (el2_t1_pa is 0 after a fallback). A discarded volatile load stays a
+	 * single `ldr w` (ISV = 1); tools/el2_audit.py checks the disassembly. */
 	if (el2_s2_on) {
 		(void)rd32(el2_t1_pa);
 		(void)rd32(GICD_BASE + 4);
@@ -2359,22 +2509,26 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #if defined(WLAN_HOLD) && !(defined(WLAN_LINK_RUN) && defined(BOOT_XNU))
 #error "--wlan-hold needs --wlan-link=30 and --boot-xnu"
 #endif
-#if defined(WLAN_LINK_RUN) && (defined(WLAN_ISO_RUN) || defined(WLAN_EN_RUN) || defined(WLAN_SMC_READ))
-#error "--wlan-link contains the SMC and GPIO steps itself: it must not be combined with --wlan-iso / --wlan-en / --wlan-smc-read (separate reviewed units)"
+#if defined(WLAN_LINK_RUN) && \
+	(defined(WLAN_ISO_RUN) || defined(WLAN_EN_RUN) || defined(WLAN_SMC_READ))
+#error "--wlan-link has the SMC/GPIO steps: not with --wlan-iso/--wlan-en/--wlan-smc-read"
 #endif
 #if defined(WLAN_ISO_RUN) && defined(WLAN_EN_RUN)
 #error "--wlan-iso and --wlan-en must not be combined: the WLAN_EN writer must never run on a PHY whose isolation may be left released (review 2 F2)"
 #endif
 #ifdef WLAN_PROBE
 	/* Read-only BCM4389 Wi-Fi path probe (wlanprobe.c); l1 = PMU + pins, then l2 =
-	 * PCIe wrapper (gated, see below), which may hang on a gated block, so checkpoints in between. */
+	 * PCIe wrapper (gated, see below), which may hang on a gated block, so checkpoints in between.
+	 * */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "WLAN pmu+pins");
 	wlan_probe_l1();
 	pstore_save();
 #ifdef WLAN_RAILS
-	/* READ-ONLY rail / CMU_HSI2 / PMU words (wlanrails.c, docs/research/29 section 4): the S2MPG10 PCIe PHY LDOs through the audited ACPM client, the CMU words only once the UFS HCI inside HSI2 answers */
+	/* READ-ONLY rail / CMU_HSI2 / PMU words (wlanrails.c, docs/research/29 section 4): the
+	 * S2MPG10 PCIe PHY LDOs through the audited ACPM client, the CMU words only once the UFS HCI
+	 * inside HSI2 answers */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "WLAN rails/cmu");
@@ -2382,7 +2536,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();
 #endif
 #if defined(WLAN_LINK_RUN) && !defined(WLAN_HOLD)
-	/* W3a (wlanlink.c, docs/research/29 section 14): the table-driven power-up chain S00..N with the teardown. Writes only through the table-checked w32; level 2 is compiled out of this image. */
+	/* W3a (wlanlink.c, docs/research/29 section 14): the table-driven power-up chain S00..N with
+	 * the teardown. Writes only through the table-checked w32; level 2 is compiled out of this
+	 * image. */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "WLAN link");
@@ -2390,7 +2546,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();
 #endif
 #ifdef WLAN_SMC_READ
-	/* W2a (wlansmc.c, docs/research/29): two EL3 SMC_CMD_PRIV_REG READs of PMU 0x17463EC4 / 0x17463EC0, compared with the MMIO words; nothing is written */
+	/* W2a (wlansmc.c, docs/research/29): two EL3 SMC_CMD_PRIV_REG READs of PMU 0x17463EC4 /
+	 * 0x17463EC0, compared with the MMIO words; nothing is written */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "WLAN smc read");
@@ -2398,7 +2555,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();
 #endif
 #ifdef WLAN_ISO_RUN
-	/* WRITER via EL3 (wlansmc.c, docs/research/29 W2c): release the PCIe1 PHY isolation with one RMW SMC and put it back; preconditions: isolation set, PERST and WLAN_EN low, the SMC READ accepted */
+	/* WRITER via EL3 (wlansmc.c, docs/research/29 W2c): release the PCIe1 PHY isolation with one
+	 * RMW SMC and put it back; preconditions: isolation set, PERST and WLAN_EN low, the SMC READ
+	 * accepted */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "WLAN iso");
@@ -2406,7 +2565,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();
 #endif
 #ifdef WLAN_EN_RUN
-	/* WRITER (wlanen.c, docs/research/29 W2b): WLAN_EN gpp14-2 high for 200 ms, sampled, then ALWAYS restored and read back. Only the two GPP14 registers, only with preconditions met. */
+	/* WRITER (wlanen.c, docs/research/29 W2b): WLAN_EN gpp14-2 high for 200 ms, sampled, then
+	 * ALWAYS restored and read back. Only the two GPP14 registers, only with preconditions met. */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "WLAN en");
@@ -2421,8 +2581,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * wlan_probe_l2_group(4) reads DBI/ELBI too. Level 2 belongs to its own reviewed flag. */
 	con_str("WLAN", "l2 skipped: --wlan-iso / --wlan-link image");
 #else
-	/* level 2 is gated (wlan_gate, docs/research/20 section 3 D1): the wrapper is read only if the PCIe1 PHY is not isolated and the CMU_HSI2 PCIe mux is
-	 * selected; a pstore checkpoint after every group so the last line of a hang names the block (PMA last) */
+	/* level 2 is gated (wlan_gate, docs/research/20 section 3 D1): the wrapper is read only if
+	 * the PCIe1 PHY is not isolated and the CMU_HSI2 PCIe mux is selected; a pstore checkpoint
+	 * after every group so the last line of a hang names the block (PMA last) */
 	if (wlan_probe_l2_open())
 		for (unsigned g = 0; g < 4; g++) {
 			wlan_probe_l2_group(g);
@@ -2441,55 +2602,64 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	gpu_probe();
 	pstore_save();
 #ifdef GPU_S2MPU
-	/* Opt-in READ-ONLY (--gpu-s2mpu, docs/research/28): the four G3D S2MPU register blocks; the granule of the shim image is shown for reference. */
+	/* Opt-in READ-ONLY (--gpu-s2mpu, docs/research/28): the four G3D S2MPU register blocks; the
+	 * granule of the shim image is shown for reference. */
 	con_str("SECTION", "GPU s2mpu");
 	gpu_s2mpu_dump((uintptr_t)&gpu_s2mpu_dump);
 	pstore_save();
 #endif
 	{
 	/* Every opt-in step below that talks to the ACPM can leave a request queued or refuse; if one did, the power cycle (which would start shader
-	 * power-up while a request may still run in the APM, or without the rail) is skipped. The rail, if it was switched on, is restored afterwards. */
+	 * power-up while a request may still run in the APM, or without the rail) is skipped. The rail,
+	 * if it was switched on, is restored afterwards. */
 	int skip_power = 0, rail_state = 0;
 
 	(void)skip_power;
 	(void)rail_state;
 #ifdef GPU_RAILS
-	/* Opt-in READ-ONLY (--gpu-rails, docs/research/27): the S2MPG11 registers of the GPU rails through the ACPM PMIC read path (gpurails.c);
-	 * refuses with zero ACPM traffic unless the soc.json block is known and the ACPM gates are set. Runs before anything that writes. */
+	/* Opt-in READ-ONLY (--gpu-rails, docs/research/27): the S2MPG11 registers of the GPU rails
+	 * through the ACPM PMIC read path (gpurails.c); refuses with zero ACPM traffic unless the
+	 * soc.json block is known and the ACPM gates are set. Runs before anything that writes. */
 	con_str("SECTION", "GPU rails");
 	gpu_rails();
 	pstore_save();
 #endif
 #ifdef GPU_FW
-	/* Opt-in gs201 WRITER (--gpu-fw FILE, device/google/cheetah/docs/GPU-G710-2026-11-21.md stage c): load the CSF firmware appended to the
-	 * Image into the .bss scratch, map it for the MCU (AS0), boot the MCU, read the global interface, PING, halt and undo (gpufw.c). */
+	/* Opt-in gs201 WRITER (--gpu-fw FILE, device/google/cheetah/docs/GPU-G710-2026-11-21.md
+	 * stage c): load the CSF firmware appended to the Image into the .bss scratch, map it for
+	 * the MCU (AS0), boot the MCU, read the global interface, PING, halt and undo (gpufw.c). */
 	con_str("SECTION", "GPU FW");
 	gpu_fw_run();
 	pstore_save();
 #ifdef GPU_S2MPU
-	con_str("SECTION", "GPU s2mpu after FW");	/* read-only: did the run leave an S2MPU fault (MMU bus error, GPU-G710 doc stage c) */
+	/* read-only: did the run leave an S2MPU fault (MMU bus error, GPU-G710 doc stage c) */
+	con_str("SECTION", "GPU s2mpu after FW");
 	gpu_s2mpu_dump(gpu_fw_scratch());
 	pstore_save();
 #endif
 #endif
 #ifdef GPU_L2
-	/* Opt-in gs201 WRITER (--gpu-l2, device/google/cheetah/docs/GPU-G710-2026-11-21.md stage b): Mali-G710 L2 on, report, off (gpul2.c);
-	 * refuses with zero writes unless the GPU is in the observed post-ABL state. */
+	/* Opt-in gs201 WRITER (--gpu-l2, device/google/cheetah/docs/GPU-G710-2026-11-21.md stage b):
+	 * Mali-G710 L2 on, report, off (gpul2.c); refuses with zero writes unless the GPU is in the
+	 * observed post-ABL state. */
 	con_str("SECTION", "GPU L2");
 	gpu_l2_cycle();
 	pstore_save();
 #endif
 #if defined(GPU_CLK) && !defined(GPU_CLK_LEVEL)	/* level images: gpu_clk_handover() */
-	/* Opt-in (--gpu-clk, docs/research/27): ask the ACPM DVFS channel for the G3DL2 / G3D init rate (gpuclk.c), print the CMU words again;
-	 * refuses with zero writes unless the ACPM gates are set. Runs before the power cycle. A failure (review M2) skips the power cycle. */
+	/* Opt-in (--gpu-clk, docs/research/27): ask the ACPM DVFS channel for the G3DL2 / G3D init
+	 * rate (gpuclk.c), print the CMU words again; refuses with zero writes unless the ACPM gates
+	 * are set. Runs before the power cycle. A failure (review M2) skips the power cycle. */
 	con_str("SECTION", "GPU clk");
 	if (gpu_clk())
 		skip_power = 1;
 	pstore_save();
 #endif
 #ifdef GPU_RAIL_ON
-	/* Opt-in WRITER (--gpu-rail-on, docs/research/27): switch S2MPG11 BUCK2S (the shader rail, found OFF in run g1rails2) to mode on-normal through the audited
-	 * ACPM update (gpurailon.c); zero writes unless it reads exactly "off" with OUT1 in the window. Anything but a verified "on" skips the power cycle. */
+	/* Opt-in WRITER (--gpu-rail-on, docs/research/27): switch S2MPG11 BUCK2S (the shader rail,
+		found OFF in run g1rails2) to mode on-normal through the audited
+	 * ACPM update (gpurailon.c); zero writes unless it reads exactly "off" with OUT1 in the window.
+	 * Anything but a verified "on" skips the power cycle. */
 	con_str("SECTION", "GPU rail on");
 	rail_state = gpu_rail_enable();
 	if (rail_state != RAIL_ON_OK)
@@ -2497,8 +2667,10 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();
 #endif
 #ifdef GPU_POWER
-	/* Opt-in (--gpu-power, docs/research/17 stage 1): after the read-only probe, power the tiler/L2 and shaders on, report,
-	 * and power them off again (gpupower.c refuses with zero writes unless the probe's state is exactly as expected). */
+	/* Opt-in (--gpu-power, docs/research/17 stage 1): after the read-only probe,
+		power the tiler/L2 and shaders on, report,
+	 * and power them off again (gpupower.c refuses with zero writes unless the probe's state is
+	 * exactly as expected). */
 	if (skip_power)
 		con_str("GPU", "POWER skipped: an earlier ACPM step failed or was refused");
 	else
@@ -2506,7 +2678,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	pstore_save();
 #endif
 #ifdef GPU_RAIL_ON
-	/* ALWAYS, also after a timed-out power cycle: log the shader state (review L3), then put BUCK2S_CTRL back to off and say so loudly if that failed. */
+	/* ALWAYS, also after a timed-out power cycle: log the shader state (review L3), then put
+	 * BUCK2S_CTRL back to off and say so loudly if that failed. */
 	gpu_probe_shaders();
 	gpu_rail_restore(rail_state,
 #ifdef GPU_POWER
@@ -2521,15 +2694,17 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 #ifdef TOUCH_PROBE
 	/* Touchscreen SPI11/USI11 bring-up probe (touchprobe.c): read-only dumps first and a checkpoint, then (only
-	 * with --touch-probe=run) the writes of the XNU driver's sweettouchclk=3 sweettouchvar=1 sequence. */
+	 * with --touch-probe=run) the writes of the XNU driver's sweettouchclk=3 sweettouchvar=1
+	 * sequence. */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "TOUCH dump");
 	touch_probe_dump();
 	pstore_save();
 #ifdef TOUCH_RAILS
-	/* ACPM client (acpm.c, docs/research/23): describe the channel (reads only) and checkpoint BEFORE the first SRAM write, then read
-	 * the two rail enable registers, then (--touch-probe=rails only) set bit 7 of both. Each step stops the next one on a refusal. */
+	/* ACPM client (acpm.c, docs/research/23): describe the channel (reads only) and checkpoint
+	 * BEFORE the first SRAM write, then read the two rail enable registers, then
+	 * (--touch-probe=rails only) set bit 7 of both. Each step stops the next one on a refusal. */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "TOUCH rails (ACPM)");
@@ -2549,8 +2724,10 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 #endif
 	}
 #endif
-#if defined(TOUCH_DVFS) && !defined(BOOT_XNU)	/* with --boot-xnu the same steps ran above, before the jump */
-	/* ACPM DVFS client (acpm.c, docs/research/25): describe channel 1 (reads only), FREQ_GET of the CPU clusters, then (dvfs only) FREQ_REQ. */
+/* with --boot-xnu the same steps ran above, before the jump */
+#if defined(TOUCH_DVFS) && !defined(BOOT_XNU)
+	/* ACPM DVFS client (acpm.c, docs/research/25): describe channel 1 (reads only), FREQ_GET of
+	 * the CPU clusters, then (dvfs only) FREQ_REQ. */
 	delay_ms(3000);
 	con_clear(0xff000000U);
 	con_str("SECTION", "TOUCH dvfs (ACPM)");
@@ -2628,7 +2805,7 @@ uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) 
 }
 #endif
 
-static void __attribute__((noreturn)) reset(unsigned after_s)
+static void __attribute__((noreturn)) reset(uint32_t after_s)
 {
 	(void)after_s;	/* unused under --pstore-fast */
 #if SOC_GS101
@@ -2995,21 +3172,24 @@ static void __attribute__((unused)) psci_line(const char *label, uint64_t fn)
 }
 
 #ifdef GPU_FW
-/* gpufw.c: the MCU page tables + section backing (FW_SCRATCH_BYTES), zeroed with .bss, inside image_size (_end) so ABL keeps it free. */
+/* gpufw.c: the MCU page tables + section backing (FW_SCRATCH_BYTES), zeroed with .bss, inside
+ * image_size (_end) so ABL keeps it free. */
 #ifdef GPU_CS
 #include "gpucs.h"
 #define GPUFW_MEM_BYTES	(FW_SCRATCH_BYTES + CS_BYTES)	/* + the --gpu-cs region (gpucs.h) */
 #else
 #define GPUFW_MEM_BYTES	FW_SCRATCH_BYTES
 #endif
-static uint8_t gpufw_mem[GPUFW_MEM_BYTES + 4096] __attribute__((aligned(4096), section(".gpufw")));	/* shim.ld: after the stacks, before _end */
+/* shim.ld: after the stacks, before _end */
+static uint8_t gpufw_mem[GPUFW_MEM_BYTES + 4096] __attribute__((aligned(4096), section(".gpufw")));
 
 uintptr_t gpu_fw_scratch(void)
 {
 	return ((uintptr_t)gpufw_mem + 4095u) & ~(uintptr_t)4095u;
 }
 
-/* build.sh --gpu-fw appends "PIXCSFFW" + u64 length + the blob right after _end (image_size patched to cover it, as the gs201 payload). */
+/* build.sh --gpu-fw appends "PIXCSFFW" + u64 length + the blob right after _end (image_size
+ * patched to cover it, as the gs201 payload). */
 const uint8_t *gpu_fw_blob(uint32_t *len)
 {
 	extern char _end[];
@@ -3082,6 +3262,7 @@ static uint32_t to_us(uint64_t ticks)
 
 void shim_main(uint64_t dtb)
 {
+	/* style-allow: func-len the one boot orchestration: the stage order is what gets reviewed */
 	/* The probe is the port's main path on every SoC. It used to run only for
 	 * SOC_GS101; a gs201 build fell through to the loader/UFS path below and sat
 	 * in its 3-minute delay until the ABL's APC watchdog reset the phone, with no
@@ -3115,7 +3296,7 @@ void shim_main(uint64_t dtb)
 	uint64_t mem_off = ticks_mem();
 
 	stage = "mmu enable";
-	int rc = mmu_enable(&mi, dtb);
+	int32_t rc = mmu_enable(&mi, dtb);
 
 	stage = "fill on";
 	uint64_t fill_on = rc ? 0 : ticks_fill(RED);
