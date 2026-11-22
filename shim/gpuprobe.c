@@ -29,16 +29,20 @@
  *    mali_kbase_regmap_jm.c:1814-1825 (MMU at 0x2000).
  *
  * gs201 (cheetah, Mali-G710, CSF), addresses from soc/google/gs201/soc.json "gpu" (notes.gpu):
- *  - PMU words: same G3D / EMBEDDED_G3D CONFIGURATION/STATUS layout at PMU 0x18060000 (+0x1E00/+0x1E04/+0x2000/+0x2004),
- *    soc-gs 057ab18a cal-if/gs201/flexpmu_cal_local_gs201.h:421-424, 438-441.
- *  - CMU_G3D 0x27F00000: the g3d_save table of the same file (:443-513): PLL_LOCKTIME_PLL_G3D 0x4 / _L2 0x8, PLL_CON0..3 of PLL_G3D at
- *    0x100..0x10C and of PLL_G3D_L2 at 0x140..0x14C (NOT gs101's 0x140/0x180), the three EMBEDDED_G3D user muxes 0x600/0x610/0x620 (same
- *    offsets as gs101, the gate below), MUX_CLKCMU_G3D_{NOCD,GLB,SWITCH}_USER 0x630/0x640/0x650, CLK_CON_MUX 0x1000/0x1004/0x1008,
- *    CLK_CON_DIV 0x1800..0x1814, CONTROLLER_OPTION 0x800/0x804. All read-only here.
- *  - GPU registers (0x28000000, CSF layout): linux v7.3 drivers/gpu/drm/panthor/panthor_gpu_regs.h (CSF_ID 0x1C, GPU_FEATURES 0x60,
- *    the rest as JM) and panthor_fw_regs.h:7-18 (MCU_CONTROL 0x700, MCU_STATUS 0x704: 0 disabled, 1 enabled, 2 halt, 3 fatal),
- *    kbase android-gs-pantah-6.1-android16 regmap_csf_enums.h:57-88 (THREAD_*, STACK_PRESENT 0xE00). JS_PRESENT does not exist on CSF.
- *    No doorbell page (0x80000+) is read.
+ *  - PMU words: same G3D / EMBEDDED_G3D CONFIGURATION/STATUS layout at PMU 0x18060000
+ *    (+0x1E00/+0x1E04/+0x2000/+0x2004), soc-gs 057ab18a
+ *    cal-if/gs201/flexpmu_cal_local_gs201.h:421-424, 438-441.
+ *  - CMU_G3D 0x27F00000: the g3d_save table of the same file (:443-513): PLL_LOCKTIME_PLL_G3D
+ *    0x4 / _L2 0x8, PLL_CON0..3 of PLL_G3D at 0x100..0x10C and of PLL_G3D_L2 at 0x140..0x14C
+ *    (NOT gs101's 0x140/0x180), the three EMBEDDED_G3D user muxes 0x600/0x610/0x620 (same offsets
+ *    as gs101, the gate below), MUX_CLKCMU_G3D_{NOCD,GLB,SWITCH}_USER 0x630/0x640/0x650,
+ *    CLK_CON_MUX 0x1000/0x1004/0x1008, CLK_CON_DIV 0x1800..0x1814, CONTROLLER_OPTION
+ *    0x800/0x804. All read-only here.
+ *  - GPU registers (0x28000000, CSF layout): linux v7.3 drivers/gpu/drm/panthor/panthor_gpu_regs.h
+ *    (CSF_ID 0x1C, GPU_FEATURES 0x60, the rest as JM) and panthor_fw_regs.h:7-18 (MCU_CONTROL
+ *    0x700, MCU_STATUS 0x704: 0 disabled, 1 enabled, 2 halt, 3 fatal), kbase
+ *    android-gs-pantah-6.1-android16 regmap_csf_enums.h:57-88 (THREAD_*, STACK_PRESENT 0xE00).
+ *    JS_PRESENT does not exist on CSF. No doorbell page (0x80000+) is read.
  */
 #include <stdint.h>
 #include "console.h"
@@ -137,14 +141,14 @@ static void summary(enum gpu_gate gate, int id_ok, uint32_t id, unsigned cores)
 
 /* All CMU_G3D words of the probe (muxes, PLLs, dividers); returns whether the three user muxes were readable (outputs for the gate).
  * Caller has checked that the top domain is on. */
-static int cmu_dump(uint32_t *mt, uint32_t *mc, uint32_t *ms)
+static int32_t cmu_dump(uint32_t *mt, uint32_t *mc, uint32_t *ms)
 {
 	uint32_t v;
-	int mux_ok;
+	int32_t mux_ok;
 
-	int a = rd("CMU_MUX_TOP", GPU_CMU_G3D + CMU_MUX_TOP, mt);
-	int b = rd("CMU_MUX_CORE", GPU_CMU_G3D + CMU_MUX_COREGROUP, mc);
-	int c = rd("CMU_MUX_STACK", GPU_CMU_G3D + CMU_MUX_STACKS, ms);
+	int32_t a = rd("CMU_MUX_TOP", GPU_CMU_G3D + CMU_MUX_TOP, mt);
+	int32_t b = rd("CMU_MUX_CORE", GPU_CMU_G3D + CMU_MUX_COREGROUP, mc);
+	int32_t c = rd("CMU_MUX_STACK", GPU_CMU_G3D + CMU_MUX_STACKS, ms);
 	mux_ok = a && b && c;
 	rd("CMU_PLL_G3D", GPU_CMU_G3D + CMU_PLL_G3D, &v);
 	rd("CMU_PLL_G3D_L2", GPU_CMU_G3D + CMU_PLL_G3D_L2, &v);
@@ -153,7 +157,7 @@ static int cmu_dump(uint32_t *mt, uint32_t *mc, uint32_t *ms)
 #if SOC_GS201
 	rd("CMU_PLL_LOCKTIME_L2", GPU_CMU_G3D + 0x008u, &v);
 #endif
-	for (unsigned k = 1; k < CMU_PLL_CONS; k++) {
+	for (uint32_t k = 1; k < CMU_PLL_CONS; k++) {
 		char nm[] = "CMU_PLL_G3D_CON0";
 		char n2[] = "CMU_PLL_G3D_L2_CON0";
 
@@ -291,7 +295,7 @@ void gpu_probe_shaders(void)
 void gpu_probe(void)
 {
 	uint32_t v, top = 0, emb = 0, mt = 0, mc = 0, ms = 0, id = 0, sh = 0;
-	int top_ok, emb_ok, mux_ok = 0, id_ok = 0;
+	int32_t top_ok, emb_ok, mux_ok = 0, id_ok = 0;
 	enum gpu_gate gate;
 
 	/* Always-on PMU: the only thing read unconditionally. */

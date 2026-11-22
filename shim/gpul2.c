@@ -1,21 +1,28 @@
 /*
- * gpul2.c - opt-in Mali-G710 L2 power cycle on gs201 (see gpul2.h). Freestanding, no static state. HARDWARE WRITER: stays on a
- * local wip branch until an independent review (AGENTS.md rule 8).
+ * gpul2.c - opt-in Mali-G710 L2 power cycle on gs201 (see gpul2.h). Freestanding, no static state.
+ * HARDWARE WRITER: stays on a local wip branch until an independent review (AGENTS.md rule 8).
  *
  * Sequence = Linux v7.3 panthor (drivers/gpu/drm/panthor, commit c03c1a14) [read from source]:
- *  ON   panthor_gpu_l2_power_on (panthor_gpu.c:~300-318): COHERENCY_PROTOCOL = selected_coherency (panthor_gpu_coherency_set :60-64;
- *       NONE = 31 unless the DT node is dma-coherent :466-477; the cheetah mali node has no dma-coherent, kernel-devicetree.dts l. 8716-8746),
- *       L2 config only for an ASN hash (soc data, not used here), then panthor_gpu_block_power_on (:253-283): wait the PWRTRANS bit clear,
- *       write L2_PWRON = 1 (l2 mask 1, :317), wait L2_READY, 20 ms timeout.
- *  OFF  panthor_gpu_l2_power_off (:287) -> panthor_gpu_block_power_off (:209-): wait PWRTRANS clear, L2_PWROFF = l2_present, wait READY clear.
- * Registers (panthor_gpu_regs.h): GPU_ID 0x0, GPU_IRQ_RAWSTAT 0x20, GPU_STATUS 0x34, GPU_FAULT_STATUS 0x3C, SHADER/TILER/L2_PRESENT 0x100/0x110/0x120,
- * SHADER/TILER/L2_READY 0x140/0x150/0x160, L2_PWRON 0x1A0, L2_PWROFF 0x1E0, SHADER/L2_PWRTRANS 0x200/0x220, COHERENCY_FEATURES/PROTOCOL 0x300/0x304;
- * MCU_STATUS 0x704 (panthor_fw_regs.h:7-18). The 64-bit registers are written LO only (L2 mask 1, HI words required 0), as gpupower.c on gs101.
+ *  ON   panthor_gpu_l2_power_on (panthor_gpu.c:~300-318): COHERENCY_PROTOCOL = selected_coherency
+ *       (panthor_gpu_coherency_set :60-64; NONE = 31 unless the DT node is dma-coherent :466-477;
+ *       the cheetah mali node has no dma-coherent, kernel-devicetree.dts l. 8716-8746), L2 config
+ *       only for an ASN hash (soc data, not used here), then panthor_gpu_block_power_on
+ *       (:253-283): wait the PWRTRANS bit clear, write L2_PWRON = 1 (l2 mask 1, :317), wait
+ *       L2_READY, 20 ms timeout.
+ *  OFF  panthor_gpu_l2_power_off (:287) -> panthor_gpu_block_power_off (:209-): wait PWRTRANS
+ *       clear, L2_PWROFF = l2_present, wait READY clear.
+ * Registers (panthor_gpu_regs.h): GPU_ID 0x0, GPU_IRQ_RAWSTAT 0x20, GPU_STATUS 0x34,
+ * GPU_FAULT_STATUS 0x3C, SHADER/TILER/L2_PRESENT 0x100/0x110/0x120, SHADER/TILER/L2_READY
+ * 0x140/0x150/0x160, L2_PWRON 0x1A0, L2_PWROFF 0x1E0, SHADER/L2_PWRTRANS 0x200/0x220,
+ * COHERENCY_FEATURES/PROTOCOL 0x300/0x304; MCU_STATUS 0x704 (panthor_fw_regs.h:7-18). The 64-bit
+ * registers are written LO only (L2 mask 1, HI words required 0), as gpupower.c on gs101.
  *
- * Differences from panthor, on purpose: no GPU reset, no IRQ clear/mask (we poll; GPU_IRQ_RAWSTAT keeps POWER_CHANGED afterwards), timeout
- * 1 s of CNTPCT instead of 20 ms (a slow first power-up is reported, not treated as a fault). COHERENCY_PROTOCOL is written only when it is not
- * already NONE, and put back at the end.
- * Writes: only through w32 -> gpu_l2_w32_allowed (three LO words), never retried. No GPU_CMD, MMU, MCU, doorbell, PMU, CMU, SMC or ACPM write.
+ * Differences from panthor, on purpose: no GPU reset, no IRQ clear/mask (we poll; GPU_IRQ_RAWSTAT
+ * keeps POWER_CHANGED afterwards), timeout 1 s of CNTPCT instead of 20 ms (a slow first power-up is
+ * reported, not treated as a fault). COHERENCY_PROTOCOL is written only when it is not already
+ * NONE, and put back at the end.
+ * Writes: only through w32 -> gpu_l2_w32_allowed (three LO words), never retried. No GPU_CMD, MMU,
+ * MCU, doorbell, PMU, CMU, SMC or ACPM write.
  */
 #include <stdint.h>
 #include "console.h"
@@ -47,11 +54,12 @@
 
 #define COH_ACE_LITE	0u
 #define COH_NONE	31u
-#define RAW_RESET_DONE	0x100u		/* GPU_IRQ_RESET_COMPLETED, panthor_gpu_regs.h; observed 0x100 after ABL */
+/* GPU_IRQ_RESET_COMPLETED, panthor_gpu_regs.h; observed 0x100 after ABL */
+#define RAW_RESET_DONE	0x100u
 #define L2_WAIT_S	1u
 #define L2_POLLS	2000000u
 
-int gpu_l2_w32_allowed(uintptr_t pa, uint32_t v)
+int32_t gpu_l2_w32_allowed(uintptr_t pa, uint32_t v)
 {
 	if (pa == L2_PWRON || pa == L2_PWROFF)
 		return v == GPU_L2_PRESENT;
@@ -61,30 +69,30 @@ int gpu_l2_w32_allowed(uintptr_t pa, uint32_t v)
 }
 
 /* noinline keeps the one try_write32 call site inside this symbol. */
-__attribute__((noinline)) static int w32(uintptr_t pa, uint32_t v)
+__attribute__((noinline)) static int32_t w32(uintptr_t pa, uint32_t v)
 {
 	if (!gpu_l2_w32_allowed(pa, v))
 		return -2;
 	return try_write32(pa, v) ? 0 : -1;
 }
 
-static unsigned put_txt(char *dst, unsigned cap, unsigned pos, const char *s)
+static uint32_t put_txt(char *dst, uint32_t cap, uint32_t pos, const char *s)
 {
 	while (*s && pos + 1 < cap)
 		dst[pos++] = *s++;
 	return pos;
 }
 
-static unsigned put_hex(char *dst, unsigned cap, unsigned pos, uint64_t v, unsigned digits)
+static uint32_t put_hex(char *dst, uint32_t cap, uint32_t pos, uint64_t v, uint32_t digits)
 {
 	static const char hex[] = "0123456789ABCDEF";
 
-	for (unsigned i = 0; i < digits && pos + 1 < cap; i++)
+	for (uint32_t i = 0; i < digits && pos + 1 < cap; i++)
 		dst[pos++] = hex[(v >> (4 * (digits - 1 - i))) & 0xf];
 	return pos;
 }
 
-static void emit(char *buf, unsigned pos)
+static void emit(char *buf, uint32_t pos)
 {
 	if (pos >= RAMLOG_LINE_MAX)
 		pos = RAMLOG_LINE_MAX - 1;
@@ -95,7 +103,7 @@ static void emit(char *buf, unsigned pos)
 static void say(const char *a, const char *b)
 {
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, "L2 ");
+	uint32_t p = put_txt(line, sizeof(line), 0, "L2 ");
 
 	p = put_txt(line, sizeof(line), p, a);
 	p = put_txt(line, sizeof(line), p, b);
@@ -106,8 +114,8 @@ static void dump(const char *pre, const char *name, uintptr_t pa)
 {
 	char line[RAMLOG_LINE_MAX];
 	uint32_t v;
-	int ok = try_read32(pa, &v);
-	unsigned p = put_txt(line, sizeof(line), 0, "L2 ");
+	int32_t ok = try_read32(pa, &v);
+	uint32_t p = put_txt(line, sizeof(line), 0, "L2 ");
 
 	p = put_txt(line, sizeof(line), p, pre);
 	p = put_txt(line, sizeof(line), p, name);
@@ -137,7 +145,7 @@ static void dump_all(const char *pre)
 }
 
 /* an unreadable word or any other value than want fails */
-static int is(uintptr_t pa, uint32_t want)
+static int32_t is(uintptr_t pa, uint32_t want)
 {
 	uint32_t v;
 
@@ -145,11 +153,11 @@ static int is(uintptr_t pa, uint32_t want)
 }
 
 /* L2_READY == want and no L2 transition pending, within L2_WAIT_S of CNTPCT; *ticks = elapsed */
-static int wait_l2(uint32_t want, uint64_t *ticks)
+static int32_t wait_l2(uint32_t want, uint64_t *ticks)
 {
 	uint64_t t0 = touch_ticks(), lim = counter_freq() * L2_WAIT_S;
 
-	for (unsigned i = 0; i < L2_POLLS; i++) {
+	for (uint32_t i = 0; i < L2_POLLS; i++) {
 		*ticks = touch_ticks() - t0;
 		if (is(L2_L2_READY, want) && is(L2_L2_TRANS, 0))
 			return 1;
@@ -159,11 +167,11 @@ static int wait_l2(uint32_t want, uint64_t *ticks)
 	return 0;
 }
 
-static int wait_trans_clear(void)
+static int32_t wait_trans_clear(void)
 {
 	uint64_t t0 = touch_ticks(), lim = counter_freq() * L2_WAIT_S;
 
-	for (unsigned i = 0; i < L2_POLLS; i++) {
+	for (uint32_t i = 0; i < L2_POLLS; i++) {
 		if (is(L2_L2_TRANS, 0))
 			return 1;
 		if (touch_ticks() - t0 > lim)
@@ -172,21 +180,22 @@ static int wait_trans_clear(void)
 	return 0;
 }
 
-/* Read-only. NULL = every precondition holds (the observed post-ABL state), else the reason; *coh = COHERENCY_PROTOCOL. */
+/* Read-only. NULL = every precondition holds (the observed post-ABL state),
+	else the reason; *coh = COHERENCY_PROTOCOL. */
 static const char *precheck(uint32_t *coh)
 {
 	uint32_t top = 0, emb = 0, mt = 0, mc = 0, ms = 0, sh = 0;
-	int top_ok = try_read32(GPU_PMU_G3D_STAT, &top);
-	int emb_ok = try_read32(GPU_PMU_EMB_STAT, &emb);
-	int mux_ok = 0;
+	int32_t top_ok = try_read32(GPU_PMU_G3D_STAT, &top);
+	int32_t emb_ok = try_read32(GPU_PMU_EMB_STAT, &emb);
+	int32_t mux_ok = 0;
 	enum gpu_gate g;
 
 	if (!counter_freq())
 		return "no-timer";
 	if (top_ok && (top & 1u)) {	/* CMU_G3D is inside the top domain (as gpu_probe) */
-		int a = try_read32(GPU_CMU_G3D + 0x620u, &mt);
-		int b = try_read32(GPU_CMU_G3D + 0x600u, &mc);
-		int c = try_read32(GPU_CMU_G3D + 0x610u, &ms);
+		int32_t a = try_read32(GPU_CMU_G3D + 0x620u, &mt);
+		int32_t b = try_read32(GPU_CMU_G3D + 0x600u, &mc);
+		int32_t c = try_read32(GPU_CMU_G3D + 0x610u, &ms);
 
 		mux_ok = a && b && c;
 	}
@@ -219,7 +228,7 @@ static const char *precheck(uint32_t *coh)
 static void summary(const char *on, const char *off, uint64_t up, uint64_t down)
 {
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, "L2 SUMMARY on=");
+	uint32_t p = put_txt(line, sizeof(line), 0, "L2 SUMMARY on=");
 
 	p = put_txt(line, sizeof(line), p, on);
 	p = put_txt(line, sizeof(line), p, " off=");
@@ -233,13 +242,13 @@ static void summary(const char *on, const char *off, uint64_t up, uint64_t down)
 	emit(line, p);
 }
 
-int gpu_l2_cycle(void)
+int32_t gpu_l2_cycle(void)
 {
 	uint32_t coh = 0, rdy = 0;
 	uint64_t up = 0, down = 0;
 	const char *why = precheck(&coh);
 	const char *on = "timeout", *off = "skipped";
-	int coh_set = 0;
+	int32_t coh_set = 0;
 
 	if (why) {
 		say("refused: ", why);
@@ -258,7 +267,9 @@ int gpu_l2_cycle(void)
 	if (w32(L2_PWRON, GPU_L2_PRESENT) == 0 && wait_l2(GPU_L2_PRESENT, &up))
 		on = "ok";
 	dump_all("UP_");
-	/* OFF, always (panthor_gpu_block_power_off): drain the transition, write only from READY == present, never from a partial state */
+/* OFF, always (panthor_gpu_block_power_off): drain the transition, write only from
+ * READY == present, never from a partial state */
+
 	if (!wait_trans_clear()) {
 		off = "timeout";
 	} else if (!try_read32(L2_L2_READY, &rdy)) {
@@ -277,14 +288,14 @@ int gpu_l2_cycle(void)
 
 #else	/* not gs201: no writer exists */
 
-int gpu_l2_w32_allowed(uintptr_t pa, uint32_t v)
+int32_t gpu_l2_w32_allowed(uintptr_t pa, uint32_t v)
 {
 	(void)pa;
 	(void)v;
 	return 0;
 }
 
-int gpu_l2_cycle(void)
+int32_t gpu_l2_cycle(void)
 {
 	con_str("GPU", "L2 refused: not a gs201 build");
 	return 1;

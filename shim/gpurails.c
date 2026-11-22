@@ -20,9 +20,11 @@
 #include "gpurails.h"
 
 /*
- * gs201 (cheetah): the sub PMIC is S2MPG13 (soc/google/gs201/soc.json acpm.s2mpg13 + notes.s2mpg13), read through the same acpm_s11_read FUNC_READ.
- * Same slot order; slot 0 is COMMON_CTRL1 (the S2MPG13 PM block has no STATUS1), slot 7 is L1S_CTRL (vsel), and LDO1S's mode is LDO_CTRL1 bits 1:0
- * (s2mpg13-regulator.c:217-218, ENABLE_MASK_1_0), not gs101's bits 5:4. BUCK mode bits 7:6 and the uV formulas are the same (register.h:578-588).
+ * gs201 (cheetah): the sub PMIC is S2MPG13 (soc/google/gs201/soc.json acpm.s2mpg13 +
+ * notes.s2mpg13), read through the same acpm_s11_read FUNC_READ. Same slot order; slot 0 is
+ * COMMON_CTRL1 (the S2MPG13 PM block has no STATUS1), slot 7 is L1S_CTRL (vsel), and LDO1S's mode
+ * is LDO_CTRL1 bits 1:0 (s2mpg13-regulator.c:217-218, ENABLE_MASK_1_0), not gs101's bits 5:4. BUCK
+ * mode bits 7:6 and the uV formulas are the same (register.h:578-588).
  */
 #if SOC_GS201
 #define RAIL_LDO1_MODE_SHIFT	0u
@@ -102,7 +104,7 @@ static void say_kv(const char *a, const char *k1, uint32_t v1, const char *k2, u
 	emit(line, p);
 }
 
-static const char *rname(unsigned k)
+static const char *rname(uint32_t k)
 {
 	switch (k) {
 #if SOC_GS201
@@ -233,7 +235,8 @@ int gpu_rails_uv(uint32_t *b2s_uv, uint32_t *b8s_uv)
 			*b2s_uv = ACPM_S11_BUCK_MIN_UV + ACPM_S11_BUCK_STEP_UV * v[2];
 		if (b8s_uv)
 			*b8s_uv = ACPM_S11_BUCK_MIN_UV + ACPM_S11_BUCK_STEP_UV * v[5];
-		decode("LDO1S(VDD_G3D_M) ", (v[9] >> RAIL_LDO1_MODE_SHIFT) & 3u, ACPM_S11_LDO1_MIN_UV + ACPM_S11_LDO1_STEP_UV * (v[7] & ACPM_S11_LDO1_VSEL_MASK));
+		decode("LDO1S(VDD_G3D_M) ", (v[9] >> RAIL_LDO1_MODE_SHIFT) & 3u,
+		    ACPM_S11_LDO1_MIN_UV + ACPM_S11_LDO1_STEP_UV * (v[7] & ACPM_S11_LDO1_VSEL_MASK));
 		say("decode note: ", "mode 1 is the DT default of CPU rails too; OUT1 live = guess");
 	}
 	say("result: ", got == ACPM_S11_NREG ? "all registers read" : "FAILED, see above");
