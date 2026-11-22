@@ -504,13 +504,14 @@ static void stream(const char *s, unsigned len, unsigned *dst, unsigned drop)
 }
 
 #if SOC_GS201
-/* gs201 only (bluejay keeps main's pstore.o): board-cited zone, no FDT: write the very first checkpoint before anything is
- * parsed. board.json pstore_base/pstore_size/pstore_console_size come from the
+/* gs201 only (bluejay keeps main's pstore.o): board-cited zone, no FDT: write the very first
+ * checkpoint before anything is parsed. board.json pstore_base/pstore_size/pstore_console_size
+ * come from the
  * phone's own ramoops node (device DT), so this is a source constant, not
  * runtime data; the zone math is the same as the kernel's. It is only a
  * fallback: pstore_init() below still runs the full FDT gates and wins when it
  * succeeds. Returns 1 when writes are enabled. */
-int pstore_init_fixed(uint64_t base, uint32_t region_size, uint32_t console_size)
+int32_t pstore_init_fixed(uint64_t base, uint32_t region_size, uint32_t console_size)
 {
 	pstore_reset();
 	uint32_t cap = 0;

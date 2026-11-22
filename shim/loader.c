@@ -167,7 +167,8 @@ const char *loader_boot(uintptr_t dtb)
 #endif
 	if (!payload_addr)
 		payload_addr = shim_find_magic(rd_start, rd_end, "SWEETXNU", 8);
-	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t_scan1)); LOADER_GS201_PAYLOAD(payload_addr);	/* gs201: the in-Image copy wins (loader_gs201.h) */
+	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t_scan1));
+	LOADER_GS201_PAYLOAD(payload_addr);	/* gs201: the in-Image copy wins (loader_gs201.h) */
 	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
 	uint32_t scan_ms = (uint32_t)(frq >= 1000 ? (t_scan1 - t_scan0) / (frq / 1000) : 0);
 	con_hex2("SCAN", "ms=", scan_ms, "tail=", tail_hit);
@@ -223,7 +224,8 @@ const char *loader_boot(uintptr_t dtb)
 #else
 	uint64_t bootflags = 0;
 #endif
-	payload_fill_boot_args(ba, p, top, adt_pa - pa_of_va_base, LOADER_GS201_BOOTFLAGS(bootflags));	/* xnu reads deviceTreeP with the MMU on: a VA */
+	/* xnu reads deviceTreeP with the MMU on: a VA */
+	payload_fill_boot_args(ba, p, top, adt_pa - pa_of_va_base, LOADER_GS201_BOOTFLAGS(bootflags));
 	/* --mif-clk (T-5030): MIF/INT GET + one MIF request, sweetmif* tokens; no-op otherwise */
 	mif_clk_cmdline(ba->CommandLine, BOOT_LINE_LENGTH);
 	/*
@@ -257,7 +259,8 @@ const char *loader_boot(uintptr_t dtb)
 
 	uintptr_t entry_pa = p->entry_va + pa_of_va_base;
 	con_hex("JUMP", entry_pa);
-	con_str("XNU", "jumping (fbcon clears screen)"); LOADER_GS201_BEFORE_JUMP();	/* gs201: USB drain, WDT reload (loader_gs201.h) */
+	con_str("XNU", "jumping (fbcon clears screen)");
+	LOADER_GS201_BEFORE_JUMP();	/* gs201: USB drain, WDT reload (loader_gs201.h) */
 
 	/* Everything was written with the MMU and caches off; drop any stale I-cache lines too. */
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");

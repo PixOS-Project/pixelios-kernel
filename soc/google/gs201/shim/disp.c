@@ -115,7 +115,7 @@ static const uint32_t region_size[] = {
  * and reported once per region so a gated block cannot flood the log. */
 static void survey_region(uintptr_t base, uint32_t size)
 {
-	unsigned faults = 0;
+	uint32_t faults = 0;
 	uint32_t words = size / 4;
 
 	for (uint32_t i = 0; i < words; i++) {
@@ -175,7 +175,7 @@ void gs201_disp_survey(void)
 {
 	con_str("DISP", "gs201 display survey: nonzero words, base+offset");
 
-	for (unsigned i = 0; i < NREGION; i++)
+	for (uint32_t i = 0; i < NREGION; i++)
 		survey_region(region_base[i], region_size[i]);
 
 	survey_state();
@@ -190,7 +190,7 @@ void gs201_disp_survey(void)
  * decon_reg_set_window_control() and decon_reg_set_win_bnd_function(). The DPP
  * channel is DPP0's id: exynos_drm_decon.c puts "win_info.ch = dpp->id".
  */
-static unsigned window0_enable(void)
+static uint32_t window0_enable(void)
 {
 	const uint32_t h = FB_H > 0 ? (FB_H - 1) : 0;
 	const uint32_t wmax = FB_W > 0 ? (FB_W - 1) : 0;
@@ -207,10 +207,10 @@ static unsigned window0_enable(void)
 		{ WIN_START_TIME_CON(0), 0 },
 		{ DECON_CON_WIN(0), WIN_CHMAP_F(0) | WIN_EN_F },
 	};
-	unsigned failed = 0;
+	uint32_t failed = 0;
 	uint32_t endpos = WIN_ENDPTR_Y_F(h) | WIN_ENDPTR_X_F(wmax);
 
-	for (unsigned i = 0; i < sizeof seq / sizeof seq[0]; i++) {
+	for (uint32_t i = 0; i < sizeof seq / sizeof seq[0]; i++) {
 		uint32_t want = seq[i].addr == WIN_END_POSITION(0) ? endpos : seq[i].val;
 		uint32_t rb = 0;
 
@@ -232,10 +232,10 @@ static unsigned window0_enable(void)
  * what the register says, so a different bootloader cannot make the console
  * paint into somebody else's memory.
  */
-int gs201_disp_enable(void)
+int32_t gs201_disp_enable(void)
 {
 	uint32_t dpp_base = 0, trig = 0;
-	unsigned failed;
+	uint32_t failed;
 
 	if (!try_read32(DPP0_DMA + RCD_BASEADDR_P0, &dpp_base)) {
 		con_str("DISP", "DPP0 read fault; panel console stays off");

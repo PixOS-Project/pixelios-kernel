@@ -59,9 +59,10 @@ static void drop_oldest_line(void)
 void ramlog_line(const char *line)
 {
 #if defined(WDT_ARMED) && defined(WDT_CL0_BASE) && SOC_GS201
-	/* gs201 WDT_ARMED builds: every logged line pets ABL's CL0 watchdog (WTCNT := WTDAT, the kp_pet / loader.c write, only
-	 * with WTCON.ENABLE set and a plausible WTDAT). Long shim steps (the gs201 Wi-Fi link table) outlast its period: observed
-	 * 2026-11-19, --wlan-link=36 reset mid-S33 and a slower-logging run mid-S28. A hang stops the lines, so it still resets. */
+	/* gs201 WDT_ARMED builds: every logged line pets ABL's CL0 watchdog (WTCNT := WTDAT, the
+	 * kp_pet / loader.c write, only with WTCON.ENABLE set and a plausible WTDAT). Long shim steps
+	 * (the gs201 Wi-Fi link table) outlast its period: observed 2026-11-19, --wlan-link=36 reset
+	 * mid-S33 and a slower-logging run mid-S28. A hang stops the lines, so a hang still resets. */
 	{
 		volatile uint32_t *wdt = (volatile uint32_t *)WDT_CL0_BASE;
 		uint32_t con = wdt[0], dat = wdt[1];

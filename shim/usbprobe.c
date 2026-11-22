@@ -174,8 +174,10 @@ static const char *gsnpsid_family(uint32_t gsnpsid)
 
 void usbprobe_report(uintptr_t fdt)
 {
+	/* style-allow: func-len a long list of descriptor/report prints (the "long register table" case
+	 * of docs/STYLE-C.md); the sequence is the report itself, nothing to split for readability */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p;
+	uint32_t p;
 
 	/* Core identity: unreadable GSNPSID means the core's register
 	 * block does not answer (clock/power gated), so skip everything. */
@@ -303,7 +305,7 @@ void usbprobe_report(uintptr_t fdt)
 	/* ep0 out/in endpoint command state: DEPCMD is read only (issuing
 	 * a command would be a register write); DEPCMDPAR0 holds the TRB
 	 * pointer of a started transfer - the address stage 2 wants. */
-	for (unsigned ep = 0; ep < 2; ep++) {
+	for (uint32_t ep = 0; ep < 2; ep++) {
 		const char *tag = ep == 0 ? "EP0OUT " : "EP0IN ";
 		struct usb_reg cmd = usb_read_off(USBPROBE_DEPCMD_OFF(ep));
 		struct usb_reg par0 = usb_read_off(USBPROBE_DEPCMDPAR0_OFF(ep));
@@ -324,13 +326,13 @@ void usbprobe_report(uintptr_t fdt)
 	}
 
 	/* USB2 PHY common register bank: first 0x40 bytes as words. */
-	for (unsigned row = 0; row < USBPROBE_PHY_DUMP_WORDS / 4; row++) {
+	for (uint32_t row = 0; row < USBPROBE_PHY_DUMP_WORDS / 4; row++) {
 		p = 0;
 		p = put_txt(line, sizeof(line), p, "PHY+");
 		p = put_hex(line, sizeof(line), p, (uint64_t)row * 16u, 2);
 		p = put_txt(line, sizeof(line), p, " ");
 
-		for (unsigned col = 0; col < 4; col++) {
+		for (uint32_t col = 0; col < 4; col++) {
 			struct usb_reg w = usb_read(USBPROBE_PHY_BASE +
 						    (uintptr_t)(row * 4 + col) * 4u);
 			if (col)
@@ -397,11 +399,11 @@ void usbprobe_report(uintptr_t fdt)
 			p = put_txt(line, sizeof(line), p, "; flag unreliable");
 			emit("USB", line, p);
 		}
-		int containing = -1;
-		for (unsigned i = 0; i < mm.n_reserved; i++) {
+		int32_t containing = -1;
+		for (uint32_t i = 0; i < mm.n_reserved; i++) {
 			if (range_covers(evaddr, evbytes, mm.reserved[i].base,
 					 mm.reserved[i].size)) {
-				containing = (int)i;
+				containing = (int32_t)i;
 				break;
 			}
 		}

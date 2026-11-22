@@ -28,10 +28,11 @@
 #include <stdint.h>
 #include "acpm.h"
 
-/* gs201 (S2MPG12) is READ-ONLY: its LDO26M enable is bits 7:6 (google-modules/soc/gs 057ab18a s2mpg12-regulator.c:284-285), not the bit 7
- * acpm_pmic_update builds, and no gs201 writer has been reviewed. An image that could build any UPDATE / FREQ_REQ must not exist for it.
- * (GPU_RAIL_ON is compiled on every build for the audit copy acpm_railon.o; on gs201 its writer is absent because soc.json has no
- * acpm.s2mpg11 block, so ACPM_S11_ON_KNOWN is undefined.) */
+/* gs201 (S2MPG12) is READ-ONLY: its LDO26M enable is bits 7:6 (google-modules/soc/gs 057ab18a
+ * s2mpg12-regulator.c:284-285), not the bit 7 acpm_pmic_update builds, and no gs201 writer has been
+ * reviewed. An image that could build any UPDATE / FREQ_REQ must not exist for it. (GPU_RAIL_ON is
+ * compiled on every build for the audit copy acpm_railon.o; on gs201 its writer is absent because
+ * soc.json has no acpm.s2mpg11 block, so ACPM_S11_ON_KNOWN is undefined.) */
 #if SOC_GS201 && (defined(TOUCH_RAILS_WRITE) || defined(TOUCH_DVFS_WRITE) || defined(GPU_CLK))
 #error "shim/acpm.c: gs201 is read-only (FUNC_READ of the two touch rails only)"
 #endif
@@ -589,13 +590,14 @@ int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct
 	return read1(c, reg, val, t, &t->a);
 }
 
-/* S2MPG12 PM STATUS1 (soc.json gs201 acpm.pwrkey, ACPM_PWRKEY_REG) READ for PWRKEY_READ: the same FUNC_READ transaction as acpm_pmic_read
- * above (same channel, PM block pmic_addr), for this one status register only. Never the INT registers 0x00-0x04 (read-to-clear,
- * s2mpg12-irq.c). Without the macro every call refuses. */
-int acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
+/* S2MPG12 PM STATUS1 (soc.json gs201 acpm.pwrkey, ACPM_PWRKEY_REG) READ for PWRKEY_READ: the same
+ * FUNC_READ transaction as acpm_pmic_read above (same channel, PM block pmic_addr), for this one
+ * status register only. Never the INT registers 0x00-0x04 (read-to-clear, s2mpg12-irq.c). Without
+ * the macro every call refuses. */
+int32_t acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
 {
 #ifdef ACPM_PWRKEY_REG
-	int e;
+	int32_t e;
 
 	t->n = 1;
 	e = xfer(c, XM_PMIC, pmic_w0(c, ACPM_PWRKEY_REG), FUNC_READ, 0, 0, t, &t->a);
@@ -1152,7 +1154,7 @@ int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct 
 	return ACPM_E_UNSURE;
 }
 
-int acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
 {
 	(void)c; (void)val; (void)t;
 	return ACPM_E_UNSURE;

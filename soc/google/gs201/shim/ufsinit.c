@@ -51,13 +51,15 @@ static void udelay(uint32_t us)
 		;
 }
 
-static int poll(uintptr_t a, uint32_t mask, uint32_t want, uint32_t timeout_us)
+static int32_t poll(uintptr_t a, uint32_t mask, uint32_t want, uint32_t timeout_us)
 {
 	uint64_t end = now() + (uint64_t)timeout_us * counter_freq() / 1000000;
-	while ((rd(a) & mask) != want)
-		if (now() > end)
-			return -1;
-	return 0;
+
+	do {
+		if ((rd(a) & mask) == want)
+			return 0;
+	} while (now() <= end);	/* bounded: the deadline is the loop condition */
+	return -1;
 }
 
 /* --- PHY access (ufs-cal-if.c __config_uic / __set_pcs) --- */
@@ -74,7 +76,7 @@ static void pcs_wr(uint32_t lane, uint32_t off, uint32_t val)
 /* --- mclk periods (ufs-cal-if.c __get_mclk_period*) --- */
 static uint32_t g_mclk_period, g_mclk_period_rnd, g_mclk_period_unipro18, g_mclk;
 
-static int set_mclk(uint32_t mclk_rate)
+static int32_t set_mclk(uint32_t mclk_rate)
 {
 	if (mclk_rate < 50000000u || mclk_rate > 400000000u)
 		return -1;
@@ -149,7 +151,7 @@ static void config_row(uint32_t lane, const struct ufsphy_cfg *c)
 	}
 }
 
-static int lane0_only(uint8_t lyr)
+static int32_t lane0_only(uint8_t lyr)
 {
 	switch (lyr) {
 	case UFS_L_PCS_COMN:
@@ -168,9 +170,9 @@ static int lane0_only(uint8_t lyr)
 }
 
 /* ufs-cal-if.c ufs_cal_config_uic(): rows for each of `lanes` lanes. */
-static void apply_table(const struct ufsphy_cfg *t, unsigned n, uint32_t lanes)
+static void apply_table(const struct ufsphy_cfg *t, uint32_t n, uint32_t lanes)
 {
-	for (unsigned i = 0; i < n; i++) {
+	for (uint32_t i = 0; i < n; i++) {
 		const struct ufsphy_cfg *c = &t[i];
 		if (c->lyr == UFS_L_NONE)
 			break;
@@ -226,9 +228,9 @@ static uint32_t dme_get(uint32_t attr, uint32_t sel)
 
 #define MIB_RX(lane)	(4 + (lane))
 
-static int host_enable(void)
+static int32_t host_enable(void)
 {
-	for (int tries = 0; tries < 3; tries++) {
+	for (int32_t tries = 0; tries < 3; tries++) {
 		wr(HCI + 0x34, 0);
 		poll(HCI + 0x34, 1, 0, 1000);
 		uint32_t misc = rd(VS + 0xB4);
@@ -252,7 +254,7 @@ static int host_enable(void)
 }
 
 /* Steps 11-13: error enables, UniPro attributes, gs201 PHY init rows, RX cal. */
-static int prelink(uint32_t comp_abl)
+static int32_t prelink(uint32_t comp_abl)
 {
 	fails = 0;
 	wr(VS + 0x7C, 0x80002020);
@@ -299,7 +301,7 @@ static int prelink(uint32_t comp_abl)
 }
 
 /* Step 16: post-link (from gs101 ufsinit.c). */
-static int post_link(void)
+static int32_t post_link(void)
 {
 	/* ufs_cal_post_link(): post_init rows before the UniPro post-link attributes. */
 	apply_table(ufsphy_post_init_cfg_evt0, NELEM(ufsphy_post_init_cfg_evt0), 2);
@@ -343,7 +345,7 @@ static int post_link(void)
 #define UFS_HS 1
 #endif
 
-static int power_mode_hs(void)
+static int32_t power_mode_hs(void)
 {
 	uint32_t peer = 0;
 
@@ -392,7 +394,7 @@ static int power_mode_hs(void)
 	return 0;
 }
 
-int ufs_cold_init(void)
+int32_t ufs_cold_init(void)
 {
 	con_str("UFSINIT", "gs201 cold re-init start");
 
@@ -414,11 +416,11 @@ int ufs_cold_init(void)
 	}
 	con_hex2("UFSINIT", "hce ok hcs=", rd(HCI + 0x30), "is=", rd(HCI + 0x20));
 
-	int up = 0;
-	for (int t = 0; t < 3 && !up; t++) {
+	int32_t up = 0;
+	for (int32_t t = 0; t < 3 && !up; t++) {
 		if (t && host_enable())
 			return 6;
-		int rc = prelink(comp_abl);
+		int32_t rc = prelink(comp_abl);
 		if (rc)
 			return rc;
 		uint32_t r = uic(0x16, 0, 0, 0);
@@ -434,7 +436,7 @@ int ufs_cold_init(void)
 		return 8;
 	}
 
-	int rc = post_link();
+	int32_t rc = post_link();
 	if (!rc)
 		con_hex2("UFSINIT", "post-link hcs=", rd(HCI + 0x30), "fails=", fails);
 #if UFS_HS
