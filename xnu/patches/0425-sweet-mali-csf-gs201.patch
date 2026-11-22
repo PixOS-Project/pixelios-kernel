@@ -490,10 +490,10 @@ index 00000000..51c64c43
 +void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 new file mode 100644
-index 0000000..d108351
+index 0000000..dd31339
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.c
-@@ -0,0 +1,1259 @@
+@@ -0,0 +1,1417 @@
 +/*
 + * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
 + * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
@@ -630,6 +630,10 @@ index 0000000..d108351
 +#define MCU_DISABLE	0u
 +#define MCU_ST_HALT	2u
 +#define JOB_GLOBAL_IF	(1u << 31)
++#define G_JOB_CLEAR	0x1004u		/* JOB_INT_BASE 0x1000 + INT_CLEAR 4 (same layout as G_IRQ_CLEAR; panthor_job_irq_handler) */
++#define CSG_IN_CS_IRQ_ACK	0x0Cu	/* panthor_fw.h struct panthor_fw_csg_input_iface: req, ack_irq_mask, doorbell_req, cs_irq_ack */
++#define CSG_OUT_CS_IRQ_REQ	0x0Cu	/* struct panthor_fw_csg_output_iface: ack, reserved1, doorbell_ack, cs_irq_req */
++#define CSG_EVT_MASK	((1u << 28) | (1u << 29) | (1u << 31))	/* CSG_SYNC_UPDATE | CSG_IDLE | CSG_PROGRESS_TIMER_EVENT (panthor_fw.h) */
 +#define COH_NONE	31u
 +#define RAW_RESET_DONE	0x100u
 +
@@ -659,6 +663,7 @@ index 0000000..d108351
 +	struct csf_vm *vm;
 +	uint64_t insert, submitted;
 +	vm_offset_t csg_in, csg_out, cs_in, cs_out;
++	uint64_t kick_sync, kick_since;	/* stall timer kept across csf_wait calls (Mesa polls with 0 / short timeouts) */
 +};
 +static struct csf_vm csf_vms[CORE_VMS];
 +static struct csf_group csf_groups[CORE_GROUPS];
@@ -694,6 +699,7 @@ index 0000000..d108351
 +	case G_DOORBELL0: return v == 1u;
 +	case G_CMD: return v == GPU_CMD_FLUSH_ALL;
 +	case G_IRQ_CLEAR: return v == GPU_IRQ_CLEAN_DONE;
++	case G_JOB_CLEAR: return v != 0u && (v & ~0xFFu) == 0u;	/* CSG 0..7 interrupt bits only (csf_service_csgs) */
 +	default: break;
 +	}
 +	/* queue doorbells 1..8 (one per group slot, panthor sched.c:1026-1027) */
@@ -1022,9 +1028,19 @@ index 0000000..d108351
 +static int
 +csf_gpu_flush(void)
 +{
++	int ok;
++
 +	(void)csf_w32(G_IRQ_CLEAR, GPU_IRQ_CLEAN_DONE);
 +	(void)csf_w32(G_CMD, GPU_CMD_FLUSH_ALL);
-+	return wait_for(G_RAWSTAT, 0, GPU_IRQ_CLEAN_DONE, GPU_IRQ_CLEAN_DONE, 100000) ? 0 : -1;
++	ok = wait_for(G_RAWSTAT, 0, GPU_IRQ_CLEAN_DONE, GPU_IRQ_CLEAN_DONE, 100000);
++	/*
++	 * Clear the completion again, as panthor's GPU IRQ handler does after every flush (panthor_gpu.c: GPU_INT_CLEAR of the
++	 * handled status). Observed (runs csf14/csf15, 2026-11-21): with CLEAN_CACHES_COMPLETED left raw after a host flush, a job's
++	 * FLUSH_CACHE2 on the CS did not resume the stream (extract parked right after the instruction before it, CS idle and
++	 * unblocked) until a later doorbell; [guess] the firmware waits for a new completion event that a still-set raw bit hides.
++	 */
++	(void)csf_w32(G_IRQ_CLEAR, GPU_IRQ_CLEAN_DONE);
++	return ok ? 0 : -1;
 +}
 +
 +static vm_offset_t
@@ -1194,6 +1210,8 @@ index 0000000..d108351
 +	g->vm = vm;
 +	g->insert = 0;
 +	g->submitted = 0;
++	g->kick_sync = 0;
++	g->kick_since = 0;
 +	g->used = 1;
 +	vm->groups++;
 +	/* CS 0 */
@@ -1209,7 +1227,12 @@ index 0000000..d108351
 +	sh_wr64(g->csg_in + CSG_IN_ALLOW_COMPUTE, csf.shp);
 +	sh_wr64(g->csg_in + CSG_IN_ALLOW_FRAGMENT, csf.shp);
 +	sh_wr(g->csg_in + CSG_IN_ALLOW_OTHER, 1u);
-+	sh_wr(g->csg_in + CSG_IN_ENDPOINT_REQ, cs_ep_req((unsigned)__builtin_popcount(csf.shp)));
++	/*
++	 * One distinct priority per resident group, as panthor's tick_ctx_apply hands them out (new_csg_prio = MAX_CSG_PRIO 0xf,
++	 * then new_csg_prio-- per group; CSG_EP_REQ_PRIORITY bits 31:28). Observed (run csf23, 2026-11-21): with two groups at the
++	 * same priority 0xf (sweetcsftest + the Mesa test) both stalled until a doorbell; alone, sweetcsftest ran 201 jobs (d2).
++	 */
++	sh_wr(g->csg_in + CSG_IN_ENDPOINT_REQ, (cs_ep_req((unsigned)__builtin_popcount(csf.shp)) & ~(0xFu << 28)) | ((0xFu - (g->slot & 0xFu)) << 28));
 +	sh_wr64(g->csg_in + CSG_IN_SUSPEND_BUF, mcu + G_SUSP);
 +	sh_wr64(g->csg_in + CSG_IN_PROTM_BUF, protm ? mcu + G_PROTM : 0u);
 +	sh_wr(g->csg_in + CSG_IN_CONFIG, vm->as);
@@ -1225,6 +1248,41 @@ index 0000000..d108351
 +		printf("SWEET CSF: group %u START not acked (csg ack %#x)\n", g->slot, sh_rd(g->csg_out + CSG_OUT_ACK));
 +	}
 +	return g;
++}
++
++/*
++ * Polled form of panthor's CSG interrupt path (panthor_job_irq_handler -> panthor_sched_report_fw_events ->
++ * sched_process_csg_irq_locked): clear the CSG bits of JOB_INT, set cs_irq_ack = cs_irq_req, acknowledge the CSG events
++ * SYNC_UPDATE / IDLE / PROGRESS_TIMER (panthor_fw_update_reqs: req takes ack's value in those bits) and ring the CSG doorbell.
++ * CS FAULT/FATAL are left unacknowledged so csf_wait still sees them; the global bit (31) is left to the ping logic.
++ * Observed (runs csf14..csf16, 2026-11-21): without it a job after an idle period stopped at its FLUSH_CACHE2 (CSG ack showed
++ * SYNC_UPDATE/IDLE pending, JOB_RAW CSG bit set) until another doorbell.
++ */
++static unsigned csf_csg_events, csf_kicks;
++static void
++csf_service_csgs(void)
++{
++	uint32_t raw = rr(G_JOB_RAW) & 0xFFu;
++
++	if (raw == 0) {
++		return;
++	}
++	(void)csf_w32(G_JOB_CLEAR, raw);
++	for (unsigned i = 0; i < CORE_GROUPS; i++) {
++		struct csf_group *g = &csf_groups[i];
++		uint32_t req, ack;
++
++		if (!g->used || !(raw & (1u << g->slot))) {
++			continue;
++		}
++		sh_wr(g->csg_in + CSG_IN_CS_IRQ_ACK, sh_rd(g->csg_out + CSG_OUT_CS_IRQ_REQ));
++		req = sh_rd(g->csg_in + CSG_IN_REQ);
++		ack = sh_rd(g->csg_out + CSG_OUT_ACK);
++		sh_wr(g->csg_in + CSG_IN_REQ, (req & ~CSG_EVT_MASK) | (ack & CSG_EVT_MASK));
++		__builtin_arm_dmb(0x3);
++		csf_ring_csg(g->slot);
++		csf_csg_events++;
++	}
 +}
 +
 +/* queue one job that CALLs [stream_va, +bytes) in the group's VM; returns its seqno (0 = refused) */
@@ -1248,7 +1306,63 @@ index 0000000..d108351
 +	sh_wr64(blk + G_IO_IN, g->insert);
 +	__builtin_arm_dmb(0x3);
 +	(void)csf_w32(G_DOORBELL0 + (g->slot + 1u) * 0x10000u, 1);
++	/*
++	 * Also the kernel-doorbell path of kbase (kbase_csf_ring_cs_kernel_doorbell: toggle the CS bit of CSG_DB_REQ against
++	 * CSG_DB_ACK, then ring the CSG doorbell through GLB_DB_REQ + doorbell 0), the same sequence csf_group_create uses to
++	 * start the queue. Observed (run csf14, 2026-11-21): after the group had gone idle (CSG ack IDLE/SYNC_UPDATE set) the
++	 * queue doorbell alone left job 2 unfetched (extract stayed at the end of job 1, CS unblocked, cmd_ptr 0) until one more
++	 * ring 2 s later; the CSG doorbell wakes an idle group.
++	 */
++	{
++		uint32_t r = sh_rd(g->csg_in + CSG_IN_DOORBELL_REQ);
++
++		sh_wr(g->csg_in + CSG_IN_DOORBELL_REQ, (r & ~1u) | (~sh_rd(g->csg_out + CSG_OUT_DOORBELL_ACK) & 1u));
++		__builtin_arm_dmb(0x3);
++		csf_ring_csg(g->slot);
++	}
 +	return ++g->submitted;
++}
++
++/*
++ * Read-only status of a group whose job did not finish (offsets: Linux panthor_fw.h struct panthor_fw_cs_output_iface /
++ * panthor_fw_csg_output_iface: status_cmd_ptr 0x40, status_wait 0x48, status_req_resource 0x4C, status_wait_sync_ptr 0x50,
++ * status_wait_sync_value 0x58, status_scoreboards 0x5C, status_blocked_reason 0x60, status_wait_sync_value_hi 0x64;
++ * CSG status_endpoint_current 0x10, status_endpoint_req 0x14, status_state 0x18, resource_dep 0x1C), then one more ring of the
++ * queue doorbell (the same write as csf_submit) and 200 ms of polling, to tell a missed doorbell from a stuck stream.
++ */
++#define CS_OUT_REQ_RESOURCE	0x4Cu
++#define CS_OUT_SYNC_PTR		0x50u
++#define CS_OUT_SYNC_VALUE	0x58u
++#define CS_OUT_SYNC_VALUE_HI	0x64u
++#define CSG_OUT_EP_CURRENT	0x10u
++#define CSG_OUT_EP_REQ		0x14u
++#define CSG_OUT_RESOURCE_DEP	0x1Cu
++static void
++csf_dump_stuck(struct csf_group *g, vm_offset_t sync)
++{
++	vm_offset_t blk = csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE;
++	uint32_t pos = (uint32_t)(sh_rd64(blk + G_IO_OUT) & (CORE_RING_BYTES - 1));
++
++	printf("SWEET CSF: stuck group %u CS: cmd_ptr %#llx wait %#x req_resource %#x sync_ptr %#llx sync_value %#x:%#x scoreboards %#x blocked %u "
++	    "req %#x ack %#x fault %#x fatal %#x\n", g->slot, sh_rd64(g->cs_out + CS_OUT_CMD_PTR), sh_rd(g->cs_out + CS_OUT_WAIT),
++	    sh_rd(g->cs_out + CS_OUT_REQ_RESOURCE), sh_rd64(g->cs_out + CS_OUT_SYNC_PTR), sh_rd(g->cs_out + CS_OUT_SYNC_VALUE_HI),
++	    sh_rd(g->cs_out + CS_OUT_SYNC_VALUE), sh_rd(g->cs_out + CS_OUT_SCOREBOARDS), sh_rd(g->cs_out + CS_OUT_BLOCKED),
++	    sh_rd(g->cs_in + CS_IN_REQ), sh_rd(g->cs_out + CS_OUT_ACK), sh_rd(g->cs_out + CS_OUT_FAULT), sh_rd(g->cs_out + CS_OUT_FATAL));
++	printf("SWEET CSF: stuck group %u CSG: req %#x ack %#x state %#x ep_current %#x ep_req %#x resource_dep %#x; GLB db req %#x ack %#x\n", g->slot,
++	    sh_rd(g->csg_in + CSG_IN_REQ), sh_rd(g->csg_out + CSG_OUT_ACK), sh_rd(g->csg_out + CSG_OUT_STATUS_STATE), sh_rd(g->csg_out + CSG_OUT_EP_CURRENT),
++	    sh_rd(g->csg_out + CSG_OUT_EP_REQ), sh_rd(g->csg_out + CSG_OUT_RESOURCE_DEP), sh_rd(csf.in + GLB_IN_DOORBELL_REQ), sh_rd(csf.out + GLB_OUT_DOORBELL_ACK));
++	printf("SWEET CSF: stuck group %u ring@%#x: %#llx %#llx %#llx %#llx %#llx %#llx\n", g->slot, pos,
++	    sh_rd64(blk + G_RING + pos), sh_rd64(blk + G_RING + ((pos + 8) & (CORE_RING_BYTES - 1))), sh_rd64(blk + G_RING + ((pos + 16) & (CORE_RING_BYTES - 1))),
++	    sh_rd64(blk + G_RING + ((pos + 24) & (CORE_RING_BYTES - 1))), sh_rd64(blk + G_RING + ((pos + 32) & (CORE_RING_BYTES - 1))),
++	    sh_rd64(blk + G_RING + ((pos + 40) & (CORE_RING_BYTES - 1))));
++	csf_state("stuck");
++	printf("SWEET CSF: stuck GPU_IRQ_MASK %#x JOB_IRQ_MASK %#x MMU_IRQ_MASK %#x kicks %u\n", rr(0x028u), rr(0x1008u), rr(0x2008u), csf_kicks);
++	(void)csf_w32(G_DOORBELL0 + (g->slot + 1u) * 0x10000u, 1);
++	for (int i = 0; i < 20; i++) {
++		delay(10000);
++	}
++	printf("SWEET CSF: stuck group %u after one more doorbell + 200 ms: sync %llu extract %#llx cmd_ptr %#llx blocked %u (CSG events serviced so far %u, kicks %u)\n",
++	    g->slot, sh_rd64(sync), sh_rd64(blk + G_IO_OUT), sh_rd64(g->cs_out + CS_OUT_CMD_PTR), sh_rd(g->cs_out + CS_OUT_BLOCKED), csf_csg_events, csf_kicks);
 +}
 +
 +/* 0 = the queue's sync object reached seqno; -1 = CS fault/fatal (printed) or timeout */
@@ -1258,10 +1372,47 @@ index 0000000..d108351
 +	vm_offset_t sync = csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE + G_SYNC;
 +	uint64_t now, end;
 +
++	vm_offset_t io_out = csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE + G_IO_OUT;
++	uint64_t last_extract = sh_rd64(io_out), kick_ns;
++	unsigned loops = 0, ex_changes = 0;
++
++	nanoseconds_to_absolutetime(20 * NSEC_PER_MSEC, &kick_ns);
++	if (g->kick_since == 0 || sh_rd64(sync) != g->kick_sync) {
++		g->kick_sync = sh_rd64(sync);
++		g->kick_since = mach_absolute_time();
++	}
++
 +	clock_interval_to_deadline((uint32_t)us, NSEC_PER_USEC, &end);
 +	for (;;) {
++		uint64_t ex;
++
 +		if (sh_rd64(sync) >= seqno) {
 +			return 0;
++		}
++		csf_service_csgs();
++		/*
++		 * Kick: the awaited sync object has not moved for 20 ms -> ring
++		 * the queue doorbell again (the csf_submit write). Observed (runs csf14..csf17, 2026-11-21): a job parked at its
++		 * FLUSH_CACHE2 with GLB doorbell req != ack (the MCU had not taken the CSG doorbell) finished within 200 ms of one
++		 * more queue doorbell every time. Root cause open ([guess] the MCU waits for a wake-up the host never provides).
++		 */
++		loops++;
++		ex = sh_rd64(io_out);
++		if (ex != last_extract) {
++			last_extract = ex;
++			ex_changes++;
++		}
++		/* progress = the queue's sync object moved (csf14..csf21: the extract test never fired, kicks 0; see ex_changes) */
++		if (sh_rd64(sync) != g->kick_sync) {
++			g->kick_sync = sh_rd64(sync);
++			g->kick_since = mach_absolute_time();
++		} else if (g->submitted > g->kick_sync && mach_absolute_time() - g->kick_since >= kick_ns) {
++			(void)csf_w32(G_DOORBELL0 + (g->slot + 1u) * 0x10000u, 1);
++			if (++csf_kicks <= 4 || (csf_kicks & 255) == 0) {
++				printf("SWEET CSF: kick %u group %u seq %llu: extract %#llx insert %#llx stalled 20 ms, GLB db req %#x ack %#x\n", csf_kicks,
++				    g->slot, seqno, ex, g->insert, sh_rd(csf.in + GLB_IN_DOORBELL_REQ), sh_rd(csf.out + GLB_OUT_DOORBELL_ACK));
++			}
++			g->kick_since = mach_absolute_time();
 +		}
 +		if ((sh_rd(g->cs_in + CS_IN_REQ) ^ sh_rd(g->cs_out + CS_OUT_ACK)) & (CS_FAULT_BIT | CS_FATAL_BIT)) {
 +			printf("SWEET CSF: group %u CS fault %#x fatal %#x fault_info %#llx fatal_info %#llx cmd_ptr %#llx AS%u fstat %#x faddr %#x\n", g->slot,
@@ -1271,11 +1422,18 @@ index 0000000..d108351
 +		}
 +		clock_get_uptime(&now);
 +		if (now > end) {
-+			printf("SWEET CSF: group %u wait for %llu timed out at %llu (extract %#llx insert %#llx blocked %u)\n", g->slot, seqno, sh_rd64(sync),
-+			    sh_rd64(csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE + G_IO_OUT), g->insert, sh_rd(g->cs_out + CS_OUT_BLOCKED));
++			if (us < 1000000) {
++				return -1;	/* a poll (Mesa checks fences with 0 / short timeouts, observed csf22: loops 1) */
++			}
++			printf("SWEET CSF: group %u wait for %llu timed out at %llu (extract %#llx insert %#llx blocked %u; loops %u extract changes %u kicks %u)\n",
++			    g->slot, seqno, sh_rd64(sync), sh_rd64(csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE + G_IO_OUT), g->insert,
++			    sh_rd(g->cs_out + CS_OUT_BLOCKED), loops, ex_changes, csf_kicks);
++			if (us >= 1000000) {	/* the full dump (and its 200 ms re-ring) only for real waits, not for polls */
++				csf_dump_stuck(g, sync);
++			}
 +			return -1;
 +		}
-+		delay(10);
++		delay(1000);
 +	}
 +}
 +
