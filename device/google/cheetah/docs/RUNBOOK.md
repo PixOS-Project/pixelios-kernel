@@ -1,7 +1,9 @@
 # Cheetah: reproduce the current state
 
-Short, copy-paste runbook for the state as of 2026-11-05 (kernel reaches the iOS
-UI progress bar with 8 CPUs).
+Short, copy-paste runbook. **State as of 2026-11-22**: full iOS UI, Wi-Fi up (DHCP lease, ARP, ICMP, TCP - see
+`SESSION-2026-11-21.md`), Mali-G710 CSF firmware boots in XNU with `sweetcsf=1` (`GPU-G710-2026-11-21.md`).
+The 2026-11-05 text below still applies where a later section does not override it; the Wi-Fi args and the
+dev-overlay/GPU notes are new.
 
 Everything needed is in git or fetched by a pinned commit:
 
@@ -35,7 +37,36 @@ python3 tools/mkpayload.py "$K" /tmp/cheetah.adt /tmp/xnu.payload --board cheeta
 XNU_UFS=1 tools/pix build cheetah --avb --usb-gadget --boot-xnu /tmp/xnu.payload --out /tmp/img
 ```
 
-The working command line (2026-11-05):
+The working command line (2026-11-22; supersedes the 2026-11-05 one, which is kept below for the boot-only case):
+
+```
+ARGS='debug=0xc serial=3 cpus=8 keepsyms=1 noprogress wdt=-1 wdt_test=no_user_checkin
+ sweetusb=1 ufsdword=1 ufsgs101=1 ufsrw=1 ufsslots=4 rd=ufsroot0
+ unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1
+ nointr_consio=1 sweetfps=1 sweetjetsam_skip=driverkitd
+ sweetenv=backboardd:DYLD_INSERT_LIBRARIES=/usr/lib/sweetprobe.dylib sweetnofbcon=1
+ sweetwlan=26 sweetwlankeep=1 sweetwlantxage=50 sweetwlanflow=32'
+```
+
+The Wi-Fi four are what makes the link carry traffic:
+
+- `sweetwlan=26 sweetwlankeep=1` - L25/L26 join + the kept `en0` (unchanged).
+- `sweetwlantxage=50` - the BCM4389 on this board transmits every posted frame but returns no tx status, so a tx
+  slot is released 50 ms after it was posted (`0424`, `SESSION-2026-11-21.md`). Without it `en0` stops after
+  exactly 16 frames and there is no internet.
+- `sweetwlanflow=32` - the same for the flow ring's read index, which the dongle also never updates: assume it is
+  32 items behind so the ring stays open. Refused without `sweetwlantxage`, on purpose. Both are opt-in; on a
+  board whose dongle does report the acks (bluejay) leave them out.
+
+`mkpayload` then takes the firmware and the DHCP credential blob (`tools/mkwlancred.py --env <file with the
+PIXOS_WIFI2_* keys> --net 2`, blob deleted after the build):
+
+```
+python3 tools/mkpayload.py "$K" /tmp/cheetah.adt /tmp/xnu.payload --board cheetah \
+    --wlanfw <wlanfw-cheetah-s.bin> --wlancred <blob> --cmdline "$ARGS"
+```
+
+Boot-only command line (2026-11-05, no Wi-Fi, no GPU):
 
 ```
 ARGS='debug=0xc serial=3 cpus=8 keepsyms=1 noprogress wdt=-1 wdt_test=no_user_checkin
@@ -99,6 +130,14 @@ backboardd) and finally the iOS UI progress bar.
 - A boot that stops right after a log line: check whether the watchdog was armed, and
   whether the gadget console was on.
 - The panel scrolling is slow: keep `sweetfbquiet` at a small number for normal runs.
+- `sweetmali=1` does nothing on gs201 and can be dropped from any arg list: `sweet_mali_init` is only reached from
+  `sweet_gpu_gs101_init`, which returns before it on this SoC (patch 0425) and without boot-arg `sweetgpu=`
+  (patch 0102). The gs201 GPU is `sweetcsf` (0425/0426).
+- `sweetwdt_stop=<s>` (XNU stops petting the bootloader watchdog after `<s>` seconds) is for **non-interactive**
+  runs: the phone then resets and comes back to Android/recovery, where `adb reboot bootloader` works again
+  without touching the buttons. Never put it in a run the user is supposed to try. On a hard reset with the iOS
+  root mounted read-write (`rootrw=1`, dev overlay) the volume can come back dirty
+  (`hfs_mark_inconsistent`); mount rw only while the overlay is written, then reboot cleanly.
 - The UI stage stays black while backboardd keeps presenting: that is expected today. The
   Mali driver (`0105`) is a stub that returns success without rendering, so a GPU-rendered
   SpringBoard has nothing to show. The boot progress bar still appears because it comes
