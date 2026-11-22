@@ -162,7 +162,7 @@ def main():
     finally:
         try:
             fcntl.ioctl(fd, VIDIOC_STREAMOFF, struct.pack("<I", BUF_TYPE))
-        except OSError:
+        except OSError:   # lint-silent: expected the stream is already off when the camera or the fd went away during the capture (we close fd right after)
             pass
         for _, m in maps:
             m.close()

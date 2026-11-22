@@ -27,7 +27,7 @@ mkdir -p logs; stamp=$(date -u +%Y%m%dT%H%M%SZ); log=logs/cycle-$stamp.log
 echo "cycle $stamp: boot $img, root $root, usb log $log"
 # A capture left over from an earlier run keeps the tty open and the new one records nothing
 # (seen 2026-11-18: cycle 20261118T205452Z had no log). End our own stale captures first.
-pkill -u "$(id -u)" -f 'tools/usb-log.py .*capture' 2>/dev/null && echo "ended a stale usb-log capture" || true
+if pkill -u "$(id -u)" -f 'tools/usb-log.py .*capture' 2>/dev/null; then echo "ended a stale usb-log capture"; fi
 tools/phone-lock run --owner cheetah-cycle --wait 60 -- bash -c "
 set -e
 if [ $flash = 1 ]; then tools/fflash-userdata.sh '$root' --yes-erase-userdata --board cheetah --force --reason '$reason' 2>&1 | grep -E '^(flash stats|flashed|REFUSED)'; else echo 'userdata NOT re-flashed (--no-flash)'; fi
@@ -37,7 +37,7 @@ fastboot -s '$serial' boot '$img' 2>&1 | tail -1
 t0=$(date +%s)
 while :; do
 	el=$(( $(date +%s) - t0 ))
-	state=$(adb -s "$serial" get-state 2>/dev/null || true)
+	state=$(adb -s "$serial" get-state 2>/dev/null) || state=unknown	# no adb answer yet: the phone is still in the bootloader/reboot
 	[ "$state" = recovery ] && break
 	[ $el -ge "$timeout_s" ] && { echo "RESULT: TIMEOUT no recovery after ${el}s (log $log)"; exit 1; }
 	sleep 5
