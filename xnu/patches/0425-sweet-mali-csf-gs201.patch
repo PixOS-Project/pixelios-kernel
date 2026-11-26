@@ -490,10 +490,10 @@ index 00000000..51c64c43
 +void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 new file mode 100644
-index 0000000..bb78fae
+index 0000000..3504df0
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.c
-@@ -0,0 +1,1519 @@
+@@ -0,0 +1,1541 @@
 +/*
 + * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
 + * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
@@ -958,6 +958,10 @@ index 0000000..bb78fae
 +	    rr(G_MCU_STATUS), rr(G_JOB_RAW), rr(G_MMU_RAW), rr(G_RAWSTAT), rr(G_FAULT), rr(A_FSTAT), rr(G_L2_READY), rr(G_SH_READY));
 +}
 +
++static unsigned csf_csg_events, csf_kicks;	/* CSG events serviced, 20 ms kicks (csf_wait) */
++static unsigned csf_host_flushes;	/* d3 diagnostics: host cache flushes and when the last one ran (kick line) */
++static uint64_t csf_host_flush_at;
++
 +static void
 +csf_thread(void *arg, wait_result_t wr)
 +{
@@ -973,7 +977,8 @@ index 0000000..bb78fae
 +		if (ok) {
 +			csf.pings++;
 +			if (csf.pings <= 3 || (csf.pings % 6) == 0) {
-+				printf("SWEET CSF: ping %u acked (fails %u)\n", csf.pings, csf.fails);
++				printf("SWEET CSF: ping %u acked (fails %u; kicks %u, CSG events %u, host flushes %u)\n", csf.pings, csf.fails, csf_kicks,
++				    csf_csg_events, csf_host_flushes);
 +			}
 +		} else {
 +			csf.fails++;
@@ -1026,10 +1031,14 @@ index 0000000..bb78fae
 +}
 +
 +/* GPU cache clean+invalidate (panthor_gpu_flush_caches): clear CLEAN_CACHES_COMPLETED, GPU_CMD, wait for it (100 ms) */
++
 +static int
 +csf_gpu_flush(void)
 +{
 +	int ok;
++
++	csf_host_flushes++;
++	csf_host_flush_at = mach_absolute_time();
 +
 +	(void)csf_w32(G_IRQ_CLEAR, GPU_IRQ_CLEAN_DONE);
 +	(void)csf_w32(G_CMD, GPU_CMD_FLUSH_ALL);
@@ -1269,7 +1278,6 @@ index 0000000..bb78fae
 + * Observed (runs csf14..csf16, 2026-11-21): without it a job after an idle period stopped at its FLUSH_CACHE2 (CSG ack showed
 + * SYNC_UPDATE/IDLE pending, JOB_RAW CSG bit set) until another doorbell.
 + */
-+static unsigned csf_csg_events, csf_kicks;
 +static void
 +csf_service_csgs(void)
 +{
@@ -1432,8 +1440,22 @@ index 0000000..bb78fae
 +		} else if (g->submitted > g->kick_sync && mach_absolute_time() - g->kick_since >= kick_ns) {
 +			(void)csf_w32(G_DOORBELL0 + (g->slot + 1u) * 0x10000u, 1);
 +			if (++csf_kicks <= 4 || (csf_kicks & 255) == 0) {
-+				printf("SWEET CSF: kick %u group %u seq %llu: extract %#llx insert %#llx stalled 20 ms, GLB db req %#x ack %#x\n", csf_kicks,
-+				    g->slot, seqno, ex, g->insert, sh_rd(csf.in + GLB_IN_DOORBELL_REQ), sh_rd(csf.out + GLB_OUT_DOORBELL_ACK));
++				uint64_t fl_ns = 0;
++
++				if (csf_host_flush_at) {
++					absolutetime_to_nanoseconds(mach_absolute_time() - csf_host_flush_at, &fl_ns);
++				}
++				/*
++				 * d3 diagnostics for the FLUSH_CACHE2 stall. GLB evts = (req ^ ack) & GLB_EVT_MASK GENMASK(26, 20): panthor acks
++				 * GLB_IDLE BIT(26) (panthor_sched.c sched_process_idle_event_locked), 0425 never does. GPU_RAW bit 17 =
++				 * CLEAN_CACHES_COMPLETED: csf_gpu_flush clears it after every host flush (a live vmBind), which may race a
++				 * flush the MCU runs for the CS [guess].
++				 */
++				printf("SWEET CSF: kick %u group %u seq %llu: extract %#llx insert %#llx stalled 20 ms, GLB db req %#x ack %#x; GLB req %#x ack %#x "
++				    "evts %#x; GPU_RAW %#x JOB_RAW %#x; host flushes %u, last %llu us ago\n", csf_kicks, g->slot, seqno, ex, g->insert,
++				    sh_rd(csf.in + GLB_IN_DOORBELL_REQ), sh_rd(csf.out + GLB_OUT_DOORBELL_ACK), sh_rd(csf.in + GLB_IN_REQ),
++				    sh_rd(csf.out + GLB_OUT_ACK), (sh_rd(csf.in + GLB_IN_REQ) ^ sh_rd(csf.out + GLB_OUT_ACK)) & 0x07F00000u, rr(G_RAWSTAT),
++				    rr(G_JOB_RAW), csf_host_flushes, fl_ns / 1000);
 +			}
 +			g->kick_since = mach_absolute_time();
 +		}
