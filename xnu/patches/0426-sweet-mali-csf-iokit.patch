@@ -32,10 +32,10 @@ index 7655afc..509a7bd 100644
      "     'IOClass'         = IOPanicPlatform;"
 diff --git a/iokit/Kernel/arm/SweetMaliCSF.cpp b/iokit/Kernel/arm/SweetMaliCSF.cpp
 new file mode 100644
-index 0000000..4f60f16
+index 0000000..86e3a9c
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMaliCSF.cpp
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,547 @@
 +/*
 + * SweetMaliCSF: IOKit service + user client for the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425; boot-arg sweetcsf=3 or 4).
 + * Patch 0426. HARDWARE WRITER behind it (the core), unreviewed: local wip only (AGENTS.md rule 8). Modeled on SweetMali.cpp (patch 0105): same
@@ -529,7 +529,19 @@ index 0000000..4f60f16
 +				break;
 +			}
 +			IOLockUnlock(fLock);	/* waiting must not block the client's other calls */
-+			ret = csf_ioreturn(sweet_csf_wait(g, in[1], in[2]));
++			{
++				uint64_t t0 = mach_absolute_time(), ns;
++				bool real = in[2] >= 1000000;	/* d3 diagnostics: real waits only, Mesa's polls (0 / short) would flood */
++
++				if (real) {
++					IOLog("SWEET CSF uc: wait group %llu seq %llu timeout %llu us enter\n", in[0], in[1], in[2]);
++				}
++				ret = csf_ioreturn(sweet_csf_wait(g, in[1], in[2]));
++				if (real) {
++					absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++					IOLog("SWEET CSF uc: wait group %llu seq %llu -> %#x in %llu us\n", in[0], in[1], ret, ns / 1000);
++				}
++			}
 +			sweet_csf_group_release(g);
 +			return ret == kIOReturnIOError ? kIOReturnTimeout : ret;
 +		}
