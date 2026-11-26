@@ -75,7 +75,8 @@ static void pma_wr(uint32_t val, uint32_t off) { wr(PMA + off, val); }
 
 static void pcs_wr(uint32_t lane, uint32_t off, uint32_t val)
 {
-	SHIM_ASSERT(lane < 2u);	/* the gs201 UFS PHY has two lanes */
+	/* `lane` is the PCS lane select, not an index: TX_LANE_0 + {0,1} or RX_LANE_0 + {0,1} */
+	SHIM_ASSERT((lane & ~(TX_LANE_0 | RX_LANE_0)) < 2u);
 	SHIM_ASSERT((off & 3u) == 0u);
 	unipro_wr(WSTRB | (lane & 0xFFFFu), UNIP_AUX);
 	unipro_wr(val, off);
