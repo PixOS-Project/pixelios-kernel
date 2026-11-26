@@ -490,10 +490,10 @@ index 00000000..51c64c43
 +void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 new file mode 100644
-index 0000000..ea20b8a
+index 0000000..bb78fae
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.c
-@@ -0,0 +1,1510 @@
+@@ -0,0 +1,1519 @@
 +/*
 + * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
 + * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
@@ -1084,6 +1084,7 @@ index 0000000..ea20b8a
 +	int rc = 0;
 +
 +	if ((va | pa | bytes) & 0xFFF || bytes == 0 || va + bytes > (1ull << 48) || va + bytes < va) {
++		printf("SWEET CSF: vm_update AS%u va %#llx bytes %#llx refused (alignment/range)\n", vm->as, va, bytes);
 +		return -1;
 +	}
 +	if (vm->groups) {
@@ -1093,6 +1094,8 @@ index 0000000..ea20b8a
 +		(void)csf_w32(AS_LOCK_HI(vm->as), (uint32_t)(lk >> 32));
 +		(void)csf_w32(AS_CMDR(vm->as), AS_CMD_LOCK);
 +		if (!wait_for(AS_STATR(vm->as), 0, 1, 0, 100000)) {
++			printf("SWEET CSF: vm_update AS%u va %#llx bytes %#llx: LOCK %#llx not done in 100 ms (STATR %#x)\n", vm->as, va, bytes, lk,
++			    rr(AS_STATR(vm->as)));
 +			return -1;
 +		}
 +	}
@@ -1100,13 +1103,19 @@ index 0000000..ea20b8a
 +		uint64_t p = pa4k ? pa4k[o / FW_PG] : (pa ? pa + o : 0);
 +
 +		rc = (p & 0xFFF) ? -1 : vm_set_pte(vm, va + o, p ? fw_pte(flags, p) : 0);
++		if (rc != 0) {	/* d3 diagnostics: which page and why (table pool or an unaligned physical address) */
++			printf("SWEET CSF: vm_update AS%u va %#llx bytes %#llx: page %llu pa %#llx failed (table pages %u of %u)\n", vm->as, va, bytes,
++			    o / FW_PG, p, vm->pages, CORE_VM_PAGES);
++		}
 +	}
 +	if (vm->groups) {
 +		if (csf_gpu_flush() != 0) {
++			printf("SWEET CSF: vm_update AS%u va %#llx: cache flush not done in 100 ms (GPU_RAW %#x)\n", vm->as, va, rr(G_RAWSTAT));
 +			rc = -1;
 +		}
 +		(void)csf_w32(AS_CMDR(vm->as), AS_CMD_UNLOCK);
 +		if (!wait_for(AS_STATR(vm->as), 0, 1, 0, 100000)) {
++			printf("SWEET CSF: vm_update AS%u va %#llx: UNLOCK not done in 100 ms (STATR %#x)\n", vm->as, va, rr(AS_STATR(vm->as)));
 +			rc = -1;
 +		}
 +	}

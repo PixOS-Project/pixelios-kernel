@@ -32,10 +32,10 @@ index 7655afc..509a7bd 100644
      "     'IOClass'         = IOPanicPlatform;"
 diff --git a/iokit/Kernel/arm/SweetMaliCSF.cpp b/iokit/Kernel/arm/SweetMaliCSF.cpp
 new file mode 100644
-index 0000000..3f06616
+index 0000000..4f60f16
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMaliCSF.cpp
-@@ -0,0 +1,496 @@
+@@ -0,0 +1,535 @@
 +/*
 + * SweetMaliCSF: IOKit service + user client for the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425; boot-arg sweetcsf=3 or 4).
 + * Patch 0426. HARDWARE WRITER behind it (the core), unreviewed: local wip only (AGENTS.md rule 8). Modeled on SweetMali.cpp (patch 0105): same
@@ -52,12 +52,15 @@ index 0000000..3f06616
 + *   7 submit       in: group id, stream GPU VA, stream bytes   out: seqno   (the stream must lie inside a binding of this client)
 + *   8 wait         in: group id, seqno, timeout us
 + *   9 boCacheSync  in: handle                        (CPU clean+invalidate; the GPU maps everything non-cacheable, the CPU side is cacheable)
++ *  10 log          struct in: text, 1..255 bytes     (d3 diagnostics: the userland emulation's trace through IOLog; /dev/console writes of
++ *                                                     a launchd job were dropped when its buffer was full, run 2026-11-26)
 + */
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +#include <IOKit/IOService.h>
 +#include <IOKit/IOUserClient.h>
 +#include <IOKit/IOKitKeys.h>
 +#include <IOKit/IOLib.h>
++#include <kern/clock.h>
 +#include <IOKit/IOLocks.h>
 +#include <IOKit/IOBufferMemoryDescriptor.h>
 +#include <sys/errno.h>
@@ -360,6 +363,7 @@ index 0000000..3f06616
 +{
 +	IOReturn ret = kIOReturnNotFound;
 +
++	IOLog("SWEET CSF uc: map bo %u enter\n", (unsigned)type);	/* d3 diagnostics: the test hung around a BO map */
 +	IOLockLock(fLock);
 +	if (type >= 1 && type <= CSF_MAX_BOS && fBo[type - 1].md != NULL) {
 +		fBo[type - 1].md->retain();
@@ -368,6 +372,7 @@ index 0000000..3f06616
 +		ret = kIOReturnSuccess;
 +	}
 +	IOLockUnlock(fLock);
++	IOLog("SWEET CSF uc: map bo %u -> %#x\n", (unsigned)type, ret);
 +	return ret;
 +}
 +
@@ -404,14 +409,21 @@ index 0000000..3f06616
 +				ret = kIOReturnNoResources;
 +				break;
 +			}
++			/* d3 diagnostics: a 10 MB boNew took 35 s (run 2026-11-26); time each step */
++			uint64_t t[5], us[4];
++
++			t[0] = mach_absolute_time();
 +			IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 +			    kIODirectionInOut | kIOMemoryKernelUserShared, len, page_size);
++			t[1] = mach_absolute_time();
 +			if (md == NULL || md->prepare() != kIOReturnSuccess) {
 +				OSSafeReleaseNULL(md);
 +				ret = kIOReturnNoMemory;
 +				break;
 +			}
++			t[2] = mach_absolute_time();
 +			bzero(md->getBytesNoCopy(), len);
++			t[3] = mach_absolute_time();
 +			for (uint64_t o = 0; o < len; o += page_size) {
 +				IOByteCount seg = 0;
 +				addr64_t p = md->getPhysicalSegment((IOByteCount)o, &seg, kIOMemoryMapperNone);
@@ -420,9 +432,17 @@ index 0000000..3f06616
 +					flush_dcache64(p, (unsigned)page_size, TRUE);
 +				}
 +			}
++			t[4] = mach_absolute_time();
++			for (unsigned k = 0; k < 4; k++) {
++				absolutetime_to_nanoseconds(t[k + 1] - t[k], &us[k]);
++				us[k] /= 1000;
++			}
++			IOLog("SWEET CSF uc: boNew len %#llx: alloc %llu us, prepare %llu us, bzero %llu us, flush %llu us\n", len, us[0], us[1], us[2],
++			    us[3]);
 +			fBo[slot].md = md;
 +			fBo[slot].len = len;
 +			fWired += len;
++			IOLog("SWEET CSF uc: boNew %u len %#llx (wired %#llx)\n", slot + 1, len, fWired);
 +			args->scalarOutput[0] = slot + 1;
 +			args->scalarOutput[1] = len;
 +			args->scalarOutputCount = 2;
@@ -437,7 +457,12 @@ index 0000000..3f06616
 +		break;
 +	case 3:
 +		if (nin == 5) {
++			uint64_t t0 = mach_absolute_time(), ns;
++
++			IOLog("SWEET CSF uc: vmBind bo %llu off %#llx va %#llx size %#llx flags %#llx enter\n", in[0], in[1], in[2], in[3], in[4]);
 +			ret = vmBind(in[0], in[1], in[2], in[3], (uint32_t)in[4]);
++			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++			IOLog("SWEET CSF uc: vmBind va %#llx -> %#x in %llu us\n", in[2], ret, ns / 1000);
 +		}
 +		break;
 +	case 4:
@@ -521,6 +546,20 @@ index 0000000..3f06616
 +					flush_dcache64(p, (unsigned)page_size, TRUE);
 +				}
 +			}
++			ret = kIOReturnSuccess;
++		}
++		break;
++	case 10:
++		if (args->structureInput != NULL && args->structureInputSize >= 1 && args->structureInputSize <= 255) {
++			char line[256];
++			uint32_t n = args->structureInputSize;
++
++			memcpy(line, args->structureInput, n);
++			while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\0')) {
++				n--;
++			}
++			line[n] = '\0';
++			IOLog("SWEET CSF ul: %s\n", line);
 +			ret = kIOReturnSuccess;
 +		}
 +		break;
