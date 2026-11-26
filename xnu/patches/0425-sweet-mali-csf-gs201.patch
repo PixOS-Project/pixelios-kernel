@@ -490,10 +490,10 @@ index 00000000..51c64c43
 +void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 new file mode 100644
-index 0000000..dd31339
+index 0000000..ea20b8a
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.c
-@@ -0,0 +1,1417 @@
+@@ -0,0 +1,1510 @@
 +/*
 + * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
 + * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
@@ -664,6 +664,7 @@ index 0000000..dd31339
 +	uint64_t insert, submitted;
 +	vm_offset_t csg_in, csg_out, cs_in, cs_out;
 +	uint64_t kick_sync, kick_since;	/* stall timer kept across csf_wait calls (Mesa polls with 0 / short timeouts) */
++	uint32_t waiters;		/* threads inside csf_wait on this group (csf.lock); destroy waits for 0 (review 1, M1) */
 +};
 +static struct csf_vm csf_vms[CORE_VMS];
 +static struct csf_group csf_groups[CORE_GROUPS];
@@ -1009,7 +1010,7 @@ index 0000000..dd31339
 +	csf_state("undone");
 +}
 +
-+/* ---------------- core API (stage d1): VMs, groups, submit, wait. Every call takes csf.lock except wait's polling. ---------------- */
++/* ---------------- core API (stage d1): VMs, groups, submit, wait. Every call takes csf.lock; wait takes it per poll iteration. ---------------- */
 +
 +static void
 +sh_wr64(vm_offset_t va, uint64_t v)
@@ -1212,6 +1213,7 @@ index 0000000..dd31339
 +	g->submitted = 0;
 +	g->kick_sync = 0;
 +	g->kick_since = 0;
++	g->waiters = 0;
 +	g->used = 1;
 +	vm->groups++;
 +	/* CS 0 */
@@ -1328,7 +1330,8 @@ index 0000000..dd31339
 + * panthor_fw_csg_output_iface: status_cmd_ptr 0x40, status_wait 0x48, status_req_resource 0x4C, status_wait_sync_ptr 0x50,
 + * status_wait_sync_value 0x58, status_scoreboards 0x5C, status_blocked_reason 0x60, status_wait_sync_value_hi 0x64;
 + * CSG status_endpoint_current 0x10, status_endpoint_req 0x14, status_state 0x18, resource_dep 0x1C), then one more ring of the
-+ * queue doorbell (the same write as csf_submit) and 200 ms of polling, to tell a missed doorbell from a stuck stream.
++ * queue doorbell (the same write as csf_submit, under csf.lock) and 200 ms of polling, to tell a missed doorbell from a stuck stream.
++ * Not read-only: dump + one re-ring (review 1, L5).
 + */
 +#define CS_OUT_REQ_RESOURCE	0x4Cu
 +#define CS_OUT_SYNC_PTR		0x50u
@@ -1357,7 +1360,9 @@ index 0000000..dd31339
 +	    sh_rd64(blk + G_RING + ((pos + 40) & (CORE_RING_BYTES - 1))));
 +	csf_state("stuck");
 +	printf("SWEET CSF: stuck GPU_IRQ_MASK %#x JOB_IRQ_MASK %#x MMU_IRQ_MASK %#x kicks %u\n", rr(0x028u), rr(0x1008u), rr(0x2008u), csf_kicks);
++	lck_mtx_lock(csf.lock);
 +	(void)csf_w32(G_DOORBELL0 + (g->slot + 1u) * 0x10000u, 1);
++	lck_mtx_unlock(csf.lock);
 +	for (int i = 0; i < 20; i++) {
 +		delay(10000);
 +	}
@@ -1365,7 +1370,13 @@ index 0000000..dd31339
 +	    g->slot, sh_rd64(sync), sh_rd64(blk + G_IO_OUT), sh_rd64(g->cs_out + CS_OUT_CMD_PTR), sh_rd(g->cs_out + CS_OUT_BLOCKED), csf_csg_events, csf_kicks);
 +}
 +
-+/* 0 = the queue's sync object reached seqno; -1 = CS fault/fatal (printed) or timeout */
++/*
++ * 0 = the queue's sync object reached seqno; -1 = CS fault/fatal (printed) or timeout. Called WITHOUT csf.lock: the poll loop must
++ * not block the ping thread or other clients for up to 10 s, so every hardware write in it (CSG event servicing, which does a
++ * read-modify-write of GLB_IN_DOORBELL_REQ in csf_ring_csg, and the kick) and the shared stall timer run under csf.lock per
++ * iteration (review 1, S1: unlocked, that RMW raced csf_submit / the ping thread and could drop a CSG doorbell). The caller holds
++ * a waiter reference (g->waiters) so the group cannot be destroyed or reused under the loop (review 1, M1).
++ */
 +static int
 +csf_wait(struct csf_group *g, uint64_t seqno, uint64_t us)
 +{
@@ -1377,10 +1388,12 @@ index 0000000..dd31339
 +	unsigned loops = 0, ex_changes = 0;
 +
 +	nanoseconds_to_absolutetime(20 * NSEC_PER_MSEC, &kick_ns);
++	lck_mtx_lock(csf.lock);
 +	if (g->kick_since == 0 || sh_rd64(sync) != g->kick_sync) {
 +		g->kick_sync = sh_rd64(sync);
 +		g->kick_since = mach_absolute_time();
 +	}
++	lck_mtx_unlock(csf.lock);
 +
 +	clock_interval_to_deadline((uint32_t)us, NSEC_PER_USEC, &end);
 +	for (;;) {
@@ -1389,6 +1402,7 @@ index 0000000..dd31339
 +		if (sh_rd64(sync) >= seqno) {
 +			return 0;
 +		}
++		lck_mtx_lock(csf.lock);
 +		csf_service_csgs();
 +		/*
 +		 * Kick: the awaited sync object has not moved for 20 ms -> ring
@@ -1414,6 +1428,7 @@ index 0000000..dd31339
 +			}
 +			g->kick_since = mach_absolute_time();
 +		}
++		lck_mtx_unlock(csf.lock);
 +		if ((sh_rd(g->cs_in + CS_IN_REQ) ^ sh_rd(g->cs_out + CS_OUT_ACK)) & (CS_FAULT_BIT | CS_FATAL_BIT)) {
 +			printf("SWEET CSF: group %u CS fault %#x fatal %#x fault_info %#llx fatal_info %#llx cmd_ptr %#llx AS%u fstat %#x faddr %#x\n", g->slot,
 +			    sh_rd(g->cs_out + CS_OUT_FAULT), sh_rd(g->cs_out + CS_OUT_FATAL), sh_rd64(g->cs_out + CS_OUT_FAULT_INFO), sh_rd64(g->cs_out + CS_OUT_FATAL_INFO),
@@ -1435,6 +1450,50 @@ index 0000000..dd31339
 +		}
 +		delay(1000);
 +	}
++}
++
++/* waiter references (review 1, M1); 0 = held. csf.lock NOT held by the caller. */
++static int
++csf_group_hold(struct csf_group *g)
++{
++	int rc = EINVAL;
++
++	lck_mtx_lock(csf.lock);
++	if (g->used) {
++		g->waiters++;
++		rc = 0;
++	}
++	lck_mtx_unlock(csf.lock);
++	return rc;
++}
++
++static void
++csf_group_release(struct csf_group *g)
++{
++	lck_mtx_lock(csf.lock);
++	if (g->waiters != 0) {
++		g->waiters--;
++	}
++	lck_mtx_unlock(csf.lock);
++}
++
++/*
++ * Called with csf.lock held. Waits (dropping the lock) until no thread is inside csf_wait on g; a wait is capped at 10 s
++ * (sweet_csf_wait) plus the 200 ms stuck dump, so 12 s bounds it. 0 = no waiters left, -1 = still waited on (the group stays live, printed).
++ */
++static int
++csf_group_quiesce(struct csf_group *g)
++{
++	for (unsigned ms = 0; g->waiters != 0 && ms < 12000u; ms++) {
++		lck_mtx_unlock(csf.lock);
++		delay(1000);
++		lck_mtx_lock(csf.lock);
++	}
++	if (g->waiters != 0) {
++		printf("SWEET CSF: group %u still has %u waiters after 12 s, not destroyed\n", g->slot, g->waiters);
++		return -1;
++	}
++	return 0;
 +}
 +
 +static void
@@ -1498,7 +1557,11 @@ index 0000000..dd31339
 +		lck_mtx_lock(csf.lock);
 +		sq = csf_submit(g, 0x200000, CS_STREAM_WORDS * 8);
 +		lck_mtx_unlock(csf.lock);
-+		rc = (sq == 0 || csf_wait(g, sq, 1000000) != 0) ? -1 : 0;
++		rc = (sq == 0 || csf_group_hold(g) != 0) ? -1 : 0;
++		if (rc == 0) {
++			rc = csf_wait(g, sq, 1000000) != 0 ? -1 : 0;
++			csf_group_release(g);
++		}
 +		printf("SWEET CSF: core self-test job %u seqno %llu: %s, value %#x (want %#x)\n", k + 1, sq, rc ? "FAILED" : "done",
 +		    sh_rd(t + (k == 2 ? 2 * FW_PG : 0)), vals[k]);
 +		if (rc == 0 && sh_rd(t + (k == 2 ? 2 * FW_PG : 0)) != vals[k]) {
@@ -1625,11 +1688,13 @@ index 0000000..dd31339
 +{
 +	struct csf_group *g = p;
 +
-+	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS || !g->used) {
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS) {
 +		return;
 +	}
 +	lck_mtx_lock(csf.lock);
-+	csf_group_destroy(g);
++	if (g->used && csf_group_quiesce(g) == 0 && g->used) {
++		csf_group_destroy(g);
++	}
 +	lck_mtx_unlock(csf.lock);
 +}
 +
@@ -1651,17 +1716,45 @@ index 0000000..dd31339
 +}
 +
 +int
-+sweet_csf_wait(void *p, uint64_t seqno, uint64_t us)
++sweet_csf_group_hold(void *p)
 +{
 +	struct csf_group *g = p;
 +
-+	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS || !g->used || seqno == 0 || seqno > g->submitted) {
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS) {
++		return EINVAL;
++	}
++	return csf_group_hold(g);
++}
++
++void
++sweet_csf_group_release(void *p)
++{
++	struct csf_group *g = p;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS) {
++		return;
++	}
++	csf_group_release(g);
++}
++
++int
++sweet_csf_wait(void *p, uint64_t seqno, uint64_t us)
++{
++	struct csf_group *g = p;
++	int rc;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS || seqno == 0) {
 +		return EINVAL;
 +	}
 +	if (us > 10ull * 1000 * 1000) {
 +		us = 10ull * 1000 * 1000;
 +	}
-+	return csf_wait(g, seqno, us) ? EIO : 0;
++	if (csf_group_hold(g) != 0) {
++		return EINVAL;
++	}
++	rc = seqno > g->submitted ? EINVAL : (csf_wait(g, seqno, us) ? EIO : 0);
++	csf_group_release(g);
++	return rc;
 +}
 +
 +/* sweetcsf=2: the stage-(d0) self-test (shim/gpufw.c cs_test, same order and values); 0 = the GPU stored CS_MAGIC and the group terminated */
@@ -1913,14 +2006,14 @@ index 0000000..dd31339
 +}
 diff --git a/bsd/dev/sweet_mali_csf.h b/bsd/dev/sweet_mali_csf.h
 new file mode 100644
-index 0000000..cb3a81d
+index 0000000..89e7fb9
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.h
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,42 @@
 +/*
 + * sweet_mali_csf.h - exported API of the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425) for the IOKit user client
 + * (iokit/Kernel/arm/SweetMaliCSF.cpp, patch 0426). HARDWARE WRITER behind it, unreviewed, local wip only (AGENTS.md rule 8).
-+ * All functions return 0 or an errno; they serialize on the core's lock except sweet_csf_wait (polls). GPU pages are 4 KiB; the kernel
++ * All functions return 0 or an errno; they serialize on the core's lock (sweet_csf_wait per poll iteration). GPU pages are 4 KiB; the kernel
 + * page (16 KiB) is split by the caller into four physical 4 KiB addresses.
 + */
 +#ifndef SWEET_MALI_CSF_H
@@ -1953,6 +2046,8 @@ index 0000000..cb3a81d
 +void sweet_csf_group_destroy(void *grp);
 +int sweet_csf_submit(void *grp, uint64_t stream_va, uint32_t bytes, uint64_t *seqno);
 +int sweet_csf_wait(void *grp, uint64_t seqno, uint64_t timeout_us);
++int sweet_csf_group_hold(void *grp);	/* waiter reference: sweet_csf_group_destroy waits until it is released */
++void sweet_csf_group_release(void *grp);
 +#ifdef __cplusplus
 +}
 +#endif

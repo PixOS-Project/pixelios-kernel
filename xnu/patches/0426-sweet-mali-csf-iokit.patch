@@ -32,10 +32,10 @@ index 7655afc..509a7bd 100644
      "     'IOClass'         = IOPanicPlatform;"
 diff --git a/iokit/Kernel/arm/SweetMaliCSF.cpp b/iokit/Kernel/arm/SweetMaliCSF.cpp
 new file mode 100644
-index 0000000..b2b29b3
+index 0000000..3f06616
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMaliCSF.cpp
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,496 @@
 +/*
 + * SweetMaliCSF: IOKit service + user client for the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425; boot-arg sweetcsf=3 or 4).
 + * Patch 0426. HARDWARE WRITER behind it (the core), unreviewed: local wip only (AGENTS.md rule 8). Modeled on SweetMali.cpp (patch 0105): same
@@ -495,8 +495,17 @@ index 0000000..b2b29b3
 +		if (nin == 3 && in[0] >= 1 && in[0] <= CSF_MAX_GROUPS && fGrp[in[0] - 1] != NULL) {
 +			void *g = fGrp[in[0] - 1];
 +
++			/*
++			 * Take the core's waiter reference while fLock still pins fGrp[] (review 1, M1): a groupDestroy on another
++			 * thread then waits in the core until this wait returns, and the slot cannot be handed to another client.
++			 */
++			ret = csf_ioreturn(sweet_csf_group_hold(g));
++			if (ret != kIOReturnSuccess) {
++				break;
++			}
 +			IOLockUnlock(fLock);	/* waiting must not block the client's other calls */
 +			ret = csf_ioreturn(sweet_csf_wait(g, in[1], in[2]));
++			sweet_csf_group_release(g);
 +			return ret == kIOReturnIOError ? kIOReturnTimeout : ret;
 +		}
 +		break;
