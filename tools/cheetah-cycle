@@ -19,6 +19,11 @@ reason=""
 while [ $# -gt 0 ]; do case "$1" in --timeout) shift; timeout_s=${1:?} ;; --no-flash) flash=0 ;; --reason) shift; reason=${1:?} ;; *) echo "unknown arg $1" >&2; exit 2 ;; esac; shift; done
 [ $flash = 0 ] || { [ ${#reason} -ge 10 ] && [[ $reason != *[\'\"]* ]]; } || { echo "REFUSED: a flash needs --reason \"WHY THE ROOT CHANGED\" (>= 10 chars, no quotes), or pass --no-flash" >&2; exit 2; }
 [ -f "$img" ] && [ -f "$root" ] || { echo "REFUSED: missing $img or $root" >&2; exit 2; }
+# The image must be able to come back on its own (2026-11-26: three runs were built without WDT_ARMED, the CL0 watchdog was
+# disabled by the shim, sweetwdt_stop had nothing to stop and the phone stayed in iOS until a human held Power+VolDown).
+# Marker strings: the shim's WDT_ARMED-only console line (shim/shim.c) and the boot-arg in the payload's command line.
+grep -q -a 'left armed (WDT_ARMED build)' "$img" || { echo "REFUSED: $img is not a WDT_ARMED shim (build with WDT_ARMED=1 tools/pix build ...); the phone would not come back by itself" >&2; exit 2; }
+grep -q -a 'sweetwdt_stop=[1-9]' "$img" || { echo "REFUSED: $img has no sweetwdt_stop=N in its command line; the kernel would pet the watchdog forever" >&2; exit 2; }
 serial=$(fastboot devices | awk 'NR==1 {print $1}')
 [ -n "$serial" ] || { echo "REFUSED: no phone in fastboot" >&2; exit 1; }
 prod=$(timeout 15 fastboot -s "$serial" getvar product 2>&1 | sed -n 's/^product: *//p' | head -1)

@@ -37,6 +37,13 @@ python3 tools/mkpayload.py "$K" /tmp/cheetah.adt /tmp/xnu.payload --board cheeta
 XNU_UFS=1 tools/pix build cheetah --avb --usb-gadget --boot-xnu /tmp/xnu.payload --out /tmp/img
 ```
 
+For an unattended `tools/cheetah-cycle` run, build with `WDT_ARMED=1` and put `sweetwdt_stop=N` (300 for a probe,
+~1500 for the first boot after a userdata flash) on the command line: the shim then leaves ABL's CL0 watchdog
+running, XNU pets it (0408) until N seconds, and the reset brings the phone back to Android/fastboot. Without
+`WDT_ARMED` the shim disables the watchdog, `SWEET WDT KEEPALIVE: not armed` appears and the phone stays in iOS
+until someone holds Power+VolDown (three runs on 2026-11-26). `tools/cheetah-cycle` refuses such an image.
+The warning in section 4 is about interactive `fastboot boot` without `sweetwdt_stop`, where nothing pets the watchdog.
+
 The working command line (2026-11-22; supersedes the 2026-11-05 one, which is kept below for the boot-only case):
 
 ```

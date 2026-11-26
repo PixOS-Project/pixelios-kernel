@@ -32,10 +32,10 @@ index 7655afc..509a7bd 100644
      "     'IOClass'         = IOPanicPlatform;"
 diff --git a/iokit/Kernel/arm/SweetMaliCSF.cpp b/iokit/Kernel/arm/SweetMaliCSF.cpp
 new file mode 100644
-index 0000000..86e3a9c
+index 0000000..7a9b9f6
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMaliCSF.cpp
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,600 @@
 +/*
 + * SweetMaliCSF: IOKit service + user client for the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425; boot-arg sweetcsf=3 or 4).
 + * Patch 0426. HARDWARE WRITER behind it (the core), unreviewed: local wip only (AGENTS.md rule 8). Modeled on SweetMali.cpp (patch 0105): same
@@ -115,6 +115,8 @@ index 0000000..86e3a9c
 +	OSDeclareDefaultStructors(SweetMaliCSFUserClient);
 +
 +	IOLock *fLock;
++	volatile int fHolder;		/* d3 diagnostics: who holds fLock (selector, 100 + bo = map, 200 close, 201 free; -1 none) */
++	volatile uint64_t fHolderSince;
 +	void *fVm;
 +	void *fGrp[CSF_MAX_GROUPS];
 +	uint64_t fLastSeq[CSF_MAX_GROUPS];
@@ -128,6 +130,8 @@ index 0000000..86e3a9c
 +	void drain(void);
 +	void teardown(void);
 +	bool covered(uint64_t va, uint64_t size);
++	void lk(int who);
++	void ulk(void);
 +
 +public:
 +	bool initWithTask(task_t owningTask, void *securityID, UInt32 type) APPLE_KEXT_OVERRIDE;
@@ -169,6 +173,8 @@ index 0000000..86e3a9c
 +		}
 +	}
 +	fLock = IOLockAlloc();
++	fHolder = -1;
++	fHolderSince = 0;
 +	fBo = (struct csf_uc_bo *)IOMallocZeroData(sizeof(struct csf_uc_bo) * CSF_MAX_BOS);
 +	fBind = (struct csf_uc_bind *)IOMallocZeroData(sizeof(struct csf_uc_bind) * CSF_MAX_BINDS);
 +	fVm = NULL;
@@ -230,9 +236,9 @@ index 0000000..86e3a9c
 +IOReturn
 +SweetMaliCSFUserClient::clientClose(void)
 +{
-+	IOLockLock(fLock);
++	lk(200);
 +	teardown();
-+	IOLockUnlock(fLock);
++	ulk();
 +	terminate();
 +	return kIOReturnSuccess;
 +}
@@ -241,9 +247,9 @@ index 0000000..86e3a9c
 +SweetMaliCSFUserClient::free()
 +{
 +	if (fLock != NULL) {
-+		IOLockLock(fLock);
++		lk(201);
 +		teardown();
-+		IOLockUnlock(fLock);
++		ulk();
 +		IOLockFree(fLock);
 +		fLock = NULL;
 +	}
@@ -256,6 +262,53 @@ index 0000000..86e3a9c
 +		fBind = NULL;
 +	}
 +	IOUserClient::free();
++}
++
++/*
++ * fLock with a holder record (d3 diagnostics, run 2026-11-26: after the compute job stalled, no further call reached the wait,
++ * the log selector or the BO map; [guess] fLock was never released). A waiter that cannot get the lock for 2 s logs who holds it
++ * and since when, then every 10 s; a holder that kept it for more than 2 s logs that on release.
++ */
++static uint64_t
++csf_uc_ms(uint64_t since)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(mach_absolute_time() - since, &ns);
++	return ns / 1000000;
++}
++
++void
++SweetMaliCSFUserClient::lk(int who)
++{
++	uint64_t t0 = mach_absolute_time(), next = 2000;
++
++	while (!IOLockTryLock(fLock)) {
++		uint64_t ms = csf_uc_ms(t0);
++
++		if (ms >= next) {
++			IOLog("SWEET CSF uc: fLock: %d waits %llu ms, held by %d for %llu ms\n", who, ms, fHolder, csf_uc_ms(fHolderSince));
++			next = ms + 10000;
++		}
++		IOSleep(1);
++	}
++	if (next > 2000) {
++		IOLog("SWEET CSF uc: fLock: %d got it after %llu ms\n", who, csf_uc_ms(t0));
++	}
++	fHolder = who;
++	fHolderSince = mach_absolute_time();
++}
++
++void
++SweetMaliCSFUserClient::ulk(void)
++{
++	uint64_t ms = csf_uc_ms(fHolderSince);
++
++	if (ms > 2000) {
++		IOLog("SWEET CSF uc: fLock: %d held it for %llu ms\n", fHolder, ms);
++	}
++	fHolder = -1;
++	IOLockUnlock(fLock);
 +}
 +
 +bool
@@ -364,14 +417,14 @@ index 0000000..86e3a9c
 +	IOReturn ret = kIOReturnNotFound;
 +
 +	IOLog("SWEET CSF uc: map bo %u enter\n", (unsigned)type);	/* d3 diagnostics: the test hung around a BO map */
-+	IOLockLock(fLock);
++	lk(100 + (int)type);
 +	if (type >= 1 && type <= CSF_MAX_BOS && fBo[type - 1].md != NULL) {
 +		fBo[type - 1].md->retain();
 +		*memory = fBo[type - 1].md;
 +		*options = 0;
 +		ret = kIOReturnSuccess;
 +	}
-+	IOLockUnlock(fLock);
++	ulk();
 +	IOLog("SWEET CSF uc: map bo %u -> %#x\n", (unsigned)type, ret);
 +	return ret;
 +}
@@ -387,7 +440,7 @@ index 0000000..86e3a9c
 +	if (!sweet_csf_ready()) {
 +		return kIOReturnNotReady;
 +	}
-+	IOLockLock(fLock);
++	lk((int)selector);
 +	switch (selector) {
 +	case 0:
 +		if (args->structureOutput != NULL && args->structureOutputSize == sizeof(struct sweet_csf_info)) {
@@ -528,7 +581,7 @@ index 0000000..86e3a9c
 +			if (ret != kIOReturnSuccess) {
 +				break;
 +			}
-+			IOLockUnlock(fLock);	/* waiting must not block the client's other calls */
++			ulk();	/* waiting must not block the client's other calls */
 +			{
 +				uint64_t t0 = mach_absolute_time(), ns;
 +				bool real = in[2] >= 1000000;	/* d3 diagnostics: real waits only, Mesa's polls (0 / short) would flood */
@@ -579,7 +632,7 @@ index 0000000..86e3a9c
 +		IOLog("SWEET GAP: mali-csf externalMethod selector %u not handled (0x%x)\n", selector, ret);
 +		break;
 +	}
-+	IOLockUnlock(fLock);
++	ulk();
 +	return ret;
 +}
 +#endif
