@@ -490,10 +490,10 @@ index 00000000..51c64c43
 +void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 new file mode 100644
-index 0000000..3504df0
+index 0000000..b7d606e
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.c
-@@ -0,0 +1,1541 @@
+@@ -0,0 +1,1585 @@
 +/*
 + * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
 + * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
@@ -630,6 +630,7 @@ index 0000000..3504df0
 +#define MCU_DISABLE	0u
 +#define MCU_ST_HALT	2u
 +#define JOB_GLOBAL_IF	(1u << 31)
++#define JOB_INT_GLOBAL	(1u << 31)	/* JOB_INT_GLOBAL_IF (panthor_fw_regs.h:20) */
 +#define G_JOB_CLEAR	0x1004u		/* JOB_INT_BASE 0x1000 + INT_CLEAR 4 (same layout as G_IRQ_CLEAR; panthor_job_irq_handler) */
 +#define CSG_IN_CS_IRQ_ACK	0x0Cu	/* panthor_fw.h struct panthor_fw_csg_input_iface: req, ack_irq_mask, doorbell_req, cs_irq_ack */
 +#define CSG_OUT_CS_IRQ_REQ	0x0Cu	/* struct panthor_fw_csg_output_iface: ack, reserved1, doorbell_ack, cs_irq_req */
@@ -700,7 +701,7 @@ index 0000000..3504df0
 +	case G_DOORBELL0: return v == 1u;
 +	case G_CMD: return v == GPU_CMD_FLUSH_ALL;
 +	case G_IRQ_CLEAR: return v == GPU_IRQ_CLEAN_DONE;
-+	case G_JOB_CLEAR: return v != 0u && (v & ~0xFFu) == 0u;	/* CSG 0..7 interrupt bits only (csf_service_csgs) */
++	case G_JOB_CLEAR: return v != 0u && (v & ~(0xFFu | JOB_INT_GLOBAL)) == 0u;	/* CSG 0..7 + global bit 31 (csf_service_csgs) */
 +	default: break;
 +	}
 +	/* queue doorbells 1..8 (one per group slot, panthor sched.c:1026-1027) */
@@ -958,6 +959,7 @@ index 0000000..3504df0
 +	    rr(G_MCU_STATUS), rr(G_JOB_RAW), rr(G_MMU_RAW), rr(G_RAWSTAT), rr(G_FAULT), rr(A_FSTAT), rr(G_L2_READY), rr(G_SH_READY));
 +}
 +
++static unsigned csf_glb_idle_acks;	/* GLB_IDLE events acknowledged (csf_service_csgs) */
 +static unsigned csf_csg_events, csf_kicks;	/* CSG events serviced, 20 ms kicks (csf_wait) */
 +static unsigned csf_host_flushes;	/* d3 diagnostics: host cache flushes and when the last one ran (kick line) */
 +static uint64_t csf_host_flush_at;
@@ -977,8 +979,8 @@ index 0000000..3504df0
 +		if (ok) {
 +			csf.pings++;
 +			if (csf.pings <= 3 || (csf.pings % 6) == 0) {
-+				printf("SWEET CSF: ping %u acked (fails %u; kicks %u, CSG events %u, host flushes %u)\n", csf.pings, csf.fails, csf_kicks,
-+				    csf_csg_events, csf_host_flushes);
++				printf("SWEET CSF: ping %u acked (fails %u; kicks %u, CSG events %u, GLB idle acks %u, host flushes %u)\n", csf.pings,
++				    csf.fails, csf_kicks, csf_csg_events, csf_glb_idle_acks, csf_host_flushes);
 +			}
 +		} else {
 +			csf.fails++;
@@ -1274,19 +1276,31 @@ index 0000000..3504df0
 + * Polled form of panthor's CSG interrupt path (panthor_job_irq_handler -> panthor_sched_report_fw_events ->
 + * sched_process_csg_irq_locked): clear the CSG bits of JOB_INT, set cs_irq_ack = cs_irq_req, acknowledge the CSG events
 + * SYNC_UPDATE / IDLE / PROGRESS_TIMER (panthor_fw_update_reqs: req takes ack's value in those bits) and ring the CSG doorbell.
-+ * CS FAULT/FATAL are left unacknowledged so csf_wait still sees them; the global bit (31) is left to the ping logic.
++ * CS FAULT/FATAL are left unacknowledged so csf_wait still sees them.
 + * Observed (runs csf14..csf16, 2026-11-21): without it a job after an idle period stopped at its FLUSH_CACHE2 (CSG ack showed
 + * SYNC_UPDATE/IDLE pending, JOB_RAW CSG bit set) until another doorbell.
++ * Global bit 31 (JOB_INT_GLOBAL_IF, panthor_fw_regs.h): cleared, and the GLB_IDLE event acknowledged the way panthor does
++ * (panthor_sched.c sched_process_global_irq_locked / sched_process_idle_event_locked: req takes ack's GLB_IDLE bit; no doorbell).
++ * Until 2026-11-26 0425 left both alone: the idle event stayed pending forever and the raw bit stayed set (stuck dumps
++ * JOB_RAW=0x80000001). Caller holds csf.lock (csf_wait, csf_svc_thread).
 + */
 +static void
 +csf_service_csgs(void)
 +{
-+	uint32_t raw = rr(G_JOB_RAW) & 0xFFu;
++	uint32_t raw = rr(G_JOB_RAW) & (0xFFu | JOB_INT_GLOBAL);
 +
 +	if (raw == 0) {
 +		return;
 +	}
 +	(void)csf_w32(G_JOB_CLEAR, raw);
++	if (raw & JOB_INT_GLOBAL) {
++		uint32_t req = sh_rd(csf.in + GLB_IN_REQ), ack = sh_rd(csf.out + GLB_OUT_ACK);
++
++		if ((req ^ ack) & GLB_IDLE) {
++			sh_wr(csf.in + GLB_IN_REQ, (req & ~GLB_IDLE) | (ack & GLB_IDLE));
++			csf_glb_idle_acks++;
++		}
++	}
 +	for (unsigned i = 0; i < CORE_GROUPS; i++) {
 +		struct csf_group *g = &csf_groups[i];
 +		uint32_t req, ack;
@@ -1789,6 +1803,32 @@ index 0000000..3504df0
 +}
 +
 +/* sweetcsf=2: the stage-(d0) self-test (shim/gpufw.c cs_test, same order and values); 0 = the GPU stored CS_MAGIC and the group terminated */
++/*
++ * Polled stand-in for panthor's JOB IRQ (panthor_fw.c: the "job" interrupt -> panthor_sched_report_fw_events): service CSG and
++ * global events every 1 ms while any group exists, not only while a client sits in csf_wait. Until 2026-11-26 events were
++ * serviced only inside csf_wait, so an event raised between Mesa's fence polls waited for the next poll [guess: that delay is
++ * one candidate for the FLUSH_CACHE2 stall, the other the unacknowledged GLB_IDLE].
++ */
++static void
++csf_svc_thread(void *arg, wait_result_t wr)
++{
++	(void)arg;
++	(void)wr;
++	for (;;) {
++		int any = 0;
++
++		delay(1000);
++		lck_mtx_lock(csf.lock);
++		for (unsigned i = 0; i < CORE_GROUPS; i++) {
++			any |= csf_groups[i].used;
++		}
++		if (any) {
++			csf_service_csgs();
++		}
++		lck_mtx_unlock(csf.lock);
++	}
++}
++
 +static void
 +csf_ring_csg0(void)
 +{
@@ -2033,6 +2073,10 @@ index 0000000..3504df0
 +		thread_deallocate(th);
 +	} else {
 +		printf("SWEET CSF: GAP: no ping thread\n");
++	}
++	if (csf.core && kernel_thread_start(csf_svc_thread, NULL, &th) == KERN_SUCCESS) {
++		thread_deallocate(th);
++		printf("SWEET CSF: event service thread every 1 ms while a group exists\n");
 +	}
 +}
 diff --git a/bsd/dev/sweet_mali_csf.h b/bsd/dev/sweet_mali_csf.h
