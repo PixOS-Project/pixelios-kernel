@@ -1,12 +1,12 @@
 Cheetah (2026-11-28): read-only witness of the messages sent to launchd (boot-arg sweetipcl=1). Patch 0436 showed launchd re-arming one
 EVFILT_MACHPORT knote (ident 0x1c07, EV_DISPATCH) ~6600 times per second while idle (cycle-20261127T225631Z.log), with no user process
 using CPU. ipc_kmsg_send now counts every message whose destination port sits in launchd's IPC space (raw pointer compare, no lock) by
-(sender pid, msgh_id, MACH64_SEND_KERNEL) and prints the 8 busiest rows every 5 s (`SWEET IPCL`). Reads only.
+(sender pid, msgh_id, MACH64_SEND_KERNEL) and prints the 8 busiest rows every 5 s (`SWEET IPCL`). Boot-arg sweetipcldump=PID also prints the printable strings of the first 4 messages PID sends to launchd (sweetipcldumpid=ID: only that msgh_id, sweetipcldumpskip=N: after the first N). Reads only.
 
 diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
 --- a/osfmk/ipc/ipc_kmsg.c
 +++ b/osfmk/ipc/ipc_kmsg.c
-@@ -2873,6 +2873,97 @@
+@@ -2873,6 +2873,147 @@
   */
  extern void sweet_ipcw_send(ipc_kmsg_t kmsg);   /* osfmk/kern/exception.c, patch 0262 */
  
@@ -29,8 +29,46 @@ diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
 +static uint64_t sipcl_last;
 +static LCK_SPIN_DECLARE(sipcl_lock, &reply_port_telemetry_lock_grp);
 +
++/* boot-arg sweetipcldump=PID: the printable runs (>= 4 chars) of the first 4 messages that PID sends to launchd, so the service it asks for is named. Reads the kmsg body only. */
++static int sipcl_dump_pid = -2, sipcl_dump_id = -1, sipcl_dumped;
++static uint32_t sipcl_dump_skip, sipcl_dump_seen;
 +static void
-+sweet_ipcl_send(ipc_port_t port, const mach_msg_header_t *hdr, mach_msg_option64_t option64)
++sweet_ipcl_dump(ipc_kmsg_t kmsg, const mach_msg_header_t *hdr, int pid)
++{
++	const uint8_t *b;
++	uint32_t len, off, desc = 0;
++	bool complex = (hdr->msgh_bits & MACH_MSGH_BITS_COMPLEX) != 0;
++	char out[180];
++	int o = 0, run = 0;
++
++	if (complex) {
++		desc = ((const mach_msg_base_t *)(const void *)hdr)->body.msgh_descriptor_count;
++	}
++	b = (const uint8_t *)ikm_udata(kmsg, desc, complex);
++	off = (uint32_t)((uintptr_t)b - (uintptr_t)hdr);
++	len = ikm_is_linear(kmsg) ? (hdr->msgh_size > off ? hdr->msgh_size - off : 0) : kmsg->ikm_udata_size;
++	if (len > 768) {
++		len = 768;
++	}
++	printf("SWEET IPCL: dump pid %d msgh_id %d size %u body %u complex %d desc %u\n", pid, hdr->msgh_id, hdr->msgh_size, len, (int)complex, desc);
++	for (uint32_t i = 0; i < len && b != NULL; i++) {
++		char c = (char)b[i];
++		if (c >= 0x20 && c < 0x7f) {
++			if (o < (int)sizeof(out) - 2) out[o++] = c;
++			run++;
++		} else {
++			if (run > 0 && run < 4) { o -= run < o ? run : o; }
++			else if (run >= 4 && o < (int)sizeof(out) - 2) out[o++] = '|';
++			run = 0;
++		}
++	}
++	if (run > 0 && run < 4) { o -= run < o ? run : o; }
++	out[o] = 0;
++	printf("SWEET IPCL: dump strings [%s]\n", out);
++}
++
++static void
++sweet_ipcl_send(ipc_kmsg_t kmsg, ipc_port_t port, const mach_msg_header_t *hdr, mach_msg_option64_t option64)
 +{
 +	if (sipcl_on == 0) {
 +		return;
@@ -53,6 +91,18 @@ diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
 +	}
 +	int pid = task_pid(current_task()), kern = (option64 & MACH64_SEND_KERNEL) != 0, id = hdr->msgh_id, i, fr = -1, done = 0;
 +	uint64_t now = mach_absolute_time(), ns;
++
++	if (sipcl_dump_pid == -2) {
++		int v = -1;
++		sipcl_dump_pid = PE_parse_boot_argn("sweetipcldump", &v, sizeof(v)) ? v : -1;
++		v = -1;
++		sipcl_dump_id = PE_parse_boot_argn("sweetipcldumpid", &v, sizeof(v)) ? v : -1;      /* only this msgh_id (-1 = any) */
++		(void)PE_parse_boot_argn("sweetipcldumpskip", &sipcl_dump_skip, sizeof(sipcl_dump_skip));     /* skip the first N matching messages (the flood, not the boot lookups) */
++	}
++	if (pid == sipcl_dump_pid && (sipcl_dump_id == -1 || id == sipcl_dump_id) && sipcl_dump_seen++ >= sipcl_dump_skip && sipcl_dumped < 4) {
++		sipcl_dumped++;
++		sweet_ipcl_dump(kmsg, hdr, pid);
++	}
 +
 +	lck_spin_lock(&sipcl_lock);
 +	sipcl_total++;
@@ -104,12 +154,12 @@ diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
  mach_msg_return_t
  ipc_kmsg_send(
  	ipc_kmsg_t              kmsg,
-@@ -2916,6 +3007,9 @@
+@@ -2916,6 +3057,9 @@
  
  	port = hdr->msgh_remote_port;
  	assert(IP_VALID(port));
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
-+	sweet_ipcl_send(port, hdr, option64);   /* patch 0438, no lock held */
++	sweet_ipcl_send(kmsg, port, hdr, option64);   /* patch 0438, no lock held */
 +#endif
  	ip_mq_lock(port);
  
