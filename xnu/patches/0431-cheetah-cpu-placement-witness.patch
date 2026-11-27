@@ -1,0 +1,178 @@
+Cheetah (2026-11-27): CPU placement witness for the UI stutter study (boot-arg sweetcpuplace=1, opt-in). Runs f20/f21 showed
+~25 ms of backboardd time per animated frame (half Mesa CPU overhead per draw, half outside GL) and long waits outside GL during app
+launches (SESSION-2026-11-26.md). The boot clock probe puts cpu 0-3 (A55) at ~1.2 GHz, cpu 4-5 (A78) ~1.8 GHz and cpu 6-7 (X1)
+~2.0 GHz. Question: where do backboardd and SpringBoard run while CA animates? A kernel thread samples every processor's
+active_thread every 2 ms (lock-free, task pointers only compared) and prints one `SWEET CPUPLACE` row per 2 s with per-cpu percentages
+idle / backboardd / SpringBoard / kernel / other. Reads only, no register access, no hardware write.
+Unreviewed: local wip only.
+
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1690,3 +1690,40 @@
+ 
+ 	return ret;
+ }
++
++/*
++ * SWEET CPUPLACE (patch 0431, bsd/dev/sweet_cputop.c, boot-arg sweetcpuplace=1, cheetah stutter study 2026-11-27): one sample of what every processor
++ * runs right now. For each processor in processor_list (osfmk/kern/processor.c, linked once at init, never removed) with cpu_id < max:
++ * out[cpu_id] = 0 idle (active_thread is its idle_thread or NULL), 1 + i when the running thread's task equals tasks[i] (i < ntasks),
++ * 254 kernel_task, 255 any other task. active_thread and the thread's read-only task field (get_threadtask: thread_ro, RO zone) are read without
++ * locks: a sample can be one context switch stale. Task pointers are only compared, never dereferenced. Reads only, no printf.
++ * Returns the number of processors sampled.
++ */
++int sweet_cpuplace_sample(task_t *tasks, int ntasks, uint8_t *out, int max);
++
++int
++sweet_cpuplace_sample(task_t *tasks, int ntasks, uint8_t *out, int max)
++{
++	int n = 0;
++	for (processor_t p = processor_list; p != PROCESSOR_NULL; p = p->processor_list) {
++		int id = p->cpu_id;
++		if (id < 0 || id >= max) {
++			continue;
++		}
++		thread_t th = os_atomic_load(&p->active_thread, relaxed);
++		uint8_t v = 0;
++		if (th != THREAD_NULL && th != p->idle_thread) {
++			task_t t = get_threadtask(th);
++			v = (t == kernel_task) ? 254 : 255;
++			for (int i = 0; i < ntasks && i < 253; i++) {
++				if (tasks[i] != TASK_NULL && tasks[i] == t) {
++					v = (uint8_t)(1 + i);
++					break;
++				}
++			}
++		}
++		out[id] = v;
++		n++;
++	}
++	return n;
++}
+diff --git a/bsd/dev/sweet_cputop.c b/bsd/dev/sweet_cputop.c
+--- a/bsd/dev/sweet_cputop.c
++++ b/bsd/dev/sweet_cputop.c
+@@ -37,6 +37,7 @@
+ #include <kern/task.h>
+ #include <kern/thread.h>
+ #include <kern/clock.h>
++#include <kern/sched_prim.h>   /* patch 0431: assert_wait_timeout, thread_block */
+ #include <mach/mach_time.h>
+ #include <mach/task_info.h>
+ #include <mach/thread_info.h>
+@@ -46,6 +47,7 @@
+ extern int hz;
+ extern kern_return_t task_info(task_t, task_flavor_t, task_info_t, mach_msg_type_number_t *);   /* osfmk/kern/task.c, as bsd/dev/sweet_cpustat.c */
+ extern int sweet_cputop_task(task_t task, uint64_t *out, char *names, int namesz, int max, int *total);   /* osfmk/kern/exception.c (this patch) */
++void sweet_cpuplace_start(void);   /* patch 0431, below */
+ #endif /* !SWEET_CPUTOP_HOST */
+ void sweet_cputop_start(void);
+ 
+@@ -322,6 +324,7 @@
+ 	} else if (per == 0 && perf) {
+ 		printf("SWEET CPUTOP: off (sweetcputop=0 under sweetperf=%d)\n", perf);
+ 	}
++	sweet_cpuplace_start();         /* patch 0431: independent of sweetcputop (boot-arg sweetcpuplace=1) */
+ 	if (per == 0) {
+ 		return;
+ 	}
+@@ -338,4 +341,98 @@
+ 		printf("SWEET CPUTOP GAP: unavailable (kernel_thread_start failed)\n");
+ 	}
+ }
++
++/*
++ * SWEET CPUPLACE (patch 0431, cheetah stutter study 2026-11-27). Question: do backboardd's and SpringBoard's threads run on the A55 cores (cpu 0-3,
++ * ~1.2 GHz by the boot clock probe) or on the A78 / X1 cores (cpu 4-5 ~1.8 GHz, 6-7 ~2.0 GHz) while CA animates? Boot-arg sweetcpuplace=1 (off when absent).
++ * A kernel thread samples every processor every 2 ms (sweet_cpuplace_sample, osfmk/kern/exception.c: lock-free read of active_thread and its task)
++ * and every 2 s prints one row
++ *   SWEET CPUPLACE: t_ms T n N | cC i I b B s S k K o O | ...      (per cpu: percent of the N samples idle / backboardd / SpringBoard / kernel / other)
++ * Process tasks are looked up by name once per window with proc_iterate (a proc reference per callout, as ct_proc); their task pointers are only compared.
++ * A window in which every cpu was > 95 % idle prints nothing. At most CP_CAP rows per boot. Reads only, no register access.
++ */
++extern int sweet_cpuplace_sample(task_t *tasks, int ntasks, uint8_t *out, int max);
++#define CP_NCPU 8
++#define CP_CAP  400
++static task_t cp_task[2];
++
++static int
++cp_find(proc_t p, __unused void *arg)
++{
++	char name[MAXCOMLEN + 1];
++	proc_name(proc_pid(p), name, sizeof(name));
++	if (strncmp(name, "backboardd", sizeof(name)) == 0) {
++		cp_task[0] = proc_task(p);
++	} else if (strncmp(name, "SpringBoard", sizeof(name)) == 0) {
++		cp_task[1] = proc_task(p);
++	}
++	return PROC_RETURNED;
++}
++
++static void
++sweet_cpuplace_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	static int ev;
++	static uint32_t cnt[CP_NCPU][5];
++	uint32_t lines = 0;
++	thread_set_thread_name(current_thread(), "sweet_cpuplace");
++	for (;;) {
++		cp_task[0] = cp_task[1] = TASK_NULL;
++		proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, cp_find, NULL, NULL, NULL);
++		bzero(cnt, sizeof(cnt));
++		uint32_t n = 0;
++		uint64_t end = mach_absolute_time(), iv;
++		nanoseconds_to_absolutetime(2000ull * NSEC_PER_MSEC, &iv);
++		end += iv;
++		while (mach_absolute_time() < end) {
++			uint8_t s[CP_NCPU];
++			bzero(s, sizeof(s));
++			(void)sweet_cpuplace_sample(cp_task, 2, s, CP_NCPU);
++			for (int c = 0; c < CP_NCPU; c++) {
++				int k = s[c] == 0 ? 0 : s[c] == 1 ? 1 : s[c] == 2 ? 2 : s[c] == 254 ? 3 : 4;
++				cnt[c][k]++;
++			}
++			n++;
++			assert_wait_timeout((event_t)&ev, THREAD_UNINT, 2, 1000 * NSEC_PER_USEC);
++			(void)thread_block(THREAD_CONTINUE_NULL);
++		}
++		if (!n || lines >= CP_CAP) {
++			continue;
++		}
++		int busy = 0;
++		for (int c = 0; c < CP_NCPU; c++) {
++			busy |= cnt[c][0] * 100 < n * 95;
++		}
++		if (!busy) {
++			continue;
++		}
++		char row[360];
++		uint64_t ns;
++		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++		int pos = snprintf(row, sizeof(row), "SWEET CPUPLACE: t_ms %llu n %u", ns / NSEC_PER_MSEC, n);
++		for (int c = 0; c < CP_NCPU && pos > 0 && pos < (int)sizeof(row); c++) {
++			pos += snprintf(row + pos, sizeof(row) - pos, " | c%d i %u b %u s %u k %u o %u", c,
++			    cnt[c][0] * 100 / n, cnt[c][1] * 100 / n, cnt[c][2] * 100 / n, cnt[c][3] * 100 / n, cnt[c][4] * 100 / n);
++		}
++		printf("%s\n", row);
++		lines++;
++	}
++}
++
++void sweet_cpuplace_start(void);
++void
++sweet_cpuplace_start(void)
++{
++	int on = 0;
++	thread_t thread;
++	if (!PE_parse_boot_argn("sweetcpuplace", &on, sizeof(on)) || on == 0) {
++		return;
++	}
++	if (kernel_thread_start(sweet_cpuplace_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++		printf("SWEET CPUPLACE: on, every cpu sampled every 2 ms, one row per 2 s (patch 0431, reads only)\n");
++	} else {
++		printf("SWEET CPUPLACE GAP: unavailable (kernel_thread_start failed)\n");
++	}
++}
+ #endif /* !SWEET_CPUTOP_HOST */
