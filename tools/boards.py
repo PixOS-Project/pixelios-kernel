@@ -351,11 +351,13 @@ def _acpm_s11_check(a, soc="GS101"):
 # (l. 8718), G3DL2 0xb040006 (l. 8738); OBSERVED fvmap type == index for dom 0..6 (logs/cycle-20261127T122000Z.log). The ceilings are the upper bound of what a
 # DVFS201_REQ image may ask, at or below the DT maxima: exynos-acme CL0 1803000 (l. 2494-2503), CL1 2348000 (l. 2474-2483), CL2 2850000 (l. 2514-2523), GPU
 # gpu_dvfs_max_freq 900000 (l. 8735). They are the first trial the user agreed to on 2026-11-27 (G3D 400000 / G3DL2 470000, CPUCL1 1836000, CPUCL2 2048000;
-# CPUCL0 kept at its init row 1197000); raising one means changing this pin, its citation and the soc.json ceiling together. MIF / INT are never requested
-# on gs201 (acpm_gpudom.h class 3); their ceilings only have to be a row.
+# CPUCL0 kept at its init row 1197000); raising one means changing this pin, its citation and the soc.json ceiling together. MIF may be asked for its table
+# TOP row only (_ACPM_DVFS201_MIF_TOP, the gs101 --mif-clk rule; user OK 2026-11-27 after FREQ_GET showed MIF at its lowest row 421000, run 20261127T123303Z);
+# INT is never requested (acpm_gpudom.h class 3).
 _ACPM_DVFS201_CH = 1
 _ACPM_DVFS201_CEIL = {"CPUCL0": 1197000, "CPUCL1": 1836000, "CPUCL2": 2048000, "G3D": 400000, "G3DL2": 470000}
 _ACPM_DVFS201_DT_MAX = {"CPUCL0": 1803000, "CPUCL1": 2348000, "CPUCL2": 2850000, "G3D": 900000, "G3DL2": 900000}
+_ACPM_DVFS201_MIF_TOP = 3172000   # OBSERVED fvmap dom 0 lv 0 on cheetah (logs/cycle-20261127T122000Z.log), = soc.json MIF ceiling = row 0
 
 
 def _acpm_dvfs201_check(a):
@@ -380,6 +382,8 @@ def _acpm_dvfs201_check(a):
                                  f"or above the DT maximum {_ACPM_DVFS201_DT_MAX[d['name']]}")
         if d["name"] == "INT" and d["ceiling_khz"] != r[-1]:
             raise ValueError(f"acpm.dvfs INT: ceiling_khz {d['ceiling_khz']} must be the LOWEST row {r[-1]} (never requested)")
+        if d["name"] == "MIF" and (d["ceiling_khz"] != _ACPM_DVFS201_MIF_TOP or r[0] != _ACPM_DVFS201_MIF_TOP):
+            raise ValueError(f"acpm.dvfs MIF: ceiling_khz {d['ceiling_khz']} and row 0 {r[0]} are pinned to {_ACPM_DVFS201_MIF_TOP} (the only MIF rate DVFS201_REQ may ask)")
 
 
 def dvfs201_requests(board, text):
@@ -396,14 +400,16 @@ def dvfs201_requests(board, text):
         if item.count(":") != 1:
             raise ValueError(f"DVFS201_REQ item {item!r}: want NAME:KHZ")
         name, khz = item.split(":")
-        if name not in _ACPM_DVFS201_CEIL:
-            raise ValueError(f"DVFS201_REQ {name!r}: only {list(_ACPM_DVFS201_CEIL)} may be requested (never MIF/INT)")
+        if name not in _ACPM_DVFS201_CEIL and name != "MIF":
+            raise ValueError(f"DVFS201_REQ {name!r}: only {list(_ACPM_DVFS201_CEIL) + ['MIF']} may be requested (never INT)")
         if name in seen:
             raise ValueError(f"DVFS201_REQ {name}: named twice")
         seen.add(name)
         if not khz.isascii() or not khz.isdigit() or str(int(khz)) != khz:
             raise ValueError(f"DVFS201_REQ {name}:{khz!r}: not a plain decimal kHz number")
         k, d = int(khz), doms[name]
+        if name == "MIF" and k != _ACPM_DVFS201_MIF_TOP:
+            raise ValueError(f"DVFS201_REQ MIF:{k}: MIF may be asked for its table top row {_ACPM_DVFS201_MIF_TOP} only")
         if k not in d["rates_khz"] or k > d["ceiling_khz"]:
             raise ValueError(f"DVFS201_REQ {name}:{k}: not an observed fvmap row at or below the ceiling {d['ceiling_khz']} (rows {d['rates_khz']})")
         out.append(f"{d['idx']}:{k}")
@@ -563,6 +569,8 @@ def _acpm_macros(v, soc="GS101"):
         out.append("#define ACPM_DVFS_CEILS " + ", ".join(str(d["ceiling_khz"]) for d in doms))
         out.append("#define ACPM_DVFS_NRS " + ", ".join(str(len(d["rates_khz"])) for d in doms))
         out.append("#define ACPM_DVFS_ROWS " + ", ".join("{ " + ", ".join(str(x) for x in d["rates_khz"]) + " }" for d in doms))
+        n("DVFS201_MIF_IDX", _ACPM_DVFS_DOMS["MIF"])
+        n("DVFS201_MIF_TOP_KHZ", _ACPM_DVFS201_MIF_TOP)
     elif "dvfs" in a:
         _acpm_dvfs_check(a)
         doms = a["dvfs"]["domains"]

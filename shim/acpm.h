@@ -199,7 +199,7 @@ int acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace 
 #endif
 #ifdef DVFS201_WRITE
 /* build.sh DVFS201_REQ (gs201 only, shim/dvfs201.c): FREQ_REQ of ONE CPU-cluster or GPU (G3D / G3DL2) domain at an observed fvmap row at or below the soc.json
- * ceiling; MIF / INT and every other rate are refused before anything is sent (acpm_gpudom.h class 3, acpm.c dvfs_rate_ok). Pre-read first; a domain already at
+ * ceiling, or MIF at its table top row only; INT and every other rate are refused before anything is sent (acpm_gpudom.h class 3, acpm.c dvfs_rate_ok). Pre-read first; a domain already at
  * khz is ACPM_E_ON (nothing asked). */
 int acpm_dvfs_set201(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t);
 #endif

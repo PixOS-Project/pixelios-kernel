@@ -57,8 +57,13 @@ _Static_assert(ACPM_DVFS_MIF_LEVEL_OK(MIF_CLK_LEVEL_KHZ), "MIF_CLK_LEVEL_KHZ mus
  * or the --mif-clk-level row), 3 = the gs201 client acpm_dvfs_set201 (dvfs201.c): a CPU cluster or G3D / G3DL2, never MIF / INT). */
 static inline int dvfs_cls_ok(uint32_t dom, uint32_t khz, int cls)
 {
-	if (cls == 3)
+	if (cls == 3) {	/* gs201: CPU / GPU domains; of the memory path only MIF at its table top row (the gs101 --mif-clk rule); INT never */
+#ifdef ACPM_DVFS201_MIF_IDX
+		if (dvfs_is_mem(dom))
+			return SOC_GS201 && dom == ACPM_DVFS201_MIF_IDX && khz == ACPM_DVFS201_MIF_TOP_KHZ;
+#endif
 		return SOC_GS201 && !dvfs_is_mem(dom);
+	}
 	if (cls < 0 || cls > 2 || dvfs_is_gpu(dom) != (cls == 1) || dvfs_is_mem(dom) != (cls == 2))
 		return 0;
 #ifdef ACPM_DVFS_MIF_IDX
