@@ -75,3 +75,31 @@ Plan: (1) gs201 address table for the backend, generated from soc.json, with hos
 (2) cheetah firmware pin + chip id once measured; (3) independent review; (4) read-only XNU witness of CMU_APM / gpa3 / gpp16 / UART18;
 (5) human-present run with the stack on; (6) root without the bluetoothd drop (userdata flash, human); (7) log run: bluetoothd on
 Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. Open: REG_ON state across a watchdog reset.
+
+## Measurements 2026-11-27 (autonomous boot runs, log only)
+
+- Run w30 (`cycle-20261127T155156Z.log`): today's kernel (GPU stack, DVFS, 0428) with the Wi-Fi command line of RUNBOOK.md: join,
+  host 4-way, DHCP lease (`configd en0 add address 192.168.0.x`); no regression from the GPU work.
+- Run w31 (`cycle-20261127T160530Z.log`, patch 0429 `sweetwlanidx=1`, read-only): the DMA index arrays every 10 s while traffic ran
+  (tx 0 -> 1353 frames, lease 192.168.0.x). Excerpt:
+
+  ```
+  idx tx=540  flow host rd/wr 62/30 txcpl host rd 3 | h2dW 24 833 30 .. h2dR 23 833 2 .. d2hW 8 3 580 0 d2hR 8 3 580 0
+  idx tx=1353 flow host rd/wr 43/11 txcpl host rd 3 | h2dW 126 768 11 .. h2dR 126 768 2 .. d2hW 46 3 526 0 d2hR 46 3 526 0
+  ```
+
+  - H2D slot 0 (control) and slot 1 (rxpost): the dongle's read index follows the host's write index. [observed]
+  - H2D slot 2 (the flow ring, flowid 2 / ring 5): host write index moves (wraps at 64), the dongle's read index stays **2** for the
+    whole run although every frame is transmitted. [observed]
+  - D2H slot 1 (tx completion ring 3): the dongle's write index stays **3** (one status per boot); slots 0 and 2 (control, rx) move.
+    [observed]
+  - Host read cursors equal the dongle's write indices (d2hR = d2hW), so H3 (our index updates not reaching the chip) is **ruled out**
+    for the completion side. [observed]
+  - So the dongle consumes the flow ring but reports neither its read index nor tx completions: it behaves as if it held every packet
+    after transmit (H1), or uses a reporting path the host did not negotiate. [guess]
+- Checked against bcmdhd (refs/wlan-l7, bcm4389 android-gs-bluejay-5.10-android13): our host_cap 0x10823407 = API 7 | HOSTRDY |
+  DS_NO_OOB_DW | DS_INBAND_DW | EXTENDED_TRAP_DATA | UR_FW_NO_TRAP | EDL_RING (no IDMA, no IFRM, no TXSTATUS_METADATA, no
+  PKT_TXSTATUS) [include_bcmpcie.h:440-466]. The H2D_D11_TX_STATUS flags2 bit only switches DHD's packet logging
+  [dhd_pcie.c:15403-15415, dhd_msgbuf.c:8046] and is the same on bluejay, whose dongle does report statuses.
+- Next (needs review before running): compare the bluejay and cheetah shared-area flags / ring_info words side by side (read-only, both
+  boards), then candidate firmware-side switches (`ampdu_tx 0`, a txpost flag) as reviewed one-step experiments.
