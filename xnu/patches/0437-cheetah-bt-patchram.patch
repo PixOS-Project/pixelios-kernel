@@ -1,0 +1,57 @@
+Cheetah (2026-11-27): patchram download of cheetah's own BCM.hcd on gs201 (sweetbtpatchram=1, explicit on gs201). The firmware never enters
+git: it is embedded only in a local stack built with tools/bcm-hcd-stack --hcd <cheetah-fw>/firmware/brcm/BCM.hcd --sha256 c42039b3...
+On gs201 the image must have that sha256 (else refused, as patch 0435); the bluejay pins (chip id 0xaa, stock build 203 / rev 0x20cb) are
+logged instead of enforced, and the launch counts as patched when the controller leaves build 0 / rev 0x2000. gs101 unchanged.
+Unreviewed: the user waived the review for now (2026-11-27); local wip only.
+
+diff --git a/bsd/dev/sweet_bt_uart.c b/bsd/dev/sweet_bt_uart.c
+--- a/bsd/dev/sweet_bt_uart.c
++++ b/bsd/dev/sweet_bt_uart.c
+@@ -1431,6 +1431,7 @@
+ #define SBU_HCD_STOCK_BUILD     203u    /* the stock BP31 BCM.hcd [obs golden vendor snoop: 0xfc79 build 203, 0x1001 rev word 0x20cb] */
+ #define SBU_HCD_STOCK_REV       0x20cbu
+ #define SBU_HCD_STOCK_SHA256    "450f8c66f76b96da65c83f5d380922f55e1e4a4e661cd61b0109c53249e0d8d1"
++#define SBU_HCD_CHEETAH_SHA256  "c42039b351c9254a475a9eab8f090a2564901dd0aaca44c7412908ecd6929ff4"     /* patch 0437: cheetah-fw firmware/brcm/BCM.hcd (a hash, not firmware): 3061 0xfc4c writes + one 0xfc4e launch */
+ 
+ /* The record stream is [op lo, op hi, plen, plen bytes]*: only 0xfc4c writes, one 0xfc4e launch (4 bytes) as the last record, and the lengths add up to the file size. */
+ static int
+@@ -1509,7 +1510,7 @@
+ 		return EPROTO;
+ 	}
+ 	printf("BT PROBE: patchram before: chip id=0x%02x build=%u (rev word %02x %02x)\n", rp[0], rp[4] | (rp[5] << 8), rp[4], rp[5]);
+-	if (rp[0] != 0xaa) {
++	if (rp[0] != 0xaa && !sbu_a.g201) {      /* patch 0437: on gs201 the chip id is logged above, not pinned (cheetah's BCM.hcd is the vendor image for this phone) */
+ 		SBU_GAP(SG_OTHER, "patchram: chip id 0x%02x is not 0xaa, BCM.hcd is selected for 0xaa only; refused, nothing downloaded", rp[0]);
+ 		return EINVAL;
+ 	}
+@@ -1595,8 +1596,8 @@
+ 	unsigned nwrite, nlaunch, build, rev;
+ 	int fast = 0, v = 0, e;
+ 
+-	if (sbu_a.g201) {       /* patch 0435: the embedded image is bluejay's stock BCM.hcd; cheetah's (sha256 c42039b3...) is not embedded yet */
+-		SBU_GAP(SG_OTHER, "sweetbtpatchram refused on gs201: no cheetah BCM.hcd embedded; the controller runs its ROM");
++	if (sbu_a.g201 && (sweet_bt_hcd_len == 0 || strcmp(sweet_bt_hcd_sha256, SBU_HCD_CHEETAH_SHA256) != 0)) {   /* patch 0435/0437: on gs201 only cheetah's own BCM.hcd */
++		SBU_GAP(SG_OTHER, "sweetbtpatchram refused on gs201: the embedded image is not cheetah's BCM.hcd (sha256 %s); the controller runs its ROM", sweet_bt_hcd_len ? sweet_bt_hcd_sha256 : "none");
+ 		return SBU_PR_REFUSED;
+ 	}
+ 	if (sweet_bt_hcd_len == 0) {
+@@ -1612,7 +1613,7 @@
+ 	}
+ 	printf("BT PROBE: patchram start (sweetbtpatchram=1, patch 0218): image %zu bytes, %u write records (%zu payload bytes) + %u launch, sha256=%s stock=%s, download baud %s\n",
+ 	    sweet_bt_hcd_len, nwrite, wbytes, nlaunch, sweet_bt_hcd_sha256, strcmp(sweet_bt_hcd_sha256, SBU_HCD_STOCK_SHA256) == 0 ? "yes" : "no", fast ? "4000000 (sweetbtpatchrambaud=1)" : "115200 (default; the HAL's 4 Mbaud step is off)");
+-	if (strcmp(sweet_bt_hcd_sha256, SBU_HCD_STOCK_SHA256) != 0) {      /* review T-60ed F3: tools/bcm-hcd-stack enforces the stock hash by default; a build that overrode it is loud here and still has to reach build 203 / rev 0x20cb below */
++	if (!sbu_a.g201 && strcmp(sweet_bt_hcd_sha256, SBU_HCD_STOCK_SHA256) != 0) {      /* review T-60ed F3: tools/bcm-hcd-stack enforces the stock hash by default; a build that overrode it is loud here and still has to reach build 203 / rev 0x20cb below */
+ 		SBU_GAP(SG_OTHER, "patchram: the embedded image sha256 %s is not the stock BCM.hcd (%s); continuing, the launch is only accepted at build %u rev 0x%04x", sweet_bt_hcd_sha256, SBU_HCD_STOCK_SHA256, SBU_HCD_STOCK_BUILD, SBU_HCD_STOCK_REV);
+ 	}
+ 	e = sbu_pr_prepare(fast != 0);
+@@ -1657,7 +1658,9 @@
+ 		SBU_GAP(SG_OTHER, "patchram: the controller still reports build %u rev 0x%04x after the launch: the download did not take effect", build, rev);
+ 		return EIO;
+ 	}
+-	if (build != SBU_HCD_STOCK_BUILD || rev != SBU_HCD_STOCK_REV) {      /* review T-60ed F5: anything but the stock image's own answer is not "patched" (this also covers 0xfc79 build and 0x1001 rev disagreeing) */
++	if (sbu_a.g201) {       /* patch 0437: cheetah's image has no recorded build/rev answer yet; build != 0 and rev != 0x2000 (checked above) is taken as patched, the values are logged */
++		printf("BT PROBE: patchram gs201: cheetah image launched, controller build %u rev 0x%04x (first record of these values)\n", build, rev);
++	} else if (build != SBU_HCD_STOCK_BUILD || rev != SBU_HCD_STOCK_REV) {      /* review T-60ed F5: anything but the stock image's own answer is not "patched" (this also covers 0xfc79 build and 0x1001 rev disagreeing) */
+ 		SBU_GAP(SG_OTHER, "patchram: the controller reports build %u rev 0x%04x after the launch, the stock image gives build %u rev 0x%04x; not accepted as patched", build, rev, SBU_HCD_STOCK_BUILD, SBU_HCD_STOCK_REV);
+ 		return EIO;
+ 	}
