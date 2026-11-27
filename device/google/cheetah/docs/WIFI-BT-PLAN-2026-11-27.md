@@ -103,3 +103,14 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
   [dhd_pcie.c:15403-15415, dhd_msgbuf.c:8046] and is the same on bluejay, whose dongle does report statuses.
 - Next (needs review before running): compare the bluejay and cheetah shared-area flags / ring_info words side by side (read-only, both
   boards), then candidate firmware-side switches (`ampdu_tx 0`, a txpost flag) as reviewed one-step experiments.
+
+## Settings join: card caps test (w32, 2026-11-27 night, user present)
+
+- Patch 0433 (`sweetwlancaps=1|2`): Get 12 answers WPA2-PSK capability bits with the numbers of itlwm `apple80211_var.h:545-566`
+  (TKIP 1, AES_CCM 3, PMGT 6, SHSLOT 9, SHPREAMBLE 10, TKIPMIC 12, WPA1 13, WPA2 14, WPA 15, WME 17). Mode 1 = bitmap at byte 0 of the
+  13-byte buffer (RE-A L6 layout), mode 2 = u32 version + bitmap (itlwm layout).
+- w32 (`cycle-20261127T220758Z.log`, Wi-Fi command line + `sweetwlancaps=1`): the user tapped another network in Settings and entered a
+  password; for the first time wifid sent **Set 22 (DISASSOCIATE, len 8)** and **Set 20 (ASSOCIATE, len 592)**; both were refused by the
+  kept radio (`WIFI GAP: leave not supported`, `join of another network refused: only the boot-run link is kept`), and Settings showed
+  "Unable to join the network". Get 12 was asked 12 times with len 13. [observed] So gap 1 is closed with mode 1; mode 2 was not needed.
+- Next: gap 3/5 (join verb for a new SSID and disassociate in keep mode): firmware writes, review before any run.
