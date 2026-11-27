@@ -32,10 +32,10 @@ index 7655afc..509a7bd 100644
      "     'IOClass'         = IOPanicPlatform;"
 diff --git a/iokit/Kernel/arm/SweetMaliCSF.cpp b/iokit/Kernel/arm/SweetMaliCSF.cpp
 new file mode 100644
-index 0000000..3875867
+index 0000000..3712e4e
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMaliCSF.cpp
-@@ -0,0 +1,688 @@
+@@ -0,0 +1,709 @@
 +/*
 + * SweetMaliCSF: IOKit service + user client for the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425; boot-arg sweetcsf=3 or 4).
 + * Patch 0426. HARDWARE WRITER behind it (the core), unreviewed: local wip only (AGENTS.md rule 8). Modeled on SweetMali.cpp (patch 0105): same
@@ -58,6 +58,9 @@ index 0000000..3875867
 + *                  The surface's memory becomes a BO of this client (vmBind, boClose, boCacheSync, CPU map work as for boNew); same rules
 + *                  as SweetMali's selector 5 (patch 0105): kernel-allocated buffers only (a physical descriptor, the panel, would panic
 + *                  flush_dcache64), length a multiple of the 16 KiB page; CPU caches cleaned+invalidated at import.
++ *                  One exception (stage e5, 2026-11-27): the panel surface (SweetFramebuffer's ABL framebuffer, sweet_fb_panel_surface_id(),
++ *                  patch 0427) is mapped as it is, with NO cache operation at import, on boCacheSync or at free, and it can not be CPU-mapped
++ *                  through this client: the GPU writes the scaled frame straight into the panel memory (zero copy).
 + */
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +#include <IOKit/IOService.h>
@@ -72,6 +75,8 @@ index 0000000..3875867
 +#include <pexpert/pexpert.h>
 +#include "../../../bsd/dev/sweet_mali_csf.h"
 +#include "SweetSurface.h"
++
++extern "C" uint32_t sweet_fb_panel_surface_id(void);   /* SweetFramebuffer.cpp, patch 0427: the panel surface id, 0 = none / not gs201 */
 +
 +extern "C" void proc_selfname(char *buf, int size);
 +extern "C" void flush_dcache64(addr64_t, unsigned, int);
@@ -116,9 +121,10 @@ index 0000000..3875867
 +}
 +
 +struct csf_uc_bo {
-+	IOBufferMemoryDescriptor *md;
++	IOMemoryDescriptor *md;	/* IOBufferMemoryDescriptor except for the panel import */
 +	uint64_t len;
 +	SweetSurface *surf;	/* retained, imports (selector 11) only */
++	bool panel;		/* the panel surface (physical): never a cache operation, never a CPU map */
 +};
 +struct csf_uc_bind {
 +	uint64_t va, size;
@@ -439,15 +445,20 @@ index 0000000..3875867
 +SweetMaliCSFUserClient::importSurface(uint32_t id, IOExternalMethodArguments *args)
 +{
 +	SweetSurface *s = sweet_surface_copy(id);
-+	IOBufferMemoryDescriptor *md;
++	IOMemoryDescriptor *md;
 +	unsigned slot = CSF_MAX_BOS;
 +	uint64_t len;
++	bool panel = false;
 +
 +	if (s == NULL || s->memory == NULL) {
 +		OSSafeReleaseNULL(s);
 +		return kIOReturnNotFound;
 +	}
 +	md = OSDynamicCast(IOBufferMemoryDescriptor, s->memory);	/* SweetMali review M4: no physical descriptors */
++	if (md == NULL && id != 0 && id == sweet_fb_panel_surface_id()) {
++		md = s->memory;	/* the panel: physical, mapped as it is (see the selector table) */
++		panel = true;
++	}
 +	len = md != NULL ? md->getLength() : 0;
 +	if (len == 0 || (len & (page_size - 1)) || len > CSF_MAX_BO) {
 +		CSF_UC_TRACE("SWEET CSF uc: importSurface %u refused (%s, len %#llx)\n", id, md != NULL ? "length" : "not a buffer", len);
@@ -468,7 +479,7 @@ index 0000000..3875867
 +		s->release();
 +		return kIOReturnVMError;
 +	}
-+	for (uint64_t o = 0; o < len; o += page_size) {
++	for (uint64_t o = 0; !panel && o < len; o += page_size) {
 +		IOByteCount seg = 0;
 +		addr64_t p = md->getPhysicalSegment((IOByteCount)o, &seg, kIOMemoryMapperNone);
 +
@@ -480,6 +491,10 @@ index 0000000..3875867
 +	fBo[slot].md = md;
 +	fBo[slot].len = len;
 +	fBo[slot].surf = s;	/* takes the sweet_surface_copy reference */
++	fBo[slot].panel = panel;
++	if (panel) {
++		IOLog("SWEET CSF uc: panel surface %u imported as bo %u (%#llx bytes, no cache operations)\n", id, slot + 1, len);
++	}
 +	fWired += len;
 +	CSF_UC_TRACE("SWEET CSF uc: importSurface %u -> bo %u len %#llx %ux%u bpr %u fmt %#x\n", id, slot + 1, len, s->width, s->height,
 +	    s->bytesPerRow, s->pixelFormat);
@@ -500,7 +515,7 @@ index 0000000..3875867
 +
 +	CSF_UC_TRACE("SWEET CSF uc: map bo %u enter\n", (unsigned)type);	/* d3 diagnostics: the test hung around a BO map */
 +	lk(100 + (int)type);
-+	if (type >= 1 && type <= CSF_MAX_BOS && fBo[type - 1].md != NULL) {
++	if (type >= 1 && type <= CSF_MAX_BOS && fBo[type - 1].md != NULL && !fBo[type - 1].panel) {
 +		fBo[type - 1].md->retain();
 +		*memory = fBo[type - 1].md;
 +		*options = 0;
@@ -577,6 +592,7 @@ index 0000000..3875867
 +			fBo[slot].md = md;
 +			fBo[slot].len = len;
 +			fBo[slot].surf = NULL;
++			fBo[slot].panel = false;
 +			fWired += len;
 +			CSF_UC_TRACE("SWEET CSF uc: boNew %u len %#llx (wired %#llx)\n", slot + 1, len, fWired);
 +			args->scalarOutput[0] = slot + 1;
@@ -685,6 +701,11 @@ index 0000000..3875867
 +	case 9:
 +		if (nin == 1 && in[0] >= 1 && in[0] <= CSF_MAX_BOS && fBo[in[0] - 1].md != NULL) {
 +			struct csf_uc_bo *b = &fBo[in[0] - 1];
++
++			if (b->panel) {
++				ret = kIOReturnSuccess;	/* the panel: no cache maintenance (physical descriptor, see selector 11) */
++				break;
++			}
 +
 +			for (uint64_t o = 0; o < b->len; o += page_size) {
 +				IOByteCount seg = 0;
