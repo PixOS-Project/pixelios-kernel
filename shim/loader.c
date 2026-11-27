@@ -15,6 +15,7 @@
 #include "touchprobe.h"
 #endif
 #include "mifclk.h"
+#include "dvfs201.h"
 #include "sweetprobe.h"
 #include "pmicsrc.h"
 #include "payload.h"
@@ -231,6 +232,8 @@ const char *loader_boot(uintptr_t dtb)
 	payload_fill_boot_args(ba, p, top, adt_pa - pa_of_va_base, LOADER_GS201_BOOTFLAGS(bootflags));
 	/* --mif-clk (T-5030): MIF/INT GET + one MIF request, sweetmif* tokens; no-op otherwise */
 	mif_clk_cmdline(ba->CommandLine, BOOT_LINE_LENGTH);
+	/* gs201 DVFS201_READ / DVFS201_REQ: FREQ_GET of every DVFS domain (+ the listed FREQ_REQs), console lines only; no-op otherwise */
+	dvfs201_run();
 	/*
 	 * --sweet-probe (xnu patch 0363, LOWCLK B1/B2): PSCI queries + SLC descriptors + one
 	 * PT_VERSION, sweetprobe_* tokens; no-op otherwise

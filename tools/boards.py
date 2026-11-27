@@ -346,6 +346,72 @@ def _acpm_s11_check(a, soc="GS101"):
     return known
 
 
+# gs201 (cheetah) DVFS pins, read from the captured cheetah DT (device/google/cheetah/hardware/kernel-devicetree.dts): exynos-dm acpm-ipc-channel = <0x01>
+# (l. 5078-5082); domain idx = cal_id & 0xFFFF: MIF 0xb040000 (l. 5094), INT 0xb040001 (l. 5165), CPUCL0/1/2 0xb040002/3/4 (l. 5102/5116/5130), G3D 0xb040005
+# (l. 8718), G3DL2 0xb040006 (l. 8738); OBSERVED fvmap type == index for dom 0..6 (logs/cycle-20261127T122000Z.log). The ceilings are the upper bound of what a
+# DVFS201_REQ image may ask, at or below the DT maxima: exynos-acme CL0 1803000 (l. 2494-2503), CL1 2348000 (l. 2474-2483), CL2 2850000 (l. 2514-2523), GPU
+# gpu_dvfs_max_freq 900000 (l. 8735). They are the first trial the user agreed to on 2026-11-27 (G3D 400000 / G3DL2 470000, CPUCL1 1836000, CPUCL2 2048000;
+# CPUCL0 kept at its init row 1197000); raising one means changing this pin, its citation and the soc.json ceiling together. MIF / INT are never requested
+# on gs201 (acpm_gpudom.h class 3); their ceilings only have to be a row.
+_ACPM_DVFS201_CH = 1
+_ACPM_DVFS201_CEIL = {"CPUCL0": 1197000, "CPUCL1": 1836000, "CPUCL2": 2048000, "G3D": 400000, "G3DL2": 470000}
+_ACPM_DVFS201_DT_MAX = {"CPUCL0": 1803000, "CPUCL1": 2348000, "CPUCL2": 2850000, "G3D": 900000, "G3DL2": 900000}
+
+
+def _acpm_dvfs201_check(a):
+    """gs201: pinned channel and domain indexes, strictly decreasing observed rows, the reviewed ceilings (each a row, at or below the DT maximum)."""
+    dv = a["dvfs"]
+    if _num(dv["ch_id"]) != _ACPM_DVFS201_CH:
+        raise ValueError(f"acpm.dvfs.ch_id = {dv['ch_id']!r}: pinned to {_ACPM_DVFS201_CH} for gs201 (tools/boards.py _ACPM_DVFS201_CH, cited there)")
+    names = [d["name"] for d in dv["domains"]]
+    if names != list(_ACPM_DVFS_DOMS):
+        raise ValueError(f"acpm.dvfs.domains: expected exactly {list(_ACPM_DVFS_DOMS)} in that order, got {names}")
+    for d in dv["domains"]:
+        if _num(d["idx"]) != _ACPM_DVFS_DOMS[d["name"]]:
+            raise ValueError(f"acpm.dvfs {d['name']}: idx {d['idx']!r}, pinned to {_ACPM_DVFS_DOMS[d['name']]} (gs201 cal_id & 0xFFFF, the same as gs101)")
+        r = d["rates_khz"]
+        if not 2 <= len(r) <= _ACPM_DVFS_MAXLV or any(not isinstance(x, int) or x <= 0 for x in r) or any(x <= y for x, y in zip(r, r[1:])):
+            raise ValueError(f"acpm.dvfs {d['name']}: rates_khz must be 2..{_ACPM_DVFS_MAXLV} strictly decreasing positive integers")
+        if d["ceiling_khz"] not in r:
+            raise ValueError(f"acpm.dvfs {d['name']}: ceiling_khz {d['ceiling_khz']} is not one of the table rows")
+        if d["name"] in _ACPM_DVFS201_CEIL:
+            if d["ceiling_khz"] != _ACPM_DVFS201_CEIL[d["name"]] or d["ceiling_khz"] > _ACPM_DVFS201_DT_MAX[d["name"]]:
+                raise ValueError(f"acpm.dvfs {d['name']}: ceiling_khz {d['ceiling_khz']} != the gs201 pin {_ACPM_DVFS201_CEIL[d['name']]} (tools/boards.py _ACPM_DVFS201_CEIL) "
+                                 f"or above the DT maximum {_ACPM_DVFS201_DT_MAX[d['name']]}")
+        if d["name"] == "INT" and d["ceiling_khz"] != r[-1]:
+            raise ValueError(f"acpm.dvfs INT: ceiling_khz {d['ceiling_khz']} must be the LOWEST row {r[-1]} (never requested)")
+
+
+def dvfs201_requests(board, text):
+    """'NAME:KHZ,...' (build.sh DVFS201_REQ, gs201) -> 'IDX:KHZ,...' for the shim. Each NAME a CPU cluster or G3D/G3DL2 (never MIF/INT), at most once, KHZ an observed
+    fvmap row at or below the gs201 ceiling. The shim re-checks the same (acpm.c dvfs_rate_ok + acpm_gpudom.h class 3); refusing here keeps a bad request out of the image."""
+    soc = _DEVICES[board][2]["soc"].split("/")[1].upper()
+    if soc != "GS201":
+        raise ValueError(f"DVFS201_REQ is a gs201 switch (board {board} is {soc})")
+    a = BOARDS[board]["acpm"]
+    _acpm_dvfs201_check(a)
+    doms = {d["name"]: d for d in a["dvfs"]["domains"]}
+    out, seen = [], set()
+    for item in str(text).split(","):
+        if item.count(":") != 1:
+            raise ValueError(f"DVFS201_REQ item {item!r}: want NAME:KHZ")
+        name, khz = item.split(":")
+        if name not in _ACPM_DVFS201_CEIL:
+            raise ValueError(f"DVFS201_REQ {name!r}: only {list(_ACPM_DVFS201_CEIL)} may be requested (never MIF/INT)")
+        if name in seen:
+            raise ValueError(f"DVFS201_REQ {name}: named twice")
+        seen.add(name)
+        if not khz.isascii() or not khz.isdigit() or str(int(khz)) != khz:
+            raise ValueError(f"DVFS201_REQ {name}:{khz!r}: not a plain decimal kHz number")
+        k, d = int(khz), doms[name]
+        if k not in d["rates_khz"] or k > d["ceiling_khz"]:
+            raise ValueError(f"DVFS201_REQ {name}:{k}: not an observed fvmap row at or below the ceiling {d['ceiling_khz']} (rows {d['rates_khz']})")
+        out.append(f"{d['idx']}:{k}")
+    if not out:
+        raise ValueError("DVFS201_REQ: empty")
+    return ",".join(out)
+
+
 def _acpm_dvfs_check(a):
     """The rate table of a domain must be strictly decreasing kHz (the fvmap order, observed run fvmap1), the ceiling one of its rows."""
     dv = a["dvfs"]
@@ -482,7 +548,22 @@ def _acpm_macros(v, soc="GS101"):
         n("SLC_ASYNC_CH", sl["async_ch_id"])
         out.append(f"#define ACPM_SLC_PT_VERSION {_num(sl['pt_version']):#x}")
         n("SLC_KNOWN_MAJOR", sl["known_major"])
-    if "dvfs" in a:
+    if "dvfs" in a and soc == "GS201":
+        # gs201 (shim/dvfs201.c): the tables and indexes only; none of the gs101 MIF / GPU-pair / touch-probe macros, so mifclk.c and gpuclk.c stay stubs here
+        _acpm_dvfs201_check(a)
+        doms = a["dvfs"]["domains"]
+        n("DVFS_CH", a["dvfs"]["ch_id"])
+        n("DVFS_N", len([d for d in doms if d["name"] not in _ACPM_DVFS_GPU + _ACPM_DVFS_MEM]))
+        n("DVFS_NALL", len(doms))
+        out.append("#define ACPM_DVFS_GPU_IDXS " + ", ".join(str(d["idx"]) for d in doms if d["name"] in _ACPM_DVFS_GPU))
+        out.append("#define ACPM_DVFS_MEM_IDXS " + ", ".join(str(d["idx"]) for d in doms if d["name"] in _ACPM_DVFS_MEM))
+        n("DVFS_MAXLV", _ACPM_DVFS_MAXLV)
+        out.append("#define ACPM_DVFS_IDXS " + ", ".join(str(d["idx"]) for d in doms))
+        out.append("#define ACPM_DVFS_NAMES " + ", ".join('"%s"' % d["name"] for d in doms))
+        out.append("#define ACPM_DVFS_CEILS " + ", ".join(str(d["ceiling_khz"]) for d in doms))
+        out.append("#define ACPM_DVFS_NRS " + ", ".join(str(len(d["rates_khz"])) for d in doms))
+        out.append("#define ACPM_DVFS_ROWS " + ", ".join("{ " + ", ".join(str(x) for x in d["rates_khz"]) + " }" for d in doms))
+    elif "dvfs" in a:
         _acpm_dvfs_check(a)
         doms = a["dvfs"]["domains"]
         n("DVFS_CH", a["dvfs"]["ch_id"])
@@ -709,6 +790,7 @@ if __name__ == "__main__":
     parser.add_argument("--mif-clk-level-check", metavar="KHZ", help="validate a --mif-clk-level request, print the kHz")
     parser.add_argument("--mif-clk-levels", action="store_true", help="print the rows --mif-clk-level accepts")
     parser.add_argument("--gpu-clk-level-check", metavar="N", help="validate a --gpu-clk-level request, print 'G3DL2_kHz G3D_kHz'")
+    parser.add_argument("--dvfs201-check", metavar="NAME:KHZ,...", help="gs201: validate a DVFS201_REQ list, print 'IDX:KHZ,...'")
     args = parser.parse_args()
     if args.mif_clk_levels:
         print(" ".join(str(m) for m, _ in _MIF_INT_MAP))
@@ -720,6 +802,11 @@ if __name__ == "__main__":
     elif args.gpu_clk_level_check is not None:
         try:
             print(" ".join(str(x) for x in gpu_clk_level(args.board, args.gpu_clk_level_check)))
+        except (ValueError, KeyError) as exc:
+            raise SystemExit(f"error: {exc}")
+    elif args.dvfs201_check is not None:
+        try:
+            print(dvfs201_requests(args.board, args.dvfs201_check))
         except (ValueError, KeyError) as exc:
             raise SystemExit(f"error: {exc}")
     elif args.dvfs_check is not None:

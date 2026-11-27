@@ -2885,7 +2885,7 @@ static void delay_ms(uint32_t ms)
 #if defined(TOUCH_PROBE) || defined(GPU_POWER) || defined(GPU_CLK) || defined(GPU_RAILS) \
 	|| defined(GPU_RAIL_ON) || defined(GPU_JOB) || defined(WLAN_RAILS) || defined(PMIC_SRC) \
 	|| defined(WLAN_LINK_RUN) || defined(SWEET_PROBE) \
-	|| defined(ACPM_RAILS_READ) || defined(PWRKEY_READ) || defined(GPU_L2) || defined(GPU_FW)
+	|| defined(ACPM_RAILS_READ) || defined(PWRKEY_READ) || defined(GPU_L2) || defined(GPU_FW) || defined(DVFS201)
 uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) */
 {
 	return now();

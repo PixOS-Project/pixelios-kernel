@@ -36,6 +36,10 @@
 #if SOC_GS201 && (defined(TOUCH_RAILS_WRITE) || defined(TOUCH_DVFS_WRITE) || defined(GPU_CLK))
 #error "shim/acpm.c: gs201 is read-only (FUNC_READ of the two touch rails only)"
 #endif
+/* the one gs201 DVFS writer (shim/dvfs201.c, build.sh DVFS201_REQ, user OK 2026-11-27); it exists on gs201 only and only with the soc.json DVFS block */
+#if defined(DVFS201_WRITE) && (!SOC_GS201 || !defined(ACPM_DVFS_CH))
+#error "shim/acpm.c: DVFS201_WRITE is a gs201 writer and needs the soc.json acpm.dvfs block"
+#endif
 
 #if (SOC_GS101 || SOC_GS201) && defined(ACPM_MBOX_BASE)
 
@@ -1122,6 +1126,15 @@ int32_t acpm_dvfs_set(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, stru
 	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
 	 * symbols */
 	return dvfs_set(c, dom, khz, t, 0);
+}
+#endif
+#ifdef DVFS201_WRITE
+/* gs201 (dvfs201.c): class 3 = a CPU cluster or G3D / G3DL2 at a table row at or below its ceiling; MIF / INT refused inside dvfs_set (acpm_gpudom.h) */
+int32_t acpm_dvfs_set201(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t)
+{
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
+	/* style-allow: assert audited client, refusals are logged */
+	return dvfs_set(c, dom, khz, t, 3);
 }
 #endif
 #include "acpm_mifdom.h"	/* acpm_dvfs_mif_top() (MIF_CLK images) */

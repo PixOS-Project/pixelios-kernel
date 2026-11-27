@@ -339,7 +339,7 @@ if [ -n "${HOLD_BEFORE_XNU_SEC:-}" ]; then
 	CFLAGS="$CFLAGS -DHOLD_BEFORE_XNU_SEC=$HOLD_BEFORE_XNU_SEC"	# dev: stay in the shim N s before the XNU jump
 fi
 # gs201 (cheetah) experiment switches: each is a read-only probe unless its comment says WRITES; all are compiled only into a gs201 image (shim.c: `&& SOC_GS201`).
-gs201_env="WDT_ARMED PIN_PROBE ACPM_PROBE ACPM_RAILS_READ BATT_READ BT_HCI WLAN_LINK_SLOWLOG WLAN_DMA_STATE WLBT_STATE I2C_STATE PWRKEY_READ TOUCH_PINS SPI_STATE TOUCH_SPI TOUCH_REPORTS KEY_PROBE DISP_PROBE"
+gs201_env="WDT_ARMED PIN_PROBE ACPM_PROBE ACPM_RAILS_READ BATT_READ BT_HCI WLAN_LINK_SLOWLOG WLAN_DMA_STATE WLBT_STATE I2C_STATE PWRKEY_READ TOUCH_PINS SPI_STATE TOUCH_SPI TOUCH_REPORTS KEY_PROBE DISP_PROBE DVFS201_READ DVFS201_REQ"
 for v in $gs201_env; do
 	[ -z "${!v:-}" ] || [ "$soc" = google/gs201 ] || { echo "$v=1 is a gs201 switch (this board is $soc)" >&2; exit 2; }
 done
@@ -372,6 +372,20 @@ if [ -n "${WLBT_STATE:-}" ]; then
 fi
 if [ -n "${I2C_STATE:-}" ]; then
 	CFLAGS="$CFLAGS -DI2C_STATE"	# gs201: read-only dump of the fuel-gauge HSI2C (USI13) clocks, USI mode, pins, controller (shim.c i2c_state)
+fi
+dvfs201=0
+if [ -n "${DVFS201_READ:-}" ] || [ -n "${DVFS201_REQ:-}" ]; then
+	# gs201: ACPM FREQ_GET of every soc.json acpm.dvfs domain just before the jump to XNU (shim/dvfs201.c via acpm.c); links acpm.o and dvfs201.o
+	dvfs201=1
+	CFLAGS="$CFLAGS -DDVFS201"
+fi
+if [ -n "${DVFS201_REQ:-}" ]; then
+	# gs201 WRITER (unreviewed, wip only): ACPM FREQ_REQ of the listed CPU-cluster / G3D / G3DL2 domains, NAME:KHZ,... (tools/boards.py dvfs201_requests refuses
+	# MIF/INT, unobserved rows and anything above the soc.json ceilings; acpm.c refuses the same again). The firmware sets clock and voltage itself.
+	dvfs201_req=$("$PYTHON" ../tools/boards.py "$board" --dvfs201-check "$DVFS201_REQ") || exit 2
+	dvfs201_reqs=$(printf '%s' "$dvfs201_req" | sed -e 's/\([0-9]*\):\([0-9]*\)/{\1,\2}/g')
+	CFLAGS="$CFLAGS -DDVFS201_WRITE -DDVFS201_REQS=$dvfs201_reqs"
+	echo "DVFS201_REQ: $DVFS201_REQ -> $dvfs201_req"
 fi
 if [ -n "${PWRKEY_READ:-}" ]; then
 	CFLAGS="$CFLAGS -DPWRKEY_READ"	# gs201: 30 s ACPM FUNC_READ poll of S2MPG12 PM STATUS1 (power key level; shim.c pwrkey_read via acpm.c); links acpm.o
@@ -493,6 +507,8 @@ NOJOB_CFLAGS="${CFLAGS//-DGPU_JOB/}"	# the plain / stack gpupower objects never 
 "$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c gpuclk.c -o $O/gpuclk.o
 # and the --gpu-clk-level variant (DT pair 3), built and audited on every build like gpupower_stack.o, linked only through the image's own gpuclk.o
 "$CC" $CFLAGS -UGPU_CLK_LEVEL -DGPU_CLK_LEVEL=3 -fno-tree-switch-conversion -fno-jump-tables -c gpuclk.c -o $O/gpuclk_level.o
+# gs201 DVFS client (DVFS201_READ / DVFS201_REQ): built on every build (an empty object without -DDVFS201), linked only with the switch; no MMIO writer of its own.
+"$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c dvfs201.c -o $O/dvfs201.o
 # Same for mifclk.c (the opt-in MIF/INT read + one MIF request); only LINKED with --mif-clk. It has no MMIO writer of its own (audited).
 "$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c mifclk.c -o $O/mifclk.o
 # and a -DMIF_CLK copy built and audited on EVERY build (like gpuclk_level.o), so the default gate audits the real code, not an empty object
@@ -578,6 +594,13 @@ fi
 if [ "$mif_clk" = 1 ]; then
 	usb_objs="$usb_objs $O/mifclk.o"
 fi
+if [ "$dvfs201" = 1 ]; then
+	usb_objs="$usb_objs $O/dvfs201.o"
+	# a DVFS201_READ image must not contain the request path: neither the client nor acpm.o may reference acpm_dvfs_set201 (or a dvfs_set caller)
+	if [ -z "${DVFS201_REQ:-}" ]; then
+		! nm $O/dvfs201.o $O/acpm.o | grep -q -E 'acpm_dvfs_set201|acpm_dvfs_set$|acpm_dvfs_reassert|acpm_dvfs_mif_top' || { echo "error: DVFS201_READ image contains a DVFS request path" >&2; exit 1; }
+	fi
+fi
 if [ "$sweet_probe" = 1 ]; then
 	usb_objs="$usb_objs $O/sweetprobe.o $O/sweetprobe_smc.o"
 fi
@@ -609,11 +632,11 @@ fi
 if [ "$touch_probe" != 0 ]; then
 	usb_objs="$usb_objs $O/touchprobe.o"
 fi
-if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$mif_clk" = 1 ] || [ "$sweet_probe" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ] || [ "$pmic_src" = 1 ] || [ -n "${ACPM_RAILS_READ:-}" ] || [ -n "${PWRKEY_READ:-}" ]; then
+if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$mif_clk" = 1 ] || [ "$sweet_probe" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ] || [ "$pmic_src" = 1 ] || [ -n "${ACPM_RAILS_READ:-}" ] || [ -n "${PWRKEY_READ:-}" ] || [ "$dvfs201" = 1 ]; then
 	usb_objs="$usb_objs $O/acpm.o"
 fi
 clr_obj=""; [ "$pmic_src_clear" != 1 ] || clr_obj="$O/pmicsrc_clear.o"   # SC2046: no unquoted $(...) in the readelf list
-abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/pr3marker.o $O/pr3run.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/pmicsrc.o ${clr_obj:+"$clr_obj"} $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/mifclk.o $O/mifclk_audit.o $O/sweetprobe.o $O/sweetprobe_smc.o $O/sweetprobe_audit.o $O/sweetprobe_smc_audit.o $O/gpus2mpu.o $O/wlanh1.o $O/gpurails.o $O/gpul2.o $O/gpufw.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs $el2_objs | grep -c ABS64 || { rc=$?; [ $rc = 1 ] || { echo "error: build GAP: grep -c ABS64 failed rc=$rc" >&2; exit 1; }; })
+abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/pr3marker.o $O/pr3run.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/pmicsrc.o ${clr_obj:+"$clr_obj"} $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/mifclk.o $O/mifclk_audit.o $O/dvfs201.o $O/sweetprobe.o $O/sweetprobe_smc.o $O/sweetprobe_audit.o $O/sweetprobe_smc_audit.o $O/gpus2mpu.o $O/wlanh1.o $O/gpurails.o $O/gpul2.o $O/gpufw.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs $el2_objs | grep -c ABS64 || { rc=$?; [ $rc = 1 ] || { echo "error: build GAP: grep -c ABS64 failed rc=$rc" >&2; exit 1; }; })
 [ "$abs" = 0 ] || { echo "error: $abs absolute relocations in C objects" >&2; exit 1; }
 "$CC" $CFLAGS -static -T shim.ld -Wl,--build-id=none -Wl,--no-warn-rwx-segments -Wl,-N \
 	$O/start.o $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbpool.o $usb_objs $qr_objs $el2_objs -o $O/shim.elf
