@@ -32,10 +32,10 @@ index 7655afc..509a7bd 100644
      "     'IOClass'         = IOPanicPlatform;"
 diff --git a/iokit/Kernel/arm/SweetMaliCSF.cpp b/iokit/Kernel/arm/SweetMaliCSF.cpp
 new file mode 100644
-index 0000000..09ae164
+index 0000000..3875867
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMaliCSF.cpp
-@@ -0,0 +1,608 @@
+@@ -0,0 +1,688 @@
 +/*
 + * SweetMaliCSF: IOKit service + user client for the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425; boot-arg sweetcsf=3 or 4).
 + * Patch 0426. HARDWARE WRITER behind it (the core), unreviewed: local wip only (AGENTS.md rule 8). Modeled on SweetMali.cpp (patch 0105): same
@@ -54,6 +54,10 @@ index 0000000..09ae164
 + *   9 boCacheSync  in: handle                        (CPU clean+invalidate; the GPU maps everything non-cacheable, the CPU side is cacheable)
 + *  10 log          struct in: text, 1..255 bytes     (d3 diagnostics: the userland emulation's trace through IOLog; /dev/console writes of
 + *                                                     a launchd job were dropped when its buffer was full, run 2026-11-26)
++ *  11 importSurface in: IOSurface id              out: handle, size, bytesPerRow, width, height, pixelFormat   (stage d6, 2026-11-27)
++ *                  The surface's memory becomes a BO of this client (vmBind, boClose, boCacheSync, CPU map work as for boNew); same rules
++ *                  as SweetMali's selector 5 (patch 0105): kernel-allocated buffers only (a physical descriptor, the panel, would panic
++ *                  flush_dcache64), length a multiple of the 16 KiB page; CPU caches cleaned+invalidated at import.
 + */
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +#include <IOKit/IOService.h>
@@ -67,6 +71,7 @@ index 0000000..09ae164
 +#include <string.h>
 +#include <pexpert/pexpert.h>
 +#include "../../../bsd/dev/sweet_mali_csf.h"
++#include "SweetSurface.h"
 +
 +extern "C" void proc_selfname(char *buf, int size);
 +extern "C" void flush_dcache64(addr64_t, unsigned, int);
@@ -113,6 +118,7 @@ index 0000000..09ae164
 +struct csf_uc_bo {
 +	IOBufferMemoryDescriptor *md;
 +	uint64_t len;
++	SweetSurface *surf;	/* retained, imports (selector 11) only */
 +};
 +struct csf_uc_bind {
 +	uint64_t va, size;
@@ -135,6 +141,8 @@ index 0000000..09ae164
 +	IOReturn vmBind(uint64_t h, uint64_t off, uint64_t va, uint64_t size, uint32_t flags);
 +	IOReturn vmUnbind(uint64_t va, uint64_t size);
 +	IOReturn boClose(uint64_t h);
++	IOReturn importSurface(uint32_t id, IOExternalMethodArguments *args);
++	void boFree(unsigned slot);
 +	void drain(void);
 +	void teardown(void);
 +	bool covered(uint64_t va, uint64_t size);
@@ -234,11 +242,22 @@ index 0000000..09ae164
 +	}
 +	for (unsigned i = 0; i < CSF_MAX_BOS; i++) {
 +		if (fBo[i].md != NULL) {
-+			fBo[i].md->complete();
-+			fBo[i].md->release();
-+			fBo[i].md = NULL;
++			boFree(i);
 +		}
 +	}
++}
++
++/* fLock held, the slot is unbound: drop the wiring, the descriptor and (imports) the surface reference */
++void
++SweetMaliCSFUserClient::boFree(unsigned slot)
++{
++	struct csf_uc_bo *b = &fBo[slot];
++
++	fWired -= b->len;
++	b->md->complete();
++	b->md->release();
++	b->md = NULL;
++	OSSafeReleaseNULL(b->surf);
 +}
 +
 +IOReturn
@@ -412,10 +431,65 @@ index 0000000..09ae164
 +			}
 +		}
 +	}
-+	fWired -= fBo[h - 1].len;
-+	fBo[h - 1].md->complete();
-+	fBo[h - 1].md->release();
-+	fBo[h - 1].md = NULL;
++	boFree((unsigned)h - 1);
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetMaliCSFUserClient::importSurface(uint32_t id, IOExternalMethodArguments *args)
++{
++	SweetSurface *s = sweet_surface_copy(id);
++	IOBufferMemoryDescriptor *md;
++	unsigned slot = CSF_MAX_BOS;
++	uint64_t len;
++
++	if (s == NULL || s->memory == NULL) {
++		OSSafeReleaseNULL(s);
++		return kIOReturnNotFound;
++	}
++	md = OSDynamicCast(IOBufferMemoryDescriptor, s->memory);	/* SweetMali review M4: no physical descriptors */
++	len = md != NULL ? md->getLength() : 0;
++	if (len == 0 || (len & (page_size - 1)) || len > CSF_MAX_BO) {
++		CSF_UC_TRACE("SWEET CSF uc: importSurface %u refused (%s, len %#llx)\n", id, md != NULL ? "length" : "not a buffer", len);
++		s->release();
++		return kIOReturnUnsupported;
++	}
++	for (unsigned i = 0; i < CSF_MAX_BOS; i++) {
++		if (fBo[i].md == NULL) {
++			slot = i;
++			break;
++		}
++	}
++	if (slot == CSF_MAX_BOS || fWired + len > CSF_MAX_WIRED) {
++		s->release();
++		return kIOReturnNoResources;
++	}
++	if (md->prepare() != kIOReturnSuccess) {
++		s->release();
++		return kIOReturnVMError;
++	}
++	for (uint64_t o = 0; o < len; o += page_size) {
++		IOByteCount seg = 0;
++		addr64_t p = md->getPhysicalSegment((IOByteCount)o, &seg, kIOMemoryMapperNone);
++
++		if (p != 0 && seg >= page_size) {
++			flush_dcache64(p, (unsigned)page_size, TRUE);
++		}
++	}
++	md->retain();	/* the slot's reference; the surface keeps its own */
++	fBo[slot].md = md;
++	fBo[slot].len = len;
++	fBo[slot].surf = s;	/* takes the sweet_surface_copy reference */
++	fWired += len;
++	CSF_UC_TRACE("SWEET CSF uc: importSurface %u -> bo %u len %#llx %ux%u bpr %u fmt %#x\n", id, slot + 1, len, s->width, s->height,
++	    s->bytesPerRow, s->pixelFormat);
++	args->scalarOutput[0] = slot + 1;
++	args->scalarOutput[1] = len;
++	args->scalarOutput[2] = s->bytesPerRow;
++	args->scalarOutput[3] = s->width;
++	args->scalarOutput[4] = s->height;
++	args->scalarOutput[5] = s->pixelFormat;
++	args->scalarOutputCount = 6;
 +	return kIOReturnSuccess;
 +}
 +
@@ -502,6 +576,7 @@ index 0000000..09ae164
 +			    us[3]);
 +			fBo[slot].md = md;
 +			fBo[slot].len = len;
++			fBo[slot].surf = NULL;
 +			fWired += len;
 +			CSF_UC_TRACE("SWEET CSF uc: boNew %u len %#llx (wired %#llx)\n", slot + 1, len, fWired);
 +			args->scalarOutput[0] = slot + 1;
@@ -634,6 +709,11 @@ index 0000000..09ae164
 +			line[n] = '\0';
 +			IOLog("SWEET CSF ul: %s\n", line);
 +			ret = kIOReturnSuccess;
++		}
++		break;
++	case 11:
++		if (nin == 1 && args->scalarOutputCount >= 6 && in[0] != 0 && in[0] <= UINT32_MAX) {
++			ret = importSurface((uint32_t)in[0], args);
 +		}
 +		break;
 +	default:
