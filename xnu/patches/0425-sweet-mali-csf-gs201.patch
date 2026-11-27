@@ -490,10 +490,10 @@ index 00000000..51c64c43
 +void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 new file mode 100644
-index 0000000..b7d606e
+index 0000000..f0297a6
 --- /dev/null
 +++ b/bsd/dev/sweet_mali_csf.c
-@@ -0,0 +1,1585 @@
+@@ -0,0 +1,1719 @@
 +/*
 + * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
 + * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
@@ -548,6 +548,14 @@ index 0000000..b7d606e
 +#define CORE_VM_OFF	0x100000u	/* 6 VMs x 32 table pages */
 +#define CORE_VMS	6u	/* AS 2..7 (AS1 stays the d0 self-test's) */
 +#define CORE_VM_PAGES	32u
++/*
++ * Stage e1 (2026-11-27): CoreAnimation in backboardd ran the fixed 32 table pages of its VM out ("table pages 32 of 32", run
++ * 20261127T083209Z; Mesa then asserted in panfrost_bo_import and backboardd crash-looped). Beyond the fixed pages a VM slot grows on
++ * demand by chunks of CORE_VM_XPAGES table pages (kmem_alloc_contig, like the scratch; kept by the slot and reused, zeroed at create).
++ * 32 + 64 * 16 = 1056 table pages per VM: one L3 table maps 2 MiB, so about 2 GiB of densely bound GPU VA.
++ */
++#define CORE_VM_XPAGES	16u
++#define CORE_VM_XCHUNKS	64u
 +#define CORE_TEST_OFF	0x1E0000u	/* self-test pages: target 0, stream 1, late target 2 */
 +#define CORE_MCU_VA	0x05200000u	/* MCU (AS0) VA of group 0's block; one L3 table covers all 8 (0x05200000-0x05300000) */
 +#define CORE_KVA	0xFFFF00000000ull	/* ring + sync of group g in its VM at CORE_KVA + g * 0x10000 (above any Mesa VA, below 2^48) */
@@ -669,6 +677,8 @@ index 0000000..b7d606e
 +};
 +static struct csf_vm csf_vms[CORE_VMS];
 +static struct csf_group csf_groups[CORE_GROUPS];
++static struct { vm_offset_t va; uint64_t pa; } csf_vm_x[CORE_VMS][CORE_VM_XCHUNKS];	/* grown table chunks per VM slot (csf.lock) */
++static unsigned csf_vm_nx[CORE_VMS];
 +
 +static uint64_t
 +vm_root_pa(const struct csf_vm *vm)
@@ -1055,10 +1065,123 @@ index 0000000..b7d606e
 +	return ok ? 0 : -1;
 +}
 +
++/* kernel VA of table page i of vm: 0..CORE_VM_PAGES-1 in the scratch, then the grown chunks */
 +static vm_offset_t
 +vm_page(const struct csf_vm *vm, unsigned i)
 +{
-+	return csf.sc + CORE_OFF + CORE_VM_OFF + (vm_offset_t)((unsigned)(vm - csf_vms) * CORE_VM_PAGES + i) * FW_PG;
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	if (i < CORE_VM_PAGES) {
++		return csf.sc + CORE_OFF + CORE_VM_OFF + (vm_offset_t)(slot * CORE_VM_PAGES + i) * FW_PG;
++	}
++	i -= CORE_VM_PAGES;
++	return csf_vm_x[slot][i / CORE_VM_XPAGES].va + (vm_offset_t)(i % CORE_VM_XPAGES) * FW_PG;
++}
++
++static uint64_t
++vm_page_pa(const struct csf_vm *vm, unsigned i)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	if (i < CORE_VM_PAGES) {
++		return csf.sc_pa + (vm_page(vm, i) - csf.sc);
++	}
++	i -= CORE_VM_PAGES;
++	return csf_vm_x[slot][i / CORE_VM_XPAGES].pa + (uint64_t)(i % CORE_VM_XPAGES) * FW_PG;
++}
++
++/* kernel VA of the table at physical address pa (a table this VM allocated), or 0 */
++static vm_offset_t
++vm_tbl_va(const struct csf_vm *vm, uint64_t pa)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	if (pa >= csf.sc_pa && pa < csf.sc_pa + CSF_RAM_BYTES) {
++		return csf.sc + (vm_offset_t)(pa - csf.sc_pa);
++	}
++	for (unsigned c = 0; c < csf_vm_nx[slot]; c++) {
++		if (pa >= csf_vm_x[slot][c].pa && pa < csf_vm_x[slot][c].pa + CORE_VM_XPAGES * FW_PG) {
++			return csf_vm_x[slot][c].va + (vm_offset_t)(pa - csf_vm_x[slot][c].pa);
++		}
++	}
++	return 0;
++}
++
++/* physical address of kernel VA kva inside one of this VM's table pages (scratch or a grown chunk), or 0 */
++static uint64_t
++vm_tbl_pa(const struct csf_vm *vm, vm_offset_t kva)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	if (kva >= csf.sc && kva < csf.sc + CSF_RAM_BYTES) {
++		return csf.sc_pa + (kva - csf.sc);
++	}
++	for (unsigned c = 0; c < csf_vm_nx[slot]; c++) {
++		if (kva >= csf_vm_x[slot][c].va && kva < csf_vm_x[slot][c].va + CORE_VM_XPAGES * FW_PG) {
++			return csf_vm_x[slot][c].pa + (kva - csf_vm_x[slot][c].va);
++		}
++	}
++	return 0;
++}
++
++/* table entry access with the same bounds rule as sh_wr/sh_rd, extended to the VM's grown chunks; writes are cleaned to DRAM (the GPU walks non-coherently) */
++static void
++tbl_wr64(const struct csf_vm *vm, vm_offset_t kva, uint64_t v)
++{
++	uint64_t pa = vm_tbl_pa(vm, kva);
++
++	if (pa == 0 || (kva & 7)) {
++		return;
++	}
++	*(volatile uint64_t *)kva = v;
++	flush_dcache64((addr64_t)(pa & ~(uint64_t)63), 64, TRUE);
++}
++
++static uint64_t
++tbl_rd64(const struct csf_vm *vm, vm_offset_t kva)
++{
++	if (vm_tbl_pa(vm, kva) == 0 || (kva & 7)) {
++		return 0;
++	}
++	return *(volatile uint64_t *)kva;
++}
++
++static unsigned
++vm_capacity(const struct csf_vm *vm)
++{
++	return CORE_VM_PAGES + csf_vm_nx[vm - csf_vms] * CORE_VM_XPAGES;
++}
++
++/* make room for `need` more table pages (csf.lock held; may block in the allocator, so callers do it before AS LOCK). 0 or -1 */
++static int
++vm_reserve(struct csf_vm *vm, unsigned need)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	while (vm_capacity(vm) - vm->pages < need) {
++		vm_offset_t va = 0;
++		uint64_t pa;
++
++		if (csf_vm_nx[slot] >= CORE_VM_XCHUNKS) {
++			return vm_capacity(vm) > vm->pages ? 0 : -1;	/* full: let vm_set_pte use what is left */
++		}
++		if (kmem_alloc_contig(kernel_map, &va, CORE_VM_XPAGES * FW_PG, PAGE_MASK, 0, 0, KMA_DATA | KMA_ZERO | KMA_PERMANENT,
++		    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++			printf("SWEET CSF: AS%u table chunk %u: no contiguous memory\n", vm->as, csf_vm_nx[slot]);
++			return -1;
++		}
++		pa = (uint64_t)kvtophys(va);
++		if (pa == 0 || (pa & 0xFFF)) {
++			printf("SWEET CSF: AS%u table chunk %u: pa %#llx unusable\n", vm->as, csf_vm_nx[slot], pa);
++			return -1;	/* KMA_PERMANENT: the block stays allocated, unused */
++		}
++		flush_dcache64((addr64_t)pa, CORE_VM_XPAGES * FW_PG, TRUE);	/* zeroed lines reach DRAM before the GPU walks them */
++		csf_vm_x[slot][csf_vm_nx[slot]].va = va;
++		csf_vm_x[slot][csf_vm_nx[slot]].pa = pa;
++		csf_vm_nx[slot]++;
++		printf("SWEET CSF: AS%u table pool grown to %u pages (%u used)\n", vm->as, vm_capacity(vm), vm->pages);
++	}
++	return 0;
 +}
 +
 +/* write one L3 entry for va (pte 0 = unmap), allocating table pages from the VM's pool */
@@ -1069,21 +1192,24 @@ index 0000000..b7d606e
 +
 +	for (unsigned lvl = 0; lvl < 3; lvl++) {
 +		vm_offset_t e = t + 8 * ((va >> (39 - 9 * lvl)) & 511);
-+		uint64_t d = sh_rd64(e);
++		uint64_t d = tbl_rd64(vm, e);
 +
 +		if (!(d & 1)) {
 +			if (pte == 0) {
 +				return 0;	/* nothing mapped there */
 +			}
-+			if (vm->pages >= CORE_VM_PAGES) {
++			if (vm->pages >= vm_capacity(vm)) {
 +				return -1;
 +			}
-+			d = (csf.sc_pa + (vm_page(vm, vm->pages++) - csf.sc)) | PTE_VALID_TABLE;
-+			sh_wr64(e, d);
++			d = vm_page_pa(vm, vm->pages++) | PTE_VALID_TABLE;
++			tbl_wr64(vm, e, d);
 +		}
-+		t = csf.sc + (vm_offset_t)((d & 0x0000FFFFFFFFF000ull) - csf.sc_pa);
++		t = vm_tbl_va(vm, d & 0x0000FFFFFFFFF000ull);
++		if (t == 0) {
++			return -1;	/* not one of this VM's tables: never write through it */
++		}
 +	}
-+	sh_wr64(t + 8 * ((va >> 12) & 511), pte);
++	tbl_wr64(vm, t + 8 * ((va >> 12) & 511), pte);
 +	return 0;
 +}
 +
@@ -1097,6 +1223,10 @@ index 0000000..b7d606e
 +	if ((va | pa | bytes) & 0xFFF || bytes == 0 || va + bytes > (1ull << 48) || va + bytes < va) {
 +		printf("SWEET CSF: vm_update AS%u va %#llx bytes %#llx refused (alignment/range)\n", vm->as, va, bytes);
 +		return -1;
++	}
++	/* table pages this range may need: one L3 per 2 MiB (+2 for the ends), L2/L1 for crossings; reserved before the AS is locked */
++	if (pa4k != NULL || pa != 0) {
++		(void)vm_reserve(vm, (unsigned)(bytes >> 21) + 6);
 +	}
 +	if (vm->groups) {
 +		uint64_t lk = cs_lock_region(va, bytes);
@@ -1116,7 +1246,7 @@ index 0000000..b7d606e
 +		rc = (p & 0xFFF) ? -1 : vm_set_pte(vm, va + o, p ? fw_pte(flags, p) : 0);
 +		if (rc != 0) {	/* d3 diagnostics: which page and why (table pool or an unaligned physical address) */
 +			printf("SWEET CSF: vm_update AS%u va %#llx bytes %#llx: page %llu pa %#llx failed (table pages %u of %u)\n", vm->as, va, bytes,
-+			    o / FW_PG, p, vm->pages, CORE_VM_PAGES);
++			    o / FW_PG, p, vm->pages, vm_capacity(vm));
 +		}
 +	}
 +	if (vm->groups) {
@@ -1156,6 +1286,10 @@ index 0000000..b7d606e
 +		root = vm_root_pa(vm);
 +		bzero((void *)vm_page(vm, 0), CORE_VM_PAGES * FW_PG);
 +		flush_dcache64((addr64_t)root, CORE_VM_PAGES * FW_PG, TRUE);
++		for (unsigned c = 0; c < csf_vm_nx[i]; c++) {	/* grown chunks of an earlier VM in this slot */
++			bzero((void *)csf_vm_x[i][c].va, CORE_VM_XPAGES * FW_PG);
++			flush_dcache64((addr64_t)csf_vm_x[i][c].pa, CORE_VM_XPAGES * FW_PG, TRUE);
++		}
 +		if (csf_w32(AS_TC_LOR(vm->as), FW_TRANSCFG_ON) || csf_w32(AS_TC_HIR(vm->as), 0) || csf_w32(AS_TT_LO(vm->as), (uint32_t)root) ||
 +		    csf_w32(AS_TT_HI(vm->as), (uint32_t)(root >> 32)) || csf_w32(AS_MA_LO(vm->as), FW_MEMATTR_LO) || csf_w32(AS_MA_HI(vm->as), FW_MEMATTR_HI) ||
 +		    csf_w32(AS_CMDR(vm->as), AS_CMD_UPDATE) || !wait_for(AS_STATR(vm->as), 0, 1, 0, 100000)) {
