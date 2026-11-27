@@ -129,3 +129,16 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
   (ASSOC_DONE, en0 link on) -> `configd en0 add address 192.168.0.x`, traffic continued (tx 843 -> 1766). [observed]
 - Open: a real other network from Settings with a typed passphrase (needs the user); attempt 1 always fails on the old association's
   DISASSOC event (could be classed as the expected tail too); 64-hex PSK keys and open networks are refused.
+
+## Bluetooth on gs201: UART18 port (patch 0435, runs b1, b2, s2, 2026-11-27 night, unattended)
+
+- Review waived by the user for now; local wip only. Patch 0435 makes the sweet_bt_uart.c addresses a runtime table (gs101 values unchanged)
+  and picks the gs201 table on cheetah (facts from the shim's proven BT_HCI step, see above); sweetbt / sweetbtpatchram need an explicit 1
+  on gs201; patchram is refused on gs201 (the embedded image is bluejay's BCM.hcd; cheetah's sha256 is c42039b3...).
+- b1 (`cycle-20261127T223027Z.log`): gates on, clock mux 1 / funcsrc 0 / div 1 = 197 MHz, pads and GPIOs set, but the baud step still
+  used the gs101 clock decode (refused) -> fixed in sbu_clk_rate.
+- b2 (`cycle-20261127T224130Z.log`): `BT UART: baud 115200 UBRDIV 105 UFRACVAL 14 (actual 115204)`, `backend up (uart18 115200 8N1)`. [observed]
+- s2 (`cycle-20261127T225005Z.log`, + probe of the single gs201 clock, `sweetbtleprobe=1`): `chip answered HCI Reset (rx 7 bytes, uart
+  error flags 0)`, then the whole LE matrix answered `status=0000 (success)` except 0x204a (`command disallowed`, as on bluejay's ROM). [observed]
+- Next: cheetah BCM.hcd patchram (embed with tools/bcm-hcd-stack --any-sha256, parameterise build/rev pins), then a root with bluetoothd
+  (userdata flash: the human), then Settings.

@@ -1,0 +1,258 @@
+Cheetah (2026-11-27): Bluetooth HCI UART backend on gs201 (UART18), boot-arg sweetbt=1 (explicit on gs201; patch 0420 refused gs201).
+The addresses of sweet_bt_uart.c become a runtime table (gs101 values unchanged as *_101), and sweet_bt_uart_attach picks the gs201 table
+on cheetah: UART18 0x181B0000, USI18 mode 0x180204E4 [2:0] := 1, CMU_APM 0x18000000 (MUX 0x1000, FUNCSRC 0x1004, DIV 0x1814, gates IPCLK
+0x20ac / PCLK 0x20b0 / RSTNSYNC 0x2100), pads gpa3 0x180D0060 function 2, BT_REG_ON gpp16-2 and DEV_WAKE gpp16-3 (one register on
+gs201, so the store audit adds both pin fields). Facts and clock decode from the shim's proven BT_HCI step (shim/shim.c bt_hci: HCI_Reset 0,
+Read_Local_Version HCI 5.1, LMP subversion 0x6209, 2026-11-19; WIFI-BT-RESEARCH-2026-11-19.md). On gs201 the patchram download is refused
+(the embedded image is bluejay's BCM.hcd; cheetah's differs) and sweetbt / sweetbtpatchram are off unless set to 1.
+Writes GPIO, pinctrl, USI mode and UART registers. Unreviewed: the user waived the review for now (2026-11-27); local wip only.
+
+diff --git a/bsd/dev/sweet_bt_uart.c b/bsd/dev/sweet_bt_uart.c
+--- a/bsd/dev/sweet_bt_uart.c
++++ b/bsd/dev/sweet_bt_uart.c
+@@ -24,6 +24,7 @@
+ #include "sweet_bt.h"
+ 
+ extern bool sweet_usb_board_is_gs101(void);     /* patch 0157 (sweet_usbroot.c) */
++extern int sweet_is_gs201(void);        /* osfmk/arm64/sweet_early.c: the gs201 (cheetah) gate (patch 0435) */
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   /* osfmk/arm/machine_routines.h, XNU-private */
+ extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
+ extern void thread_deallocate(thread_t);
+@@ -32,26 +33,55 @@
+ extern void absolutetime_to_nanoseconds(uint64_t, uint64_t *);      /* osfmk/kern/clock.h:242 */
+ 
+ /* ---- addresses [src docs/research/BT-S4a-uart16-u4.md; each line cites it] ---- */
+-#define SBU_UART        0x175B0000u     /* A6, DT serial@175B0000 */
+-#define SBU_USI_MODE    0x174204E4u     /* A8: sysreg_apm 0x174204e0 + usi-offset 4; mask 0x7 := 1 (exynos_tty.c:2596-2611) */
+-#define SBU_CMU_MUXF    0x17401000u     /* CMU_APM CLK_CON_MUX_MUX_CLKCMU_APM_FUNC: select bit 4 (mainline clk-gs101.c:1666-1667) OR bits [1:0] (vendor cmucal-sfr.c:2995-2999); layout unproven, BT-S4c s.2 */
+-#define SBU_CMU_MUXS    0x17401004u     /* ...APM_FUNCSRC: select bit 3 (mainline :1668-1669) OR bits [1:0] (vendor); idx 0 = pll_alv_div2_apm in both (clk-gs101.c:1656, cmucal-node.c:128-133) */
+-#define SBU_CMU_DIV     0x1740180Cu     /* CLK_CON_DIV_DIV_CLK_APM_USI1_UART, DIVRATIO bits [6:0] (clk-gs101.c:1679-1680, :1465) */
+-#define SBU_CMU_GATE_FUNC 0x17402010u   /* gout_apm_func (clk-gs101.c:1470, :1693-1694), bit 21 (GATE(..., 21, 0, 0)) */
+-#define SBU_CMU_GATE_IPCLK 0x17402038u  /* gout_apm_apm_usi1_uart_ipclk (clk-gs101.c:1480, :1729-1732) */
+-#define SBU_CMU_GATE_PCLK 0x1740203Cu   /* gout_apm_apm_usi1_uart_pclk (clk-gs101.c:1481, :1733-1736) */
+-#define SBU_CMU_GATE_RST 0x174020A4u    /* gout_apm_clk_apm_usi1_uart_clk (clk-gs101.c:1506, :1832-1836) */
++#define SBU_UART_101 0x175B0000u     /* A6, DT serial@175B0000 */
++#define SBU_USI_MODE_101 0x174204E4u     /* A8: sysreg_apm 0x174204e0 + usi-offset 4; mask 0x7 := 1 (exynos_tty.c:2596-2611) */
++#define SBU_CMU_MUXF_101 0x17401000u     /* CMU_APM CLK_CON_MUX_MUX_CLKCMU_APM_FUNC: select bit 4 (mainline clk-gs101.c:1666-1667) OR bits [1:0] (vendor cmucal-sfr.c:2995-2999); layout unproven, BT-S4c s.2 */
++#define SBU_CMU_MUXS_101 0x17401004u     /* ...APM_FUNCSRC: select bit 3 (mainline :1668-1669) OR bits [1:0] (vendor); idx 0 = pll_alv_div2_apm in both (clk-gs101.c:1656, cmucal-node.c:128-133) */
++#define SBU_CMU_DIV_101 0x1740180Cu     /* CLK_CON_DIV_DIV_CLK_APM_USI1_UART, DIVRATIO bits [6:0] (clk-gs101.c:1679-1680, :1465) */
++#define SBU_CMU_GATE_FUNC_101 0x17402010u   /* gout_apm_func (clk-gs101.c:1470, :1693-1694), bit 21 (GATE(..., 21, 0, 0)) */
++#define SBU_CMU_GATE_IPCLK_101 0x17402038u  /* gout_apm_apm_usi1_uart_ipclk (clk-gs101.c:1480, :1729-1732) */
++#define SBU_CMU_GATE_PCLK_101 0x1740203Cu   /* gout_apm_apm_usi1_uart_pclk (clk-gs101.c:1481, :1733-1736) */
++#define SBU_CMU_GATE_RST_101 0x174020A4u    /* gout_apm_clk_apm_usi1_uart_clk (clk-gs101.c:1506, :1832-1836) */
+ #define SBU_GATE_EN     (1u << 21)      /* gate bit of every GATE() above; set = clock enabled (generic clk-gate, flags 0) */
+ #define SBU_PLL_DIV2    393216000u      /* pll_alv_div2_apm fixed rate (clk-gs101.c:1660) */
+ #define SBU_OSCCLK      24576000u       /* mout_apm_func parent idx 0 = OSCCLK_APM, FIXEDRATE 24576000 (cmucal-node.c:122-127, :2955; clk-gs101.c:1654-1655) */
+-#define SBU_G16_CON     0x10840200u     /* gpp16 (pinctrl_peric0 0x10840000 + 0x200), pin 2 = BT_REG_ON, A1 */
+-#define SBU_G16_DAT     0x10840204u
+-#define SBU_G14_CON     0x108401C0u     /* gpp14 (+0x1c0), pin 3 = DEV_WAKE, A2 */
+-#define SBU_G14_DAT     0x108401C4u
+-#define SBU_GA3_CON     0x174D0060u     /* gpa3 (pinctrl_alive 0x174D0000 + 0x60, mainline pinctrl-gs101 gs101_pin_alive) pins 0-3 = UART16 RXD TXD RTSn CTSn [obs: stock DT uart16-bus samsung,pins gpa3-0..3, pin-function 2, pin-pud 0] */
+-#define SBU_GA3_DAT     0x174D0064u
+-#define SBU_GA3_PUD     0x174D0068u
++#define SBU_G16_CON_101 0x10840200u     /* gpp16 (pinctrl_peric0 0x10840000 + 0x200), pin 2 = BT_REG_ON, A1 */
++#define SBU_G16_DAT_101 0x10840204u
++#define SBU_G14_CON_101 0x108401C0u     /* gpp14 (+0x1c0), pin 3 = DEV_WAKE, A2 */
++#define SBU_G14_DAT_101 0x108401C4u
++#define SBU_GA3_CON_101 0x174D0060u     /* gpa3 (pinctrl_alive 0x174D0000 + 0x60, mainline pinctrl-gs101 gs101_pin_alive) pins 0-3 = UART16 RXD TXD RTSn CTSn [obs: stock DT uart16-bus samsung,pins gpa3-0..3, pin-function 2, pin-pud 0] */
++#define SBU_GA3_DAT_101 0x174D0064u
++#define SBU_GA3_PUD_101 0x174D0068u
+ #define SBU_GA3_FUNC    0x2222u         /* four nibbles of function 2 */
++
++/* patch 0435 (cheetah gs201 port, unreviewed, user decision 2026-11-27: local wip, unattended boot tests allowed): the addresses are a runtime table, gs101 above (_101) or gs201
++ * below, chosen once in sweet_bt_uart_attach (sbu_board_pick). gs201 facts [src shim/shim.c bt_hci, BT_HCI step proven 2026-11-19 (HCI_Reset 0, Read_Local_Version HCI 5.1, LMP subversion
++ * 0x6209); device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md:103-125]: UART18 0x181B0000, USI18 mode sysreg 0x180204E0 + 4 [2:0] := 1, CMU_APM 0x18000000 (MUX 0x1000 [1:0]:
++ * 0/3 OSCCLK_APM 26 MHz, 1 FUNCSRC, 2 PAD; FUNCSRC 0x1004 [1:0] = ALV/2 394, /4 197, /16 50, /8 99 MHz; DIV 0x1814 [6:0]; gates IPCLK 0x20ac PCLK 0x20b0 RSTNSYNC 0x2100, bit 21),
++ * pads gpa3 0x180D0060 pins 0-3 function 2, BT_REG_ON gpp16-2 and DEV_WAKE gpp16-3 (one register pair 0x10840200/0x10840204 on gs201). No func gate is known on gs201 (g_func 0 = not checked). */
++static struct sbu_addr {
++	uint32_t uart, usi_mode, muxf, muxs, div, g_func, g_ip, g_pc, g_rst, g16_con, g16_dat, g14_con, g14_dat, ga3_con, ga3_dat, ga3_pud;
++	bool g201;
++} sbu_a = { SBU_UART_101, SBU_USI_MODE_101, SBU_CMU_MUXF_101, SBU_CMU_MUXS_101, SBU_CMU_DIV_101, SBU_CMU_GATE_FUNC_101, SBU_CMU_GATE_IPCLK_101, SBU_CMU_GATE_PCLK_101,
++	    SBU_CMU_GATE_RST_101, SBU_G16_CON_101, SBU_G16_DAT_101, SBU_G14_CON_101, SBU_G14_DAT_101, SBU_GA3_CON_101, SBU_GA3_DAT_101, SBU_GA3_PUD_101, false };
++static const struct sbu_addr sbu_a201 = { 0x181B0000u, 0x180204E4u, 0x18001000u, 0x18001004u, 0x18001814u, 0u, 0x180020ACu, 0x180020B0u, 0x18002100u,
++	0x10840200u, 0x10840204u, 0x10840200u, 0x10840204u, 0x180D0060u, 0x180D0064u, 0x180D0068u, true };
++#define SBU_UART (sbu_a.uart)
++#define SBU_USI_MODE (sbu_a.usi_mode)
++#define SBU_CMU_MUXF (sbu_a.muxf)
++#define SBU_CMU_MUXS (sbu_a.muxs)
++#define SBU_CMU_DIV (sbu_a.div)
++#define SBU_CMU_GATE_FUNC (sbu_a.g_func)
++#define SBU_CMU_GATE_IPCLK (sbu_a.g_ip)
++#define SBU_CMU_GATE_PCLK (sbu_a.g_pc)
++#define SBU_CMU_GATE_RST (sbu_a.g_rst)
++#define SBU_G16_CON (sbu_a.g16_con)
++#define SBU_G16_DAT (sbu_a.g16_dat)
++#define SBU_G14_CON (sbu_a.g14_con)
++#define SBU_G14_DAT (sbu_a.g14_dat)
++#define SBU_GA3_CON (sbu_a.ga3_con)
++#define SBU_GA3_DAT (sbu_a.ga3_dat)
++#define SBU_GA3_PUD (sbu_a.ga3_pud)
+ #define SBU_REGON_PIN   2
+ #define SBU_DEVWAKE_PIN 3
+ 
+@@ -100,7 +130,10 @@
+ 
+ struct sbu_region { uint32_t pa, size; uintptr_t va; };
+ static struct sbu_region sbu_regions[] = {
+-	{ SBU_UART, 0x1000, 0 }, { 0x17420000u, 0x1000, 0 }, { 0x17400000u, 0x3000, 0 }, { 0x10840000u, 0x1000, 0 }, { 0x174D0000u, 0x1000, 0 },
++	{ SBU_UART_101, 0x1000, 0 }, { 0x17420000u, 0x1000, 0 }, { 0x17400000u, 0x3000, 0 }, { 0x10840000u, 0x1000, 0 }, { 0x174D0000u, 0x1000, 0 },
++};
++static const struct sbu_region sbu_regions201[] = {      /* patch 0435: UART18, sysreg APM, CMU_APM, pinctrl PERIC0 (gpp16), pinctrl ALIVE (gpa3) */
++	{ 0x181B0000u, 0x1000, 0 }, { 0x18020000u, 0x1000, 0 }, { 0x18000000u, 0x3000, 0 }, { 0x10840000u, 0x1000, 0 }, { 0x180D0000u, 0x1000, 0 },
+ };
+ 
+ static struct {
+@@ -143,15 +176,15 @@
+ static uint32_t
+ sbu_change_mask(uint32_t pa)
+ {
+-	switch (pa) {
+-	case SBU_G16_CON:   return 0xFu << (4 * SBU_REGON_PIN);
+-	case SBU_G16_DAT:   return 1u << SBU_REGON_PIN;
+-	case SBU_G14_CON:   return 0xFu << (4 * SBU_DEVWAKE_PIN);
+-	case SBU_G14_DAT:   return 1u << SBU_DEVWAKE_PIN;
+-	case SBU_GA3_CON:   return 0xFFFFu;
+-	case SBU_USI_MODE:  return 0x7u;
+-	default:            return 0xFFFFFFFFu;
+-	}
++	uint32_t m = 0;         /* patch 0435: if-chain (runtime addresses); on gs201 REG_ON and DEV_WAKE share gpp16, the two pin fields add up */
++
++	if (pa == SBU_G16_CON) m |= 0xFu << (4 * SBU_REGON_PIN);
++	if (pa == SBU_G16_DAT) m |= 1u << SBU_REGON_PIN;
++	if (pa == SBU_G14_CON) m |= 0xFu << (4 * SBU_DEVWAKE_PIN);
++	if (pa == SBU_G14_DAT) m |= 1u << SBU_DEVWAKE_PIN;
++	if (pa == SBU_GA3_CON) m |= 0xFFFFu;
++	if (pa == SBU_USI_MODE) m |= 0x7u;
++	return m != 0 ? m : 0xFFFFFFFFu;
+ }
+ 
+ /* The only write path. `why` NULL = data byte (UTXH), counted not logged; every other store logs one line. */
+@@ -187,6 +220,17 @@
+ 
+ 	printf("BT UART: cmu_apm mux_func raw %#x funcsrc raw %#x div raw %#x\n", rf, rs, rd);
+ 	*osc = false;
++	if (sbu_a.g201) {       /* patch 0435: the gs201 decode (as sbu_clk_cands): vendor layout [1:0], proven by the shim's BT_HCI step */
++		static const uint32_t src[4] = { 394000000u, 197000000u, 50000000u, 99000000u };
++
++		if (fv == 2u) {
++			SBU_GAP(SG_CLK, "uart18 baud clock parent is PAD (mux_func raw %#x); no baud set", rf);
++			return EIO;
++		}
++		*hz = (fv == 1u ? src[sv] : 26000000u) / d;
++		*osc = fv != 1u;
++		return 0;
++	}
+ 	if (fv == 0 && fm == 0) {          /* vendor idx 0 = oscclk, mainline idx 0 = oscclk; funcsrc not consulted */
+ 		*hz = SBU_OSCCLK / d;
+ 		printf("BT UART: uart16 baud clock %u Hz (oscclk / %u)%s\n", *hz, d, *hz / 16 < SBU_MAX_BAUD ? ", 4M unreachable" : "");
+@@ -230,6 +274,20 @@
+ {
+ 	uint32_t rf = sbu_rd(SBU_CMU_MUXF), rs = sbu_rd(SBU_CMU_MUXS), rd = sbu_rd(SBU_CMU_DIV), d = (rd & 0x7F) + 1;
+ 
++	if (sbu_a.g201) {       /* patch 0435: the gs201 decode of shim/shim.c bt_hci (vendor layout [1:0], cmucal-node.c:145-156, rates :3531-3536), proven at 115200 by the shim run */
++		static const uint32_t src[4] = { 394000000u, 197000000u, 50000000u, 99000000u };
++
++		printf("BT UART: gs201 cmu_apm mux_func raw %#x funcsrc raw %#x div raw %#x\n", rf, rs, rd);
++		if ((rf & 3u) == 2u) {
++			SBU_GAP(SG_CLK, "uart18 baud clock parent is PAD (mux_func raw %#x); no baud set", rf);
++			return 0;
++		}
++		c[0].hz = ((rf & 3u) == 1u ? src[rs & 3u] : 26000000u) / d;
++		c[0].osc = (rf & 3u) != 1u;
++		c[0].layout = "gs201";
++		printf("BT UART: uart18 baud clock %u Hz (%s / %u)\n", c[0].hz, c[0].osc ? "oscclk_apm 26 MHz" : "funcsrc", d);
++		return 1;
++	}
+ 	if (sbu_clk_conflict(rf, rs, rd)) {
+ 		printf("BT UART: cmu_apm mux_func raw %#x funcsrc raw %#x div raw %#x\n", rf, rs, rd);
+ 		c[0] = (struct sbu_cand){ SBU_PLL_DIV2 / d, false, "vendor" };
+@@ -248,7 +306,16 @@
+ static int
+ sbu_clk_gates(void)
+ {
+-	uint32_t g[4] = { sbu_rd(SBU_CMU_GATE_FUNC), sbu_rd(SBU_CMU_GATE_IPCLK), sbu_rd(SBU_CMU_GATE_PCLK), sbu_rd(SBU_CMU_GATE_RST) };
++	uint32_t g[4] = { SBU_CMU_GATE_FUNC != 0u ? sbu_rd(SBU_CMU_GATE_FUNC) : SBU_GATE_EN, sbu_rd(SBU_CMU_GATE_IPCLK), sbu_rd(SBU_CMU_GATE_PCLK), sbu_rd(SBU_CMU_GATE_RST) };
++
++	if (sbu_a.g201) {       /* patch 0435: the shim's gs201 rule: IPCLK and PCLK enabled; RSTNSYNC logged only */
++		printf("BT UART: gs201 cmu_apm gates ipclk %#x pclk %#x rstnsync %#x (bit 21 = enabled)\n", g[1], g[2], g[3]);
++		if (!(g[1] & SBU_GATE_EN) || !(g[2] & SBU_GATE_EN)) {
++			SBU_GAP(SG_CLK, "uart18 clock gate off (ipclk %#x pclk %#x): uart18 not touched, backend not started", g[1], g[2]);
++			return EIO;
++		}
++		return 0;
++	}
+ 
+ 	printf("BT UART: cmu_apm gates func %#x ipclk %#x pclk %#x rstnsync %#x (bit 21 = enabled)\n", g[0], g[1], g[2], g[3]);
+ 	if (!(g[0] & SBU_GATE_EN) || !(g[1] & SBU_GATE_EN) || !(g[2] & SBU_GATE_EN) || !(g[3] & SBU_GATE_EN)) {
+@@ -1528,6 +1595,10 @@
+ 	unsigned nwrite, nlaunch, build, rev;
+ 	int fast = 0, v = 0, e;
+ 
++	if (sbu_a.g201) {       /* patch 0435: the embedded image is bluejay's stock BCM.hcd; cheetah's (sha256 c42039b3...) is not embedded yet */
++		SBU_GAP(SG_OTHER, "sweetbtpatchram refused on gs201: no cheetah BCM.hcd embedded; the controller runs its ROM");
++		return SBU_PR_REFUSED;
++	}
+ 	if (sweet_bt_hcd_len == 0) {
+ 		SBU_GAP(SG_OTHER, "sweetbtpatchram=1 refused: this kernel was built without BCM_HCD (no firmware image embedded, tools/bcm-hcd-stack); nothing sent to the controller");
+ 		return SBU_PR_REFUSED;
+@@ -1615,6 +1686,9 @@
+ 	int v = 0;
+ 
+ 	if (!PE_parse_boot_argn(name, &v, sizeof(v))) {
++		if (sbu_a.g201 && (strcmp(name, "sweetbt") == 0 || strcmp(name, "sweetbtpatchram") == 0)) {
++			return 0;       /* patch 0435: on gs201 the controller is powered only with an explicit sweetbt=1, and there is no cheetah patchram image yet */
++		}
+ 		return 1;
+ 	}
+ 	return v != 0;
+@@ -3654,12 +3728,19 @@
+ 		return;
+ 	}
+ 	sbu.attached = true;
++	if (sweet_is_gs201()) {     /* patch 0435: the gs201 (cheetah) UART18 table, before any knob is read */
++		sbu_a = sbu_a201;
++		for (size_t i = 0; i < sizeof(sbu_regions) / sizeof(sbu_regions[0]); i++) {
++			sbu_regions[i] = sbu_regions201[i];
++		}
++		printf("BT UART: gs201 board: UART18 0x181B0000, USI18 mode 0x180204E4, CMU_APM 0x18000000, gpa3 0x180D0060, gpp16 REG_ON pin 2 / DEV_WAKE pin 3 (patch 0435)\n");
++	}
+ 	sbu_defaults_log();     /* patch 0295: one BT GAP per default-on knob switched off */
+ 	if (!sbu_knob_default_on("sweetbt")) {
+ 		printf("BT GAP: hci uart backend present but not enabled (boot-arg sweetbt=0; the default powers the controller); kctl and /dev/bt* are registered but every transfer fails\n");
+ 		return;
+ 	}
+-	if (!sweet_usb_board_is_gs101()) {      /* the /bluetooth ADT node is emitted for every board; the addresses below are gs101-only (review r1 F1) */
++	if (!sweet_usb_board_is_gs101() && !sbu_a.g201) {      /* the /bluetooth ADT node is emitted for every board; gs101 or (patch 0435) gs201 only (review r1 F1) */
+ 		printf("BT GAP: hci uart backend is gs101-only (board is not gs101); sweetbt (on) ignored, no register touched\n");
+ 		return;
+ 	}
+@@ -3697,7 +3778,7 @@
+ 			sbu_rfwit_unused("uart16 baud clock unusable for 115200");
+ 			return;
+ 		}
+-		if (nc == 2) {      /* BT-S4e: the chip's answer settles the layout; sbu_probe_one leaves the controller powered and open on the answering clock */
++		if (nc == 2 || sbu_a.g201) {      /* BT-S4e: the chip's answer settles the layout; sbu_probe_one leaves the controller powered and open on the answering clock. Patch 0435: on gs201 the one clock is probed too (HCI Reset answer = the transport works) */
+ 			int e = ETIMEDOUT, win = 0;
+ 
+ 			for (int i = 0; i < nu && e == ETIMEDOUT; i++) {
+diff --git a/bsd/dev/sweet_bt.c b/bsd/dev/sweet_bt.c
+--- a/bsd/dev/sweet_bt.c
++++ b/bsd/dev/sweet_bt.c
+@@ -330,9 +330,14 @@
+ 	/* Patch 0420 (cheetah, gs201): the only backend is the gs101 UART16 (bsd/dev/sweet_bt_uart.c), and the gs201 one
+ 	 * is not ported (UART18, its own clock and pins). Attaching it on gs201 programmed gs101 addresses and took a
+ 	 * kernel data abort in the first HCI read (observed 2026-11-20, log w7-20261120T105959Z). Leave /bluetooth unused. */
+-	if (sweet_is_gs201()) {
+-		printf("BT GAP: Bluetooth transport is the gs101 UART16; not ported on gs201 (cheetah), not registering\n");
+-		return;
++	if (sweet_is_gs201()) {      /* patch 0435: the UART18 port exists (sweet_bt_uart.c sbu_a201); on gs201 it needs an explicit sweetbt=1 */
++		int on = 0;
++
++		if (!PE_parse_boot_argn("sweetbt", &on, sizeof(on)) || on != 1) {
++			printf("BT GAP: gs201 (cheetah) Bluetooth needs boot-arg sweetbt=1 (patch 0435, UART18 port unreviewed); not registering\n");
++			return;
++		}
++		printf("BT: gs201 (cheetah) Bluetooth on (sweetbt=1, patch 0435 UART18 port)\n");
+ 	}
+ 	if (SecureDTLookupEntry(NULL, "/bluetooth", &node) != kSuccess) {
+ 		printf("BT GAP: node-bluetooth no /bluetooth ADT node; BT transport (kctl, /dev/bt*) not registered\n");
