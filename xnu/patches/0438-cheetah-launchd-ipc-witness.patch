@@ -1,0 +1,116 @@
+Cheetah (2026-11-28): read-only witness of the messages sent to launchd (boot-arg sweetipcl=1). Patch 0436 showed launchd re-arming one
+EVFILT_MACHPORT knote (ident 0x1c07, EV_DISPATCH) ~6600 times per second while idle (cycle-20261127T225631Z.log), with no user process
+using CPU. ipc_kmsg_send now counts every message whose destination port sits in launchd's IPC space (raw pointer compare, no lock) by
+(sender pid, msgh_id, MACH64_SEND_KERNEL) and prints the 8 busiest rows every 5 s (`SWEET IPCL`). Reads only.
+
+diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
+--- a/osfmk/ipc/ipc_kmsg.c
++++ b/osfmk/ipc/ipc_kmsg.c
+@@ -2873,6 +2873,97 @@
+  */
+ extern void sweet_ipcw_send(ipc_kmsg_t kmsg);   /* osfmk/kern/exception.c, patch 0262 */
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * patch 0438 (cheetah 2026-11-28, boot-arg sweetipcl=1, read-only witness): patch 0436 (SWEET KEVWIT, cycle-20261127T225631Z.log) shows launchd re-arming one
++ * EVFILT_MACHPORT knote (ident 0x1c07, EV_DISPATCH) ~6600 times per second while the phone is idle, and no user process uses CPU for it. This counts every message
++ * whose destination port is in launchd's IPC space (pointer compare without the port lock, ip_get_receiver_ptr_noauth) by (sender pid, msgh_id, kernel send flag)
++ * and prints the 8 busiest rows every 5 s from the sending thread with no lock held. Reads only.
++ */
++#include <pexpert/pexpert.h>
++struct proc;
++extern struct proc *initproc;
++extern task_t proc_task(struct proc *);
++#define SIPCL_N 24
++static struct { int pid; int id; int kern; uint32_t n; } sipcl_t[SIPCL_N];
++static uint32_t sipcl_total, sipcl_drop;
++static int sipcl_on = -1;
++static void *sipcl_space;
++static uint64_t sipcl_last;
++static LCK_SPIN_DECLARE(sipcl_lock, &reply_port_telemetry_lock_grp);
++
++static void
++sweet_ipcl_send(ipc_port_t port, const mach_msg_header_t *hdr, mach_msg_option64_t option64)
++{
++	if (sipcl_on == 0) {
++		return;
++	}
++	if (sipcl_on < 0) {
++		uint32_t v = 0;
++		sipcl_on = (PE_parse_boot_argn("sweetipcl", &v, sizeof(v)) && v != 0) ? 1 : 0;
++		if (sipcl_on != 1) {
++			return;
++		}
++	}
++	if (sipcl_space == NULL) {
++		if (initproc == NULL || proc_task(initproc) == TASK_NULL) {
++			return;
++		}
++		sipcl_space = (void *)get_task_ipcspace(proc_task(initproc));
++	}
++	if (!IP_VALID(port) || ip_get_receiver_ptr_noauth(port) != sipcl_space) {
++		return;
++	}
++	int pid = task_pid(current_task()), kern = (option64 & MACH64_SEND_KERNEL) != 0, id = hdr->msgh_id, i, fr = -1, done = 0;
++	uint64_t now = mach_absolute_time(), ns;
++
++	lck_spin_lock(&sipcl_lock);
++	sipcl_total++;
++	for (i = 0; i < SIPCL_N; i++) {
++		if (sipcl_t[i].n == 0) {
++			if (fr < 0) fr = i;
++			continue;
++		}
++		if (sipcl_t[i].pid == pid && sipcl_t[i].id == id && sipcl_t[i].kern == kern) {
++			sipcl_t[i].n++;
++			done = 1;
++			break;
++		}
++	}
++	if (!done) {
++		if (fr >= 0) {
++			sipcl_t[fr].pid = pid; sipcl_t[fr].id = id; sipcl_t[fr].kern = kern; sipcl_t[fr].n = 1;
++		} else {
++			sipcl_drop++;
++		}
++	}
++	absolutetime_to_nanoseconds(now - sipcl_last, &ns);
++	if (sipcl_last != 0 && ns < 5000000000ull) {
++		lck_spin_unlock(&sipcl_lock);
++		return;
++	}
++	{
++		typeof(sipcl_t) cp;
++		uint32_t tot = sipcl_total, drop = sipcl_drop;
++		memcpy(cp, sipcl_t, sizeof(cp));
++		bzero(sipcl_t, sizeof(sipcl_t));
++		sipcl_total = sipcl_drop = 0;
++		sipcl_last = now;
++		lck_spin_unlock(&sipcl_lock);
++		printf("SWEET IPCL: 5s messages to launchd %u dropped %u\n", tot, drop);
++		for (int r = 0; r < 8; r++) {
++			int b = -1;
++			for (i = 0; i < SIPCL_N; i++) {
++				if (cp[i].n != 0 && (b < 0 || cp[i].n > cp[b].n)) b = i;
++			}
++			if (b < 0) break;
++			printf("SWEET IPCL: sender pid %d msgh_id %d kernel %d n %u\n", cp[b].pid, cp[b].id, cp[b].kern, cp[b].n);
++			cp[b].n = 0;
++		}
++	}
++}
++#endif
++
+ mach_msg_return_t
+ ipc_kmsg_send(
+ 	ipc_kmsg_t              kmsg,
+@@ -2916,6 +3007,9 @@
+ 
+ 	port = hdr->msgh_remote_port;
+ 	assert(IP_VALID(port));
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_ipcl_send(port, hdr, option64);   /* patch 0438, no lock held */
++#endif
+ 	ip_mq_lock(port);
+ 
+ 	/*

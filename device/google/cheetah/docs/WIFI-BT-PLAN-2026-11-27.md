@@ -142,3 +142,7 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
   error flags 0)`, then the whole LE matrix answered `status=0000 (success)` except 0x204a (`command disallowed`, as on bluejay's ROM). [observed]
 - Next: cheetah BCM.hcd patchram (embed with tools/bcm-hcd-stack --any-sha256, parameterise build/rev pins), then a root with bluetoothd
   (userdata flash: the human), then Settings.
+- b3 (`cycle-20261127T230231Z.log`, patch 0437 + a local stack with cheetah's BCM.hcd via `tools/bcm-hcd-stack --sha256 c42039b3...`,
+  `sweetbtpatchram=1`): download mode 0xfc2e ok, 3061 records / 469677 bytes streamed with 0 rx errors, launch ok, then `chip id=0xaa
+  build=203 (rev word cb 00)`, read-local-version ok, read-bd-addr ok, LE feature steps ok. The patched controller answers like bluejay's
+  (build 203, rev 0x20cb). [observed] Kernel side of Bluetooth is complete; next is a root with bluetoothd (userdata flash: the human).
