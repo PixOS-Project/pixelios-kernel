@@ -1,0 +1,80 @@
+Cheetah (2026-11-27): boot-arg sweetlog_quiet=1 silences the per-event kernel log lines that flood the console during UI
+animations. Run f20 (cycle-20261127T201836Z.log) printed ~134 lines/s while the user switched home-screen pages and opened apps:
+5401 of 9783 lines in 73 s were `SWEET JETSAM: limit` (patch 0178; SpringBoard toggles its limit 260 <-> 330 MB on every
+interaction) and 2263 were `SWEET FB` user-client lines (type 5 notifications on/off, selector 72, both logged on every call).
+With the boot-arg: the JETSAM line is dropped; the FB notification line is logged once per type and selectors >= 64 once each.
+Without the boot-arg nothing changes. Log only, no hardware access.
+
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -6927,6 +6927,15 @@
+ static void
+ sweet_jetsam_limit_log(task_t task, ledger_amount_t old, int new_limit_mb, boolean_t is_active, boolean_t is_fatal)
+ {
++	/* 0430: boot-arg sweetlog_quiet=1 drops this line (cheetah f20: ~74 lines/s while SpringBoard toggles its limit during animations) */
++	static int quiet = -1;
++	if (quiet < 0) {
++		uint32_t v = 0;
++		quiet = (PE_parse_boot_argn("sweetlog_quiet", &v, sizeof(v)) && v != 0) ? 1 : 0;
++	}
++	if (quiet) {
++		return;
++	}
+ 	void *bsd_info = get_bsdtask_info(task);
+ 	printf("SWEET JETSAM: limit %s[%d] %lld -> %d MB active %d fatal %d footprint %llu KB\n",
+ 	    bsd_info ? proc_name_address(bsd_info) : "?", task_pid(task),
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -2756,6 +2756,20 @@
+ }
+ 
+ static uint64_t sweet_fb_logged;        /* selectors already logged (< 64) */
++static int sweet_fb_quiet = -1;         /* 0430: boot-arg sweetlog_quiet=1, -1 = not read yet */
++
++/* 0430: per-call user-client lines (type 5 on/off, selectors >= 64) only once each when sweetlog_quiet=1 */
++static bool
++sweet_fb_log_quiet(void)
++{
++	if (sweet_fb_quiet < 0) {
++		uint32_t v = 0;
++		sweet_fb_quiet = (PE_parse_boot_argn("sweetlog_quiet", &v, sizeof(v)) && v != 0) ? 1 : 0;
++	}
++	return sweet_fb_quiet == 1;
++}
++static uint64_t sweet_fb_logged_hi;     /* 0430: selectors 64..127 already logged (quiet mode) */
++static uint32_t sweet_fb_notif_logged;  /* 0430: notification types already logged (quiet mode), bit = type & 31 */
+ 
+ IOReturn
+ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+@@ -2886,9 +2900,12 @@
+ 				IOLog("SWEET FB: vsync_imm: %llu enables, %llu immediate ticks sent, %llu skipped (rate limit / no port / display off)\n", l_en, l_sent, l_skip);
+ 			}
+ 			char name[32];
+-			proc_selfname(name, sizeof(name));
+-			IOLog("SWEET FB: %s notifications type %u %s\n", name, type,
+-			    args->scalarInput[0] ? "on" : "off");
++			if (!sweet_fb_log_quiet() || !(sweet_fb_notif_logged & (1u << (type & 31)))) {
++				sweet_fb_notif_logged |= 1u << (type & 31);
++				proc_selfname(name, sizeof(name));
++				IOLog("SWEET FB: %s notifications type %u %s\n", name, type,
++				    args->scalarInput[0] ? "on" : "off");
++			}
+ 		}
+ 		break;
+ 	case kSweetFBRequestPowerChange:
+@@ -2986,7 +3003,12 @@
+ 	if (!structDone && args->structureOutputDescriptor == NULL && args->structureOutput != NULL) {
+ 		bzero(args->structureOutput, args->structureOutputSize);
+ 	}
+-	if (selector >= 64 || !(sweet_fb_logged & (1ULL << selector))) {
++	bool sel_seen = false;          /* 0430: quiet mode logs a selector >= 64 only on its first call */
++	if (selector >= 64 && selector < 128 && sweet_fb_log_quiet()) {
++		sel_seen = (sweet_fb_logged_hi & (1ULL << (selector - 64))) != 0;
++		sweet_fb_logged_hi |= 1ULL << (selector - 64);
++	}
++	if (!sel_seen && (selector >= 64 || !(sweet_fb_logged & (1ULL << selector)))) {
+ 		if (selector < 64) {
+ 			sweet_fb_logged |= 1ULL << selector;
+ 		}
