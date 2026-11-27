@@ -114,3 +114,18 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
   kept radio (`WIFI GAP: leave not supported`, `join of another network refused: only the boot-run link is kept`), and Settings showed
   "Unable to join the network". Get 12 was asked 12 times with len 13. [observed] So gap 1 is closed with mode 1; mode 2 was not needed.
 - Next: gap 3/5 (join verb for a new SSID and disassociate in keep mode): firmware writes, review before any run.
+
+## Settings join: switch through the re-join machine (patch 0434, w33, 2026-11-27 night, unattended)
+
+- Review waived by the user for now (2026-11-27), unattended boot tests allowed; local wip only.
+- Patch 0434: Set 22 is noted (no radio action); Set 20 for another network, or any join after Set 22, is handed to the keep thread when the
+  network's RSN IE (scan list, else the kept target record) has the PSK AKM. The keep thread derives the PMK (passphrase PBKDF2, or the
+  request's PMK, or the kept PMK for the same SSID), builds a wildcard-BSSID join payload and restarts the patch 0282 re-join machine with it;
+  UP posts ASSOC_DONE with the new SSID, en0 is link off while it runs. `sweetwlanswtest=N` sends the kept network through the same path
+  after N s (no key: kept PMK).
+- w33 (`cycle-20261127T222240Z.log`, Wi-Fi command line + `sweetwlancaps=1 sweetwlanswtest=40`): `join switch handed to the keep thread:
+  same network, key kind 0, rsne 26 B` -> request taken -> attempt 1 failed (`link lost while joining`: the old association's DISASSOC
+  event 11 came before its LINK-down tail) -> attempt 2 joined, host 4-way, `keep rejoin UP after 2 attempts, 5645 ms` -> iOS told
+  (ASSOC_DONE, en0 link on) -> `configd en0 add address 192.168.0.x`, traffic continued (tx 843 -> 1766). [observed]
+- Open: a real other network from Settings with a typed passphrase (needs the user); attempt 1 always fails on the old association's
+  DISASSOC event (could be classed as the expected tail too); 64-hex PSK keys and open networks are refused.

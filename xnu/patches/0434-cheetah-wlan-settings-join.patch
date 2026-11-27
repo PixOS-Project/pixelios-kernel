@@ -1,0 +1,359 @@
+Cheetah (2026-11-27): Wi-Fi join from Settings in keep mode (always on in keep mode; self-test boot-arg sweetwlanswtest=N).
+With patch 0433 wifid sends Set 22 (leave) and Set 20 (associate) from Settings, which the kept radio refused (w32,
+cycle-20261127T220758Z.log). Now: Set 22 is noted without radio action; Set 20 for another network (or any join after Set 22) is handed
+to the keep thread (sweet_wlan_radio.h swr_join_switch -> sweet_wlan.c sweet_wlan_keep_join_request, a mailbox) when the network's
+RSN IE from the scan list has the PSK AKM. The keep thread (sw_jreq_step, en0 lock) derives the PMK (PBKDF2 of the passphrase, or the
+request's PMK, or the kept PMK for the same network), builds a new join payload with the wildcard BSSID (swj_join_ext_v1, judged by the
+L25 join row) and starts the patch 0282 re-join machine with the new PMK / payload / RSNE; UP tells iOS via sweet_wlan_a80211_kept_up
+(ASSOC_DONE) with the new SSID, en0 goes link off while it runs and on again at UP. sweetwlanswtest=N sends the kept network through
+the same path N s after the keep loop starts (leave + join without key), for unattended runs.
+Sends firmware commands (security iovars, join, wsec_key) through the existing re-join code. Unreviewed: the user waived the review for
+now (2026-11-27); local wip only. Secrets: key and PMK never printed, wiped after use.
+
+diff --git a/bsd/dev/sweet_wlan_radio.h b/bsd/dev/sweet_wlan_radio.h
+--- a/bsd/dev/sweet_wlan_radio.h
++++ b/bsd/dev/sweet_wlan_radio.h
+@@ -144,6 +144,9 @@
+ 	struct swsta_bss kept_bss; uint8_t kept_bss_ok;
+ 	/* patch 0292: the live scan (see swr_ascan). live = 1 while a scan requested from the keep thread is outstanding (scanning is then 1 too) */
+ 	struct swr_ascan ascan; uint8_t live; uint32_t live_req, live_done, live_bad, live_refused, live_fallback;
++	/* patch 0434 (Settings join): the keep thread's switch request (sweet_wlan.c sweet_wlan_keep_join_request, set by swr_switch_set). sw_active = a switch was handed over and its re-join is not UP yet; left = wifid sent Set 22 (leave) */
++	int (*swreq)(void *cx, const struct swsta_join *j, const uint8_t *rsne, uint32_t rsne_len); void *swreq_cx;
++	uint8_t sw_active, left; uint32_t sw_reqs, sw_refused, sw_leaves;
+ };
+ 
+ static inline void swr_gap(struct swr *s, const char *text)
+@@ -378,6 +381,12 @@
+ 	t->events = t->parsed = t->dup = t->dropped = t->ignored = t->partial = t->replaced = 0;
+ }
+ 
++/* patch 0434: the switch request hook (keep mode) */
++static inline void swr_switch_set(struct swr *s, int (*req)(void *cx, const struct swsta_join *j, const uint8_t *rsne, uint32_t rsne_len), void *cx)
++{
++	s->swreq = req; s->swreq_cx = cx;
++}
++
+ static inline void swr_ascan_set(struct swr *s, int (*request)(void *cx), void *cx)
+ {
+ 	s->ascan.request = request; s->ascan.cx = cx;
+@@ -439,10 +448,73 @@
+  * the values are copied once by the glue from the firmware's own report after L26 (swr_kept_set), never refreshed (said so once at set time).
+  * Join of the SAME SSID (and the same BSSID when the request names one) succeeds with a printed note and the ASSOC_DONE event (Set 20 -> Get 21 answers success); any other join, and leave,
+  * are refused with a GAP (a leave would need the engine to disassociate: not built, W-JOIN). */
++/* patch 0434: the RSN IE (id 48) of the scan record for this join (SSID, and the BSSID when the request names one), from the latest scan list, else from the kept target record of the same SSID. 1 = found */
++static inline int swr_join_rsne(const struct swr *s, const struct swsta_join *j, uint8_t *out, uint32_t cap, uint32_t *olen)
++{
++	uint32_t i;
++	for (i = 0; i <= s->n; i++) {
++		const struct swsta_bss *b = i < s->n ? &s->bss[i] : (s->kept_bss_ok ? &s->kept_bss : NULL);
++		uint32_t p = 0;
++		if (b == NULL || b->ssid_len != j->ssid_len || !swr_eqn(b->ssid, j->ssid, j->ssid_len)) continue;
++		if (j->has_bssid && !swr_same6(b->bssid, j->bssid)) continue;
++		while (p + 2u <= b->ie_len) {
++			uint32_t id = b->ie[p], l = b->ie[p + 1];
++			if (p + 2u + l > b->ie_len) break;
++			if (id == 48u && 2u + l <= cap) { SWSTA_MEMCPY(out, b->ie + p, 2u + l); *olen = 2u + l; return 1; }
++			p += 2u + l;
++		}
++	}
++	return 0;
++}
++
++/* patch 0434: a join the kept link cannot answer by itself (another SSID, or any join after Set 22) is handed to the keep thread, which re-joins with the request's SSID and key (the
++ * patch 0282 re-join machine). Only WPA2-PSK with an RSN IE whose AKM is PSK (00-0F-AC-2) from the scan list; the same SSID may come without a key (the kept PMK is reused).
++ * Accepted: kept.joined cleared, kept_down set (swr_kept_up posts ASSOC_DONE when the re-join is UP), the kept SSID becomes the requested one. 0 = handed over, else refused (a GAP). */
++static inline int swr_join_switch(struct swr *s, const struct swsta_join *j, int same)
++{
++	uint8_t rsne[64];
++	uint32_t rl = 0, i, n;
++	int ok_akm = 0, rc;
++
++	s->sw_reqs++;
++	if (!swr_join_rsne(s, j, rsne, sizeof rsne, &rl)) {
++		if (!same) { s->sw_refused++; swr_gap(s, "join switch refused: no RSN IE for this SSID in the scan list (scan first)"); return SWSTA_EOPNOTSUPP; }
++		rl = 0;
++	} else {
++		/* RSNE: id, len, version u16, group suite 4, pairwise count u16 + suites, AKM count u16 + suites (IEEE 802.11-2016 9.4.2.25) */
++		i = 2u + 2u + 4u;
++		if (rl >= i + 2u) { n = swr_le16(rsne + i); i += 2u + 4u * n; }
++		if (rl >= i + 2u) { n = swr_le16(rsne + i); i += 2u; for (; n > 0 && i + 4u <= rl; n--, i += 4u) if (rsne[i] == 0x00 && rsne[i + 1] == 0x0f && rsne[i + 2] == 0xac && rsne[i + 3] == 2) ok_akm = 1; }
++		if (!ok_akm) { s->sw_refused++; swr_gap(s, "join switch refused: the network's RSN IE has no PSK AKM (only WPA2-PSK)"); return SWSTA_EOPNOTSUPP; }
++	}
++	if (j->key_kind == SWSTA_KEY_NONE && !same) { s->sw_refused++; swr_gap(s, "join switch refused: no key for another network (open networks not built)"); return SWSTA_EOPNOTSUPP; }
++	rc = s->swreq(s->swreq_cx, j, rl ? rsne : NULL, rl);
++	if (rc != 0) { s->sw_refused++; swr_gap(s, "join switch refused by the keep thread (busy or not armed, see the line above)"); return SWSTA_EIO; }
++	s->kept.joined = 0;
++	s->kept_down = 1;
++	SWSTA_MEMSET(s->kept.ssid, 0, sizeof s->kept.ssid);
++	SWSTA_MEMCPY(s->kept.ssid, j->ssid, j->ssid_len);
++	s->kept.ssid_len = j->ssid_len;
++	if (!same) s->kept_bss_ok = 0;
++	s->left = 0;
++	s->sw_active = 1;
++	if (s->cb.log) {
++		char l[100];
++		SWSTA_SNPRINTF(l, sizeof l, "join switch handed to the keep thread: %s network, key kind %d, rsne %u B", same ? "same" : "another", j->key_kind, (unsigned)rl);
++		s->cb.log(s->cb.cx, l);
++	}
++	return 0;
++}
++
+ static inline int swr_join(void *c, const struct swsta_join *j)
+ {
+ 	struct swr *s = c;
+ 
++	if (s->swreq != NULL && j != NULL && s->kept.ssid_len != 0) {	/* patch 0434 */
++		const int same = j->ssid_len == s->kept.ssid_len && swr_eqn(j->ssid, s->kept.ssid, j->ssid_len);
++		if (!same || s->left || s->sw_active) return swr_join_switch(s, j, same);
++	}
++
+ 	if (s->kept_down) {	/* patch 0281: the AP link was lost; no join is answered success until the keep thread's own re-join (patch 0282, swr_kept_up) has a new 4-way done: wifid's join request must not start a second join behind the machine's back */
+ 		s->kept_refused++;
+ 		if (s->cb.log) s->cb.log(s->cb.cx, "join refused: the kept link is DOWN (AP lost), the driver re-joins by itself");
+@@ -471,6 +543,12 @@
+ {
+ 	struct swr *s = c;
+ 
++	if (s->swreq != NULL) {	/* patch 0434: Set 22 before a Set 20 of Settings: noted, no radio action (the next join re-joins through the keep thread) */
++		s->left = 1;
++		s->sw_leaves++;
++		if (s->cb.log) s->cb.log(s->cb.cx, "leave noted (patch 0434): no radio action, the next join re-joins");
++		return 0;
++	}
+ 	if (s->kept.joined) s->kept_refused++;
+ 	swr_gap(c, "leave not supported by the radio backend (W-JOIN)");
+ 	return SWSTA_EOPNOTSUPP;
+@@ -599,6 +677,7 @@
+ 	if ((ok & 8u) && rssi < 0 && rssi >= -127) s->kept.rssi = rssi; else swr_gap(s, "kept link UP: RSSI not read from the firmware, the previous one stays");
+ 	s->kept.joined = 1;
+ 	s->kept_down = 0;
++	s->sw_active = 0;	/* patch 0434 */
+ 	s->kept_up_n++;
+ 	if (s->cb.log) s->cb.log(s->cb.cx, "radio kept link: UP again (re-joined by the keep thread), joined set, ASSOC_DONE posted");
+ 	if (s->radio.up) { ev.kind = SWSTA_REV_ASSOC_DONE; ev.result = 0; ev.reason = 0; s->radio.up(s->radio.up_ctx, &ev); }
+diff --git a/bsd/dev/sweet_wlan_a80211.c b/bsd/dev/sweet_wlan_a80211.c
+--- a/bsd/dev/sweet_wlan_a80211.c
++++ b/bsd/dev/sweet_wlan_a80211.c
+@@ -234,6 +234,38 @@
+ /* W-UI (sprint 2026-11-08, xnu patch 0268 keep mode): the same attach for the case that the boot run's link is still up. `ssid`, `bssid`, `channel`, `rssi` are what the FIRMWARE reported after L26
+  * (sweet_wlan_l25_hs.h swl25_live, copied by the caller before the engine record is reused); `ok` says which were read (1 ssid, 2 bssid, 4 channel, 8 rssi). Read once, not refreshed (a GAP says so). The radio then answers joined (sweet_wlan_radio.h swr_kept_set), the station is told so (ASSOC_DONE -> kev 9, 2, 3, 4)
+  * once the handler is installed. Prints the install line of sweet_wlan_a80211_attach and `SWEET WLAN: A80211 kept link announced` on success; any refusal is a WIFI GAP and nothing is announced. Returns 0 or a positive errno. */
++/* patch 0434 (Settings join): Set 20 for another network goes to the keep thread (sweet_wlan.c), which re-joins; this runs under sw_a80211_mtx and only fills the keep thread's mailbox */
++extern int sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen);
++static int
++sw_join_req(void *cx __unused, const struct swsta_join *j, const uint8_t *rsne, uint32_t rlen)
++{
++	return sweet_wlan_keep_join_request(j->ssid, j->ssid_len, j->key, j->key_len, j->key_kind, rsne, rlen);
++}
++
++/* patch 0434 self-test (boot-arg sweetwlanswtest, keep thread, outside the en0 lock): the kept network goes through the Settings path once, as Set 22 + Set 20 without a key would */
++int sweet_wlan_a80211_selftest_join(void);
++int
++sweet_wlan_a80211_selftest_join(void)
++{
++	struct swsta_join j;
++	int rc;
++
++	if (sw_a80211_mtx == NULL) {
++		return EINVAL;
++	}
++	memset(&j, 0, sizeof j);
++	lck_mtx_lock(sw_a80211_mtx);
++	memcpy(j.ssid, sw_radio.kept.ssid, sizeof j.ssid);
++	j.ssid_len = sw_radio.kept.ssid_len;
++	j.key_kind = SWSTA_KEY_NONE;
++	(void)swr_leave(&sw_radio);
++	rc = swr_join(&sw_radio, &j);
++	lck_mtx_unlock(sw_a80211_mtx);
++	memset(&j, 0, sizeof j);
++	printf("SWEET WLAN: switch self-test: leave + join of the kept network through the Settings path -> %d\n", rc);
++	return rc;
++}
++
+ int
+ sweet_wlan_a80211_radio_attach_kept(ifnet_t ifp, const uint8_t *ssid, uint32_t ssid_len, const uint8_t *bssid, uint32_t channel, int32_t rssi, uint32_t ok)
+ {
+@@ -248,6 +280,7 @@
+ 	swr_init(&sw_radio, &link, &cb);
+ 	swr_init(&sw_scan_tab, NULL, &cb);      /* patch 0292: the scratch table of the live scan; its gap lines (a record dropped, a bad event) print through the same callbacks */
+ 	swr_ascan_set(&sw_radio, sw_scan_req, NULL);      /* patch 0292: in keep mode Set 10 scans live; the replay link above is the fallback when the live scan is off */
++	swr_switch_set(&sw_radio, sw_join_req, NULL);     /* patch 0434: Settings join of another network */
+ 	(void)swr_kept_set(&sw_radio, ssid, ssid_len, bssid, channel, rssi, ok);      /* before the handler: swsta_init reads the power flag (on) */
+ 	if (sw_kept_tgt.ok) {      /* patch 0293: the join target's record, so that the very first Get 103 carries its IEs */
+ 		(void)swr_kept_target(&sw_radio, sw_kept_tgt.bssid, sw_kept_tgt.ie, sw_kept_tgt.ie_len, sw_kept_tgt.ie_short, sw_kept_tgt.chspec, sw_kept_tgt.beacon, sw_kept_tgt.noise, sw_kept_tgt.snr, sw_kept_tgt.rates, sw_kept_tgt.nrates);
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -2409,6 +2409,7 @@
+ extern int sweet_wlan_a80211_radio_attach_kept(ifnet_t ifp, const uint8_t *ssid, uint32_t ssid_len, const uint8_t *bssid, uint32_t channel, int32_t rssi, uint32_t ok);   /* bsd/dev/sweet_wlan_a80211.c (patch 0201) */
+ extern int sweet_wlan_a80211_kept_rssi(int32_t rssi);                                                                          /* bsd/dev/sweet_wlan_a80211.c (patch 0201, Part A) */
+ extern int sweet_wlan_a80211_kept_up(const uint8_t *bssid, uint32_t channel, int32_t rssi, uint32_t ok);                        /* bsd/dev/sweet_wlan_a80211.c (patch 0201, 0282): the re-join is done, tell wifid */
++extern int sweet_wlan_a80211_selftest_join(void);       /* bsd/dev/sweet_wlan_a80211.c (patch 0434) */
+ extern int sweet_wlan_a80211_kept_link(int up);                                                                              /* bsd/dev/sweet_wlan_a80211.c (patch 0201, 0281): the AP link is lost; up != 0 not built */
+ extern int sweet_wlan_registry_set_bsd_name(const char *name);                                                                 /* iokit/Kernel/arm/SweetWlanRegistry.cpp (patch 0200) */
+ extern void sweet_wlan_a80211_scan_event(uint32_t status, const uint8_t *res, uint32_t len);                                    /* bsd/dev/sweet_wlan_a80211.c (patch 0201, 0292): one ESCAN_RESULT event of the live scan */
+@@ -2435,6 +2436,113 @@
+ 	return swl25_sc_request(&sw_sc, &sw_gx);
+ }
+ 
++/* patch 0434 (Settings join, unreviewed, user decision 2026-11-27: local wip, unattended boot tests allowed): Set 20 for another network (sweet_wlan_radio.h swr_join_switch) fills this mailbox from the
++ * iOS ioctl thread (under the Apple80211 mutex, no engine access); the keep thread takes it under the en0 lock (sw_jreq_step): the PMK (PBKDF2 of the passphrase, or the request's PMK, or the kept one
++ * for the same network), a new join payload (wildcard BSSID) and the network's RSN IE go into sw_rj, and the patch 0282 re-join machine is started as after an AP loss (DOWN -> JOINING -> KEYING -> UP;
++ * UP tells iOS through sweet_wlan_a80211_kept_up = ASSOC_DONE). Secrets: the key and the PMK are never printed and wiped after use. st: 0 free, 1 being written, 2 ready. */
++static struct {
++	uint32_t st;
++	uint8_t ssid[32], key[64], rsne[SWJ_RSNE_MAX];
++	uint32_t slen, klen, rlen;
++	int kind;
++	uint32_t taken, refused;
++} sw_jreq;
++enum { SW_JK_NONE = 0, SW_JK_PASSPHRASE = 1, SW_JK_PMK = 2 };      /* = SWSTA_KEY_* of sweet_wlan_sta.h (not included here) */
++static void sw_en0_kick(void);
++int sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen);
++int
++sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen)
++{
++	if (ssid == NULL || slen == 0u || slen > 32u || klen > sizeof sw_jreq.key || rlen > sizeof sw_jreq.rsne || !sw_rj.armed) {
++		printf("WIFI GAP: keep switch: join request refused (bad lengths or the re-join machine is not armed)\n");
++		return EINVAL;
++	}
++	if (!os_atomic_cmpxchg(&sw_jreq.st, 0u, 1u, acquire)) {
++		printf("WIFI GAP: keep switch: a join request is still pending, refused\n");
++		return EBUSY;
++	}
++	memset(sw_jreq.ssid, 0, sizeof sw_jreq.ssid);
++	memcpy(sw_jreq.ssid, ssid, slen);
++	sw_jreq.slen = slen;
++	memset(sw_jreq.key, 0, sizeof sw_jreq.key);
++	if (key != NULL && klen != 0u) {
++		memcpy(sw_jreq.key, key, klen);
++	}
++	sw_jreq.klen = klen;
++	sw_jreq.kind = kind;
++	memset(sw_jreq.rsne, 0, sizeof sw_jreq.rsne);
++	if (rsne != NULL && rlen != 0u) {
++		memcpy(sw_jreq.rsne, rsne, rlen);
++	}
++	sw_jreq.rlen = rlen;
++	os_atomic_store(&sw_jreq.st, 2u, release);
++	sw_en0_kick();          /* wake the keep thread */
++	return 0;
++}
++
++/* the keep thread, en0 lock held, scan idle: take a ready request. 1 = the re-join machine was started (en0 link goes off outside the lock), 0 = nothing taken or refused (GAP) */
++static int
++sw_jreq_step(struct swg_wx *x)
++{
++	static const uint8_t wild[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
++	uint8_t pmk[32], join[SWJ_EXT_JOIN_V1_SIZE];
++	int bad = 0, tkip = 0;
++
++	if (os_atomic_load(&sw_jreq.st, acquire) != 2u) {
++		return 0;
++	}
++	if (x->rj_state == SWG_RJ_JOINING || x->rj_state == SWG_RJ_KEYING) {
++		return 0;       /* an attempt is in progress: the request waits for its end */
++	}
++	memset(pmk, 0, sizeof pmk);
++	if (sw_jreq.kind == SW_JK_PASSPHRASE && sw_jreq.klen >= 8u && sw_jreq.klen <= 63u) {
++		bad = swj_pmk_from_passphrase((const char *)sw_jreq.key, sw_jreq.klen, sw_jreq.ssid, sw_jreq.slen, pmk) != 0;
++	} else if (sw_jreq.kind == SW_JK_PMK && sw_jreq.klen == 32u) {
++		memcpy(pmk, sw_jreq.key, 32);
++	} else if (sw_jreq.kind == SW_JK_NONE && sw_rj.armed) {
++		memcpy(pmk, sw_rj.pmk, 32);     /* same network (the radio allows no key only for the kept SSID) */
++	} else {
++		bad = 1;        /* e.g. a 64-digit hex key: not built */
++	}
++	if (!bad && swj_join_ext_v1(join, sw_jreq.ssid, sw_jreq.slen, wild) != 0) {
++		bad = 1;
++	}
++	if (!bad && sw_jreq.rlen >= 8u) {
++		tkip = sw_jreq.rsne[4] == 0x00 && sw_jreq.rsne[5] == 0x0f && sw_jreq.rsne[6] == 0xac && sw_jreq.rsne[7] == 2u;      /* group suite TKIP */
++	}
++	if (bad || !sw_rj.armed) {
++		sw_jreq.refused++;
++		printf("WIFI GAP: keep switch: join request not usable (key kind %d, %u B; armed %u)\n", sw_jreq.kind, sw_jreq.klen, (unsigned)sw_rj.armed);
++		swl_gap("keep", "switch: join request not usable (key form or not armed)", "medium");
++	} else {
++		memcpy(sw_rj.pmk, pmk, 32);
++		memcpy(sw_rj.join, join, sizeof join);
++		if (sw_jreq.rlen != 0u) {
++			memcpy(sw_rj.rsne_beacon, sw_jreq.rsne, sw_jreq.rlen);
++			sw_rj.rsne_beacon_len = sw_jreq.rlen;
++			memcpy(sw_rj.rsne_assoc, sw_jreq.rsne, sw_jreq.rlen);   /* fallback only: the firmware's own association RSNE is read at KEYING */
++			sw_rj.rsne_assoc_len = sw_jreq.rlen;
++			sw_rj.v_wsec = SWJ_WSEC_AES | (tkip ? SWJ_WSEC_TKIP : 0u);
++		}
++		sw_rj.down_seen = 0u;
++		sw_rj.n = 0u;
++		x->klink = 1u;
++		x->rj_state = SWG_RJ_DOWN;
++		x->rj_ssid = x->rj_link = 0u;
++		x->rj_lost = 0u;
++		x->kl_cause = SWG_E_EV_DISASSOC;        /* the old association's LINK down (reason 2) after the new join is the expected tail (swg_ke_tail), not a verdict */
++		x->kl_tail = 0u;
++		sw_jreq.taken++;
++		printf("SWEET WLAN: keep switch: join request %u taken (key kind %d, rsne %u B, group %s): re-join machine started\n", sw_jreq.taken, sw_jreq.kind, sw_jreq.rlen, tkip ? "TKIP" : "CCMP");
++	}
++	memset(pmk, 0, sizeof pmk);
++	memset(join, 0, sizeof join);
++	memset(sw_jreq.key, 0, sizeof sw_jreq.key);
++	sw_jreq.klen = 0u;
++	os_atomic_store(&sw_jreq.st, 0u, release);
++	return bad ? 0 : 1;
++}
++
+ static struct {
+ 	lck_mtx_t *mtx;
+ 	thread_t volatile owner;
+@@ -2998,6 +3106,8 @@
+ 	uint32_t kick_pend;                             /* patch 0351 */
+ 	uint32_t kr2_0;                                 /* patch 0350: ring-2 items consumed before this pass */
+ 	struct swi_ro irq_ro;
++	uint32_t swoff = 0, swtest = 0, swtest_done = 0;       /* patch 0434 */
++	uint64_t t_sw0 = 0;
+ 	int irq_ro_have = 0, irq_on_pass = 0;
+ 
+ 	memset(ubssid, 0, sizeof ubssid);
+@@ -3079,6 +3189,10 @@
+ 		}
+ 	}
+ 	sw_irq_start();         /* patch 0347: sweetwifiirq=1 arm sequence / =2 announcement; returns at once without the boot-arg */
++	if (PE_parse_boot_argn("sweetwlanswtest", &swtest, sizeof swtest) && swtest != 0u) {       /* patch 0434: self-test after N s */
++		printf("SWEET WLAN: switch self-test armed: the kept network goes through the Settings join path after %u s\n", swtest);
++	}
++	t_sw0 = mach_absolute_time();
+ 	for (;;) {
+ 		sw_en0_lock();
+ 		t_p0 = mach_absolute_time();
+@@ -3151,6 +3265,9 @@
+ 			absolutetime_to_nanoseconds(mach_absolute_time(), &ns_now);
+ 			(void)swl25_ka_step(x, &sw_ka, ns_now / 1000000ull, !swl25_sc_idle(&sw_sc));
+ 		}
++		if (swl25_sc_idle(&sw_sc) && !x->stopped && !x->d4dstop && !b->dead && sw_jreq_step(x)) {      /* patch 0434: a Settings join request starts the re-join machine */
++			swoff = 1u;
++		}
+ 		if (x->klink != 0u && swl25_sc_idle(&sw_sc) && !x->stopped && !x->d4dstop && !b->dead) {        /* patch 0282: the re-join machine (DOWN -> JOINING -> KEYING -> UP), only this thread uses the engine; blocks like the RSSI refresh for the few ioctls of one step */
+ 			absolutetime_to_nanoseconds(mach_absolute_time(), &ns_now);
+ 			rjx = swl25_rj_step(x, &sw_rj, ns_now / 1000000ull, SWL25_RJ_BUSY_ARG(&sw_rj, en0_tx_busy(e, e->eapol_slot)), (int)e->eapol_last_ok);
+@@ -3176,6 +3293,20 @@
+ 			en0_link_only(e, 0u);
+ 			printf("SWEET WLAN: keep link DOWN told to iOS: radio rc %d, en0 link off (flow ring kept open, no firmware command)\n", rc);
+ 		}
++		if (swoff) {            /* patch 0434: a switch started: en0 link off until the re-join is UP (configd then runs DHCP again on KEV_DL_LINK_ON) */
++			swoff = 0u;
++			en0_link_only(e, 0u);
++			printf("SWEET WLAN: keep switch: en0 link off while the re-join runs\n");
++		}
++		if (swtest != 0u && !swtest_done) {
++			uint64_t el;
++
++			absolutetime_to_nanoseconds(mach_absolute_time() - t_sw0, &el);
++			if (el >= (uint64_t)swtest * 1000000000ull) {
++				swtest_done = 1u;
++				(void)sweet_wlan_a80211_selftest_join();
++			}
++		}
+ 		if (rjup) {             /* patch 0282 (W-D6 boot B): the re-join is done (new 4-way, keys installed). iOS is told outside the lock: the radio answers joined again and posts ASSOC_DONE (LINK_CHANGED isLinkDown 0), en0 gets IFF_RUNNING + KEV_DL_LINK_ON (configd re-reads the media status and IPConfiguration runs DHCP again) */
+ 			rjup = 0u;
+ 			swl25_ka_arm(&sw_ka);   /* ALL-ON T-32: a new association: send the keep-alive again (the next pass) */
