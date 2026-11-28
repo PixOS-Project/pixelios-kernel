@@ -1,0 +1,72 @@
+Cheetah (2026-11-28): the kernel present gate (patch 0343, boot-arg sweetfb_gate=1) on the CSF GPU. The PC sampler during user swipes
+(run uxF: UI ~49 fps after 0446 and the kept BO mappings) put ~60% of backboardd's kernel samples in csf_wait: libsweetgl's glFlush is a
+glFinish, so the CPU idles while the GPU draws and CPU and GPU never overlap. libsweetgl's real flush (SWEETGL_REALFLUSH=1) submits
+without waiting and relies on 0343, which reads the gs101 JM seqnos (sweet_mali_seq_peek) - not up on gs201, so the gate would pass
+unfinished frames. sweet_mali_seq_peek now falls back to CSF totals (sweet_csf_seq_peek): submitted = all jobs handed to any queue,
+done = all jobs their queue's sync object passed, a destroyed group's jobs count as done; both only grow, read under csf.lock.
+Reads only (the scratch sync words). Unreviewed: local wip only.
+
+diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
+--- a/bsd/dev/sweet_mali_csf.c
++++ b/bsd/dev/sweet_mali_csf.c
+@@ -1184,9 +1184,47 @@
+ 	return 0;
+ }
+ 
++/*
++ * patch 0447 (cheetah stutter): GPU progress for the kernel present gate (patch 0343, boot-arg sweetfb_gate=1). That gate read the gs101 JM
++ * driver's seqnos (sweet_mali_seq_peek), which is not up on gs201, so the non-blocking glFlush of libsweetgl (SWEETGL_REALFLUSH) had no
++ * gate here. These totals count CSF jobs over all groups: submitted = every job ever handed to a queue, done = every job whose queue sync
++ * object passed it (a destroyed group's jobs count as done). Both only grow. Read under csf.lock. The PC sampler (run uxF) put ~60% of
++ * backboardd's kernel time in csf_wait: libsweetgl's glFlush is a glFinish, so CPU and GPU work never overlap.
++ */
++static uint64_t csf_base_sub, csf_base_done;
++
++int sweet_csf_seq_peek(uint64_t *submitted, uint64_t *done);
++int
++sweet_csf_seq_peek(uint64_t *submitted, uint64_t *done)
++{
++	uint64_t sub, dn;
++
++	if (!csf.core || csf.lock == NULL) {
++		return ENXIO;
++	}
++	lck_mtx_lock(csf.lock);
++	sub = csf_base_sub;
++	dn = csf_base_done;
++	for (unsigned i = 0; i < CORE_GROUPS; i++) {
++		struct csf_group *g = &csf_groups[i];
++		if (!g->used) {
++			continue;
++		}
++		uint64_t s = sh_rd64(csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE + G_SYNC);
++		sub += g->submitted;
++		dn += s < g->submitted ? s : g->submitted;
++	}
++	lck_mtx_unlock(csf.lock);
++	*submitted = sub;
++	*done = dn;
++	return 0;
++}
++
+ static void
+ csf_group_destroy(struct csf_group *g)
+ {
++	csf_base_sub += g->submitted;   /* patch 0447: the group's jobs leave the live sums as done */
++	csf_base_done += g->submitted;
+ 	uint32_t req = sh_rd(g->csg_in + CSG_IN_REQ);
+ 
+ 	sh_wr(g->csg_in + CSG_IN_REQ, (req & ~CSG_STATE_MASK) | CSG_STATE_TERMINATE);
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1444,7 +1444,8 @@
+ sweet_mali_seq_peek(uint64_t *submitted, uint64_t *done)
+ {
+ 	if (!sm.up || sm.dead) {
+-		return ENXIO;
++		extern int sweet_csf_seq_peek(uint64_t *submitted, uint64_t *done);   /* patch 0447: gs201 (CSF) totals for the present gate */
++		return sweet_csf_seq_peek(submitted, done);
+ 	}
+ 	/* order (review pg0-r1 F3): seq_done is stored after seq_next is incremented (submit before finish), so loading done FIRST with acquire and seq
+ 	 * second guarantees done <= seq even though no lock is held; the reverse order could print done > seq. */
