@@ -32,6 +32,8 @@ sweetcsf=4
 sweetfb_tesync=1
 # 2026-11-28: blend partial boot-UI updates (with 0 the progress bar showed as pieces in black rectangles); full-screen frames use the panel twin
 sweetfb_alpha=1
+# 2026-11-28: the bootloader splash stays until iOS draws its boot logo (patch 0450: no kernel progress meter)
+sweetnoprogress=1
 sweetfb_hz=60
 sweetsurf_rowalign=0
 sweetjetsam_skip=driverkitd,sweetcomputetest

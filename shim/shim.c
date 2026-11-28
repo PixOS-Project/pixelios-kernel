@@ -2243,6 +2243,11 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	if (!gs201_disp_enable())
 		video.base = 0;
 #endif
+#ifdef PANEL_QUIET
+	/* cheetah boot screen (user 2026-11-28): the bootloader's splash (Google logo) stays on the panel until iOS draws its own boot logo;
+	 * the console keeps writing the RAM log, pstore and USB, never the panel (PANEL_QUIET build) */
+	video.base = 0;
+#endif
 	con_set_video(video.base, video.width, video.height, video.stride);
 	con_clear(0xff000000U);
 	con_str("FB", live_framebuffer ? "from live FDT" : "board fallback");

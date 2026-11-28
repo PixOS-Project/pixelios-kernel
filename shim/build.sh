@@ -129,7 +129,8 @@ AVBTOOL=${AVBTOOL:-$tp/avbtool.py}
 build_id=$(git rev-parse --short HEAD 2>/dev/null || date -u +%Y%m%d)
 CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -march=armv8-a+crc -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra -Werror -I$O -include $O/board_config.h -DPSTORE_BUILD_ID=\"$build_id\""
 [ -z "$payload" ] || [ ! -f "$payload" ] || CFLAGS="$CFLAGS -DSHIM_PAYLOAD_SIZE=$(stat -c %s "$payload")ULL"
-[ -z "${BOOT_LOGO:-}" ] || CFLAGS="$CFLAGS -DBOOT_LOGO"	# cheetah boot logo: header generated below, once $O exists	# boot speed: loader.c checks the ramdisk tail first (payload.c shim_find_payload_tail)
+[ -z "${BOOT_LOGO:-}" ] || CFLAGS="$CFLAGS -DBOOT_LOGO"
+[ -z "${PANEL_QUIET:-}" ] || CFLAGS="$CFLAGS -DPANEL_QUIET"	# cheetah: the shim never draws on the panel (the bootloader splash stays until iOS)	# cheetah boot logo: header generated below, once $O exists	# boot speed: loader.c checks the ramdisk tail first (payload.c shim_find_payload_tail)
 [ "$usb2" = 0 ] || [ "$usb_gadget" = 1 ] || { echo "--usb2 needs --usb-gadget (or --udump)" >&2; exit 2; }
 [ "$pr3_marker" != 1 ] || [ "$boot_xnu" != 1 ] || { echo "--pr3-marker is a shim-only probe (site A is XNU RAM)" >&2; exit 2; }
 [ "$pr3_marker" != 1 ] || [ "$gs101" = 1 ] || { echo "--pr3-marker needs a gs101 board (try_write32)" >&2; exit 2; }

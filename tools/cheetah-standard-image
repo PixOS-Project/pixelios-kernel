@@ -11,9 +11,10 @@
 #   --no-wifi    no credentials and no Wi-Fi firmware in the payload, the sweetwlan* tokens are dropped.
 #   --overlay    a dev overlay as ramdisk (not needed with the standard root: an overlay carrying launchd.plist REPLACES the root's job list).
 #   --kernel     use this kernel instead of building the local hcd kernel.
+#   --panel-log  the shim writes its log on the panel (default: it draws nothing, the bootloader splash stays until iOS draws).
 # Kernel: by default the local stack with cheetah's own BCM.hcd embedded (tools/bcm-hcd-stack + tools/xnu-local-build --label hcd); the
 #   firmware never enters git. Root: the standard root of pixelios-userland tools/build-cheetah-standard-root.sh (flashed by the human).
-# Inputs outside git (env overrides): BCM_HCD, GPUFW, WLANFW, BOOT_LOGO_PNG (iOS ProgressUI apple-logo@3x~iphone.png: the shim's
+# Inputs outside git (env overrides): BCM_HCD, GPUFW, WLANFW, BOOT_LOGO_PNG (only when set: iOS ProgressUI apple-logo@3x~iphone.png, the shim's
 #   boot logo, skipped when absent), and the repo's .env (PIXOS_WIFI_SSID / _PSK / _SECURITY). The Wi-Fi
 #   credential blob lives only in a 0700 dir under /run/user/$UID and is deleted right after mkpayload; nothing secret is printed.
 # Ends with one RESULT line: PASS (exit 0) or FAIL (exit 1).
@@ -27,7 +28,7 @@ GPUFW=${GPUFW:-$A/cheetah-fw/gpu/mali_csffw-legacy-r56p0.bin}
 WLANFW=${WLANFW:-$A/cheetah-fw/wlanfw-cheetah-s.bin}
 ARGS_FILE=$REPO/device/google/cheetah/standard/boot-args.txt
 DVFS="MIF:3172000,G3DL2:470000,G3D:400000,CPUCL1:1836000,CPUCL2:2048000"   # the DVFS201_REQ every run of 2026-11-27/28 used
-out="" wdt="" extra="" wifi=1 overlay="" kernel="" envadd=""
+out="" wdt="" extra="" wifi=1 overlay="" kernel="" envadd="" panel_log=0
 fail() { echo "RESULT: FAIL cheetah-standard-image: $*"; exit 1; }
 while [ $# -gt 0 ]; do case "$1" in
 	--out) out=${2:-}; shift ;;
@@ -37,6 +38,7 @@ while [ $# -gt 0 ]; do case "$1" in
 	--overlay) overlay=${2:-}; shift ;;
 	--kernel) kernel=${2:-}; shift ;;
 	--sweetenv-add) envadd=${2:-}; shift ;;
+	--panel-log) panel_log=1 ;;
 	-h|--help) sed -n '2,/^set -uo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
 	*) fail "unknown argument $1" ;;
 esac; shift; done
@@ -110,8 +112,9 @@ blob_rm
 
 # boot image
 envs=(DVFS201_REQ="$DVFS" XNU_UFS=1)
-BOOT_LOGO_PNG=${BOOT_LOGO_PNG:-$A/bootlogo/apple-logo@3x~iphone.png}   # 2026-11-28: the shim draws iOS' boot logo (local IPSW asset, tools/mklogo.py)
-[ ! -f "$BOOT_LOGO_PNG" ] || envs+=(BOOT_LOGO="$BOOT_LOGO_PNG")
+# boot screen (user 2026-11-28): by default the shim draws nothing (PANEL_QUIET), so the bootloader's Google logo stays until iOS draws its
+# boot logo; --panel-log keeps the shim's text on the panel; BOOT_LOGO_PNG=<ProgressUI apple-logo@3x~iphone.png> draws iOS' logo instead
+if [ "$panel_log" = 1 ]; then :; elif [ -n "${BOOT_LOGO_PNG:-}" ] && [ -f "$BOOT_LOGO_PNG" ]; then envs+=(BOOT_LOGO="$BOOT_LOGO_PNG"); else envs+=(PANEL_QUIET=1); fi
 [ -z "$wdt" ] || envs+=(WDT_ARMED=1)
 pixargs=(build cheetah --avb --usb-gadget --boot-xnu "$d/xnu.payload" --out "$out")
 [ "$wifi" = 0 ] || pixargs=(build cheetah --avb --usb-gadget --wlan-hold --boot-xnu "$d/xnu.payload" --out "$out")
