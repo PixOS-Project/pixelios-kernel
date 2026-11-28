@@ -181,3 +181,20 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
   state On`. The user: Bluetooth is on in Settings and devices are found. [observed]
 - Safari: page loads (progress bar, the app banner renders) but the page content stays black; no large format-0 surface reached backboardd
   this time, com.apple.WebKit.GPU sends IOSurface selector 44 (accepted, reply zeroed). Witness patch 0440 (`sweetsurfweb=1`).
+
+## Afternoon 2026-11-28 (unattended)
+
+- Wi-Fi switch: sf2/sw2/sw3 showed the switch self-test (same network) failing the 4-way: `M3 RSNE 26 B 30180100000fac040100000fac04
+  0200000fac02000fac088000 vs expected 22 B 30140100000fac040100000fac040100000fac020c00` (patch 0442 witness). The AP is WPA2/WPA3
+  transition (AKM PSK + SAE, MFPC); the "expected" RSNE was our own association RSNE taken from the kept record. After a failed 4-way every
+  later attempt failed on DISASSOC reason 8 (our own leave). Patches 0441 v2 (reason 8 = own leave, tail accepted) and 0442 (scan records win
+  over the kept record, same-network switch keeps the boot RSN IEs, other networks join the BSSID whose RSN IE is used).
+  sw4 (`cycle-20261128T111041Z.log`): `join request 1 taken (key kind 0, rsne 0 B)` -> `keep rejoin UP` on attempt 1, address back. [observed]
+- Status-bar RSSI: patch 0439 mode 1 posts RSSI_CHANGED (39) and answers Get 16/17 in itlwm's layout; not yet looked at by the user.
+- Safari black page (sf1-sf9; the scripted tap first hit Wallet at 566,2175 — Safari is the 2nd dock icon, 541,2910 in panel coordinates):
+  com.apple.WebKit.GPU creates the page tiles (1125x1536 'w30r', several 'b3a8') and write-unlocks them, but the kernel view of every one
+  is all zero (0441 sampler: `kernel view nonzero 0/4096`), while a MobileSafari surface has content (580/4096). [observed] So WebKit's GPU
+  process draws nothing into its surfaces; the black page is not a compositor or cache issue. Likely cause [guess]: its drawing path needs
+  Metal (none on this port). Next: find a WebKit preference that keeps DOM rendering out of the GPU process / off accelerated drawing.
+  libsweetgl 02d0e4b (seed-based clean of CPU-written 'w30r'/'b3a8'/large surfaces) stays: correct, but not this bug.
+- Note for scripted runs: `sweetnull=` REPLACES the default list (backboardd,SpringBoard); always include both.
