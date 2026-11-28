@@ -157,6 +157,15 @@ def product_overrides(props, config, board='bluejay'):
     out = [(k, v) for k, v in props if k != 'product-description'] + [('product-description', cstr('Pixel 6a' if board == 'sweet' else boards.device_name(board)))]
     if config.get('wifi_chipset'):
         out = [(k, v) for k, v in out if k != 'wifi-chipset'] + [('wifi-chipset', cstr(str(config['wifi_chipset'])))]
+    # cheetah 2026-11-28 (Safari black page test): env PIXOS_ADT_GAMUT=sRGB|P3 replaces the D22AP artwork-display-gamut ('P3'). [guess] MobileGestalt derives
+    # HasExtendedColorDisplay from it, which makes WebKit and CA pick 10-bit 'w30r'/'b3a8' IOSurfaces (WebKit PlatformScreenIOS.mm screenSupportsExtendedColor);
+    # the WebKit GPU process leaves those tiles empty on this port. Unset = the D22AP value, unchanged.
+    gamut = os.environ.get('PIXOS_ADT_GAMUT')
+    if gamut:
+        if gamut not in ('sRGB', 'P3'):
+            raise SystemExit(f'PIXOS_ADT_GAMUT={gamut!r}: sRGB or P3 only')
+        out = [(k, v) for k, v in out if k != 'artwork-display-gamut'] + [('artwork-display-gamut', cstr(gamut))]
+        print(f'ADT GAP: /product artwork-display-gamut set to {gamut} by PIXOS_ADT_GAMUT (test knob, D22AP says P3) [mkadt]', file=sys.stderr)
     return out
 
 
