@@ -254,3 +254,23 @@ Measured with the user's own swipes (SWEETGL_STALL=1,SWEETGL_FLUSHT=1 via tools/
 - Brightness: SweetBacklight (0444) is found by backboardd but CoreBrightness never writes and backboardd stalls ~5 s per frame while it
   is published (runs bm2/uxA): keep sweetbacklight off. 0445 (DCS 0x51 over DSIM0) is built, never run, needs the user's OK.
 - Interactive images now use --wdt 300 (user request).
+
+## Boot screen 2026-11-29 (user request: one continuous boot logo)
+
+- Before: shim text -> black -> progress bar -> black -> Apple logo -> black -> rest of the bar (pieces in black rectangles) -> black ->
+  Apple logo -> lock screen; plus a white stripe where the boot bar is after the power button.
+- Causes and fixes:
+  - backboardd switches the display off/on several times in the first 30 s of boot -> xnu 0448 ignores display-off in a 30 s window
+    after the first display-on (sweetfb_bootoff=N, 0 = off); run bt2: four boot-time offs ignored.
+  - the kernel progress meter (video_console.c) drew straight into the panel framebuffer and was never stopped (white stripe) -> 0448
+    stops it on the first display-on; 0450 sweetnoprogress=1 keeps it from starting at all (launchd's sysctl and the kernel's own
+    vc_progress_set).
+  - partial boot-UI updates were copied hard (sweetfb_alpha=0) -> standard sweetfb_alpha=1 (full-screen frames use the panel twin).
+  - AppleCLCD::start cleared the whole panel -> 0449 clears only outside the scaled screen.
+  - the shim drew its log -> PANEL_QUIET build (default in tools/cheetah-standard-image; --panel-log restores the text), the console
+    starts without a framebuffer.
+- Result (user, run bq2): Google logo (bootloader splash) -> iOS Apple logo -> lock screen. [observed]
+- Optional, not default: BOOT_LOGO_PNG=<ProgressUI apple-logo@3x~iphone.png> makes the shim draw iOS' logo (tools/mklogo.py, local IPSW
+  asset); iOS' own logo then sits higher than the centred one (position not matched).
+- Side finding: the USB log occasionally stops for good during the Wi-Fi bring-up burst (~7930 lines, "G2 store d4e payload" lines),
+  seen in runs uxG and bt1 with different kernels/args; the system keeps running. Open bug in the USB log transport.
