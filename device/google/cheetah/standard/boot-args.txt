@@ -1,0 +1,52 @@
+# cheetah (Pixel 7 Pro) STANDARD XNU command line, 2026-11-28 (user: today's working state becomes the default).
+# One token per line; '#' starts a comment. tools/cheetah-standard-image joins the tokens (and adds sweetwdt_stop=N with --wdt N).
+# Every line below ran on the phone on 2026-11-27/28 (device/google/cheetah/docs/WIFI-BT-PLAN-2026-11-27.md, SESSION-2026-11-26.md).
+# Measurement-only knobs of those runs are left out: sweetcpuplace, sweetfb_copytime, SWEETGL_FLUSHT, SWEETGL_STALL, sweetwdt_stop.
+
+# --- kernel, console, root on UFS
+debug=0xc
+serial=3
+cpus=8
+keepsyms=1
+noprogress
+wdt=-1
+wdt_test=no_user_checkin
+sweetusb=1
+ufsdword=1
+ufsgs101=1
+ufsrw=1
+rootrw=1
+ufsslots=4
+rd=ufsroot0
+unentitled_ios_sim_launch=1
+ignition_level=1
+launchd_unsecure_cache=1
+nointr_consio=1
+sweetlog_quiet=1
+sweetdev=1
+
+# --- display / GPU (best args 2026-11-27: rowalign=0 + LIVECOPY + tesync + Mesa shader cache)
+sweetfps=1
+sweetnofbcon=1
+sweetcsf=4
+sweetfb_tesync=1
+sweetfb_alpha=0
+sweetfb_hz=60
+sweetsurf_rowalign=0
+sweetjetsam_skip=driverkitd,sweetcomputetest
+sweetenv=backboardd:DYLD_INSERT_LIBRARIES=/usr/lib/sweetprobe.dylib:/usr/lib/libsweetgl.dylib,SWEETGL_PANELTWIN=1,SWEETGL_LIVECOPY=1,MESA_SHADER_CACHE_DIR=/var/mobile/Library/Caches/com.pixelios.mesa,CA_FORCE_TIMER=1
+
+# --- scheduler: big cores first (patch 0432; late frames 66% -> ~35-43%)
+sweetcpu_bigfirst=4
+
+# --- Bluetooth: gs201 UART18 transport + cheetah BCM.hcd patchram (patches 0435/0437; the image needs the local hcd kernel)
+sweetbt=1
+sweetbtpatchram=1
+
+# --- Wi-Fi: boot join + kept en0 (RUNBOOK.md), Settings join/switch (0433/0434/0441/0442), status-bar RSSI (0439 mode 1)
+sweetwlan=26
+sweetwlankeep=1
+sweetwlantxage=50
+sweetwlanflow=32
+sweetwlancaps=1
+sweetwlanrssi=1
