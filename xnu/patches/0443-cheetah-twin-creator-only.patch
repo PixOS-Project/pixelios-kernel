@@ -1,0 +1,55 @@
+Cheetah (2026-11-28): panel twins only for display surfaces the caller created. With the sRGB display gamut (Safari fix, mkadt
+PIXOS_ADT_GAMUT) CA's display surfaces are plain BGRA, and backboardd also renders into SpringBoard's full-screen BGRA surfaces; libsweetgl
+registered twins for those as well, they overflowed the 8-slot twin table and the real display surfaces lost theirs (run g2,
+cycle-20261128T154900Z.log: coarse scaling copy, tearing). SweetSurface records its creator's pid; selector 121 refuses a twin for a
+surface another process created (kIOReturnNotPermitted, logged 8 times) and libsweetgl then treats that surface as no display surface.
+A dyld interpose of IOSurfaceCreate did not see CA's creates (run g3). Bookkeeping only, no register access. Unreviewed: local wip only.
+
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -48,6 +48,7 @@
+ 	uint32_t                  useCount[2];  /* patch 0290: clients holding the surface per use category (state page +0x18 / +0x1c) */
+ 	uint32_t                  valueGen;     /* patch 0290: value generation, (old + 2) | 1 per change (research 134 s.2) */
+ 	uint32_t                  purgeable;    /* patch 0290: last SetPurgeable state (0 NonVolatile, 1 Volatile); memory is never purged */
++	int                       creatorPid;   /* patch 0443: the process that created it (panel twins: only the creator's own display surfaces) */
+ 
+ 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
+ 	void free() APPLE_KEXT_OVERRIDE;
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -1073,6 +1073,7 @@
+ 	s->parentID = args->scalarInputCount > 0 ? (uint32_t)args->scalarInput[0] : 0;
+ 	s->clientAddr = 0;
+ 	s->clientPid = 0;
++	s->creatorPid = proc_selfpid();   /* patch 0443 */
+ 	ret = sweet_surface_layout(s, props);
+ 	if (ret == kIOReturnSuccess) {
+ 		IOBufferMemoryDescriptor *mem = NULL;
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -2804,6 +2804,22 @@
+ 			ret = sweet_gs201 ? kIOReturnBadArgument : kIOReturnUnsupported;
+ 			break;
+ 		}
++		if (args->scalarInput[1] != 0) {   /* patch 0443: a twin only for a display surface the CALLER created */
++			SweetSurface *d = sweet_surface_copy((uint32_t)args->scalarInput[0]);
++			int cp = d != NULL ? d->creatorPid : -1;
++			if (d != NULL) {
++				d->release();
++			}
++			if (cp != proc_selfpid()) {
++				static uint32_t refused;
++				if (refused++ < 8) {
++					IOLog("SWEET FB: panel twin refused: surface %u was created by pid %d, not by the caller (pid %d): not a display surface (patch 0443)\n",
++					    (uint32_t)args->scalarInput[0], cp, proc_selfpid());
++				}
++				ret = kIOReturnNotPermitted;
++				break;
++			}
++		}
+ 		sweet_fb_twin_set((uint32_t)args->scalarInput[0], (uint32_t)args->scalarInput[1]);
+ 		break;
+ 	case kSweetFBGetLayerDefaultSurface:
