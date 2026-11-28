@@ -19,7 +19,11 @@
 #define PAGER_HOLD_S	12
 #define PAGER_TOTAL_S	600
 
+#ifdef PANEL_QUIET
+volatile uint32_t *con_fb = 0;	/* cheetah boot screen: no panel output at all, also before con_set_video (photo 2026-11-28: early lines over the Google logo) */
+#else
 volatile uint32_t *con_fb = (volatile uint32_t *)FB_BASE;
+#endif
 static unsigned fb_w = FB_W, fb_h = FB_H, fb_stride = FB_STRIDE;
 static uint32_t con_bg;
 static int row;
