@@ -146,3 +146,12 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
   `sweetbtpatchram=1`): download mode 0xfc2e ok, 3061 records / 469677 bytes streamed with 0 rx errors, launch ok, then `chip id=0xaa
   build=203 (rev word cb 00)`, read-local-version ok, read-bd-addr ok, LE feature steps ok. The patched controller answers like bluejay's
   (build 203, rev 0x20cb). [observed] Kernel side of Bluetooth is complete; next is a root with bluetoothd (userdata flash: the human).
+
+## Ready for the next human session (2026-11-28 night)
+
+- Root `~/pixelios-artifacts/ios-root-cheetah-25.img` (sha256 6a130835...): built with `PIXOS_BOARD=cheetah PIXOS_CHEETAH_BT=1`
+  (pixelios-userland 6f2c061, keeps com.apple.bluetoothd; 9 instead of 10 launchd jobs removed), `check-ios-root.py --board cheetah`:
+  PASS 15 checks. NOT flashed: the human flashes userdata (`tools/fflash-userdata.sh`, reason: BT + idle-load fix).
+- Boot image `~/pixelios-artifacts/scratch/img-r25/shim-boot-avb.img`: kernel with cheetah's BCM.hcd embedded (local stack, firmware outside
+  git), best GPU args + `sweetcpu_bigfirst=4 sweetbt=1 sweetbtpatchram=1`, `sweetwdt_stop=1500` for the slow first boot after a flash.
+- Expected: bluetoothd runs, mediaserverd stops flooding launchd (~1.2 cores back), Settings > Bluetooth can be tried.
