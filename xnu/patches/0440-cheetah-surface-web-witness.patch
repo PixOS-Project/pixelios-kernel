@@ -2,8 +2,7 @@ Cheetah (2026-11-28): Safari black-page witness, boot-arg sweetsurfweb=1 (opt-in
 shown) but the page content stays black; the large format-0 surface of run w32 did not appear, and com.apple.WebKit.GPU sends IOSurface
 selector 44, which this driver accepts and answers with zeros. The witness logs every surface create of the WebKit processes and
 MobileSafari (first 400, past the global first-64 cap) and every ignored selector they send (first 64: scalar inputs, struct sizes).
-Log only. Unreviewed: local wip only.
-
+Also: every WebKit write-unlock (first 48) samples the kernel view of the buffer (nonzero words of 4096). Log only. Unreviewed: local wip only.
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
@@ -56,3 +55,25 @@ diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.c
  		if (selector == 9 && args->structureInput != NULL && args->structureInputSize > 8) {   /* patch 0163: which values do clients set? (research 76 s.1.1: struct in = u32 id, 4 pad, binary CFArray [value, key]) */
  			OSString *perr = NULL;
  			OSObject *o = OSUnserializeBinary((const char *)args->structureInput + 8, args->structureInputSize - 8, &perr);
+@@ -1625,6 +1653,21 @@
+ 	if (uid < SWEET_SURFACE_MAX_ID && !((uintptr_t)options & kIOSurfaceLockReadOnly)) {
+ 		sweet_surf_wunlocks[uid]++;
+ 	}
++	if (!((uintptr_t)options & kIOSurfaceLockReadOnly) && s->memory != NULL) {   /* patch 0440: what a WebKit writer left in the KERNEL's view of the buffer */
++		static int32_t web_unlocks;
++		char wn[32];
++		proc_selfname(wn, sizeof(wn));
++		if (sweet_surf_web_name(wn) && (uint32_t)OSAddAtomic(1, (volatile SInt32 *)&web_unlocks) < 48) {
++			IOBufferMemoryDescriptor *bm = OSDynamicCast(IOBufferMemoryDescriptor, s->memory);
++			const uint32_t *w = bm != NULL ? (const uint32_t *)bm->getBytesNoCopy() : NULL;
++			uint64_t nw = s->allocSize / 4u, step = nw > 4096u ? nw / 4096u : 1u, nz = 0, n = 0;
++			for (uint64_t i = 0; w != NULL && i < nw; i += step, n++) {
++				nz += w[i] != 0u;
++			}
++			IOLog("SWEET SURF WEB: %s write-unlock id %u %ux%u fmt 0x%x: kernel view nonzero %llu/%llu\n", wn, uid, s->width, s->height, s->pixelFormat,
++			    (unsigned long long)nz, (unsigned long long)n);
++		}
++	}
+ 	IOReturn ret = sweet_surface_seed_out(s, seedOut,
+ 	    !((uintptr_t)options & kIOSurfaceLockReadOnly));
+ 	s->release();
