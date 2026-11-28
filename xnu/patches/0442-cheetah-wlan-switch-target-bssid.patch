@@ -4,8 +4,7 @@ picked another AP, its M3 carried a 26 B RSNE ("M3 RSNE differs from the beacon 
 (4-way timeout) and every later attempt failed. swr_join_rsne now takes the STRONGEST record of the SSID and returns its BSSID;
 swr_join_switch passes it on and sw_jreq_step joins that BSSID (wildcard only when no RSN IE is known). No new firmware command: the
 same join payload with a BSSID instead of ff:ff:ff:ff:ff:ff. Unreviewed: the user waived the review for Wi-Fi join code (2026-11-27);
-local wip only.
-
+local wip only. Witness lines: the join target BSSID, and both RSN IEs (public AP data) when M3 differs.
 diff --git a/bsd/dev/sweet_wlan_radio.h b/bsd/dev/sweet_wlan_radio.h
 --- a/bsd/dev/sweet_wlan_radio.h
 +++ b/bsd/dev/sweet_wlan_radio.h
@@ -132,3 +131,33 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
  		bad = 1;
  	}
  	if (!bad && sw_jreq.rlen >= 8u) {
+@@ -2535,6 +2541,7 @@
+ 		x->kl_switch = 1u;                      /* patch 0441: and its DISASSOC (11) while attempt 1 joins, once */
+ 		sw_jreq.taken++;
+ 		printf("SWEET WLAN: keep switch: join request %u taken (key kind %d, rsne %u B, group %s): re-join machine started\n", sw_jreq.taken, sw_jreq.kind, sw_jreq.rlen, tkip ? "TKIP" : "CCMP");
++		printf("SWEET WLAN: keep switch: join target bssid %02x:%02x:%02x:%02x:%02x:%02x (patch 0442; ff = wildcard)\n", sw_jreq.bssid[0], sw_jreq.bssid[1], sw_jreq.bssid[2], sw_jreq.bssid[3], sw_jreq.bssid[4], sw_jreq.bssid[5]);
+ 	}
+ 	memset(pmk, 0, sizeof pmk);
+ 	memset(join, 0, sizeof join);
+diff --git a/bsd/dev/sweet_wlan_join.h b/bsd/dev/sweet_wlan_join.h
+--- a/bsd/dev/sweet_wlan_join.h
++++ b/bsd/dev/sweet_wlan_join.h
+@@ -711,8 +711,17 @@
+ 		kdlen = dlen - 8u;
+ 		if (swj_parse_kd(kd, kdlen, &rsne, &gtk, &gtk_len, &gtk_id) != 0)
+ 			return swj_drop(c, "M3 key data malformed or RSNE missing");
+-		if ((uint32_t)rsne[1] + 2u != c->rsne_beacon_len || memcmp(rsne, c->rsne_beacon, c->rsne_beacon_len) != 0)
++		if ((uint32_t)rsne[1] + 2u != c->rsne_beacon_len || memcmp(rsne, c->rsne_beacon, c->rsne_beacon_len) != 0) {
++			/* patch 0442 witness: both RSN IEs (public AP data, no key material), at most 40 bytes each */
++			char hm[84], hb[84]; unsigned i, nm = (unsigned)rsne[1] + 2u, nb = c->rsne_beacon_len;
++			static const char hx[] = "0123456789abcdef";
++			for (i = 0; i < nm && i < 40u; i++) { hm[2 * i] = hx[rsne[i] >> 4]; hm[2 * i + 1] = hx[rsne[i] & 15u]; }
++			hm[2 * i] = 0;
++			for (i = 0; i < nb && i < 40u; i++) { hb[2 * i] = hx[c->rsne_beacon[i] >> 4]; hb[2 * i + 1] = hx[c->rsne_beacon[i] & 15u]; }
++			hb[2 * i] = 0;
++			{ char lb[220]; snprintf(lb, sizeof lb, "SWEET WLAN: M3 RSNE %u B %s vs expected %u B %s (patch 0442 witness)", nm, hm, nb, hb); SWJ_LOG(lb); }
+ 			return swj_drop(c, "M3 RSNE differs from the beacon RSNE");
++		}
+ 		if (gtk == NULL || gtk_len != 16u)
+ 			return swj_drop(c, "M3 GTK KDE missing or not 16 bytes (CCMP only)");
+ 		plen = swj_eapol_build(pdu, 0x0002u | SWJ_KI_PAIRWISE | SWJ_KI_MIC | SWJ_KI_SECURE, rc, NULL, NULL, 0, c->tptk);
