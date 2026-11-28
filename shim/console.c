@@ -174,6 +174,7 @@ void con_logo(void)
 			line[x] = 0xff000000U | v << 16 | v << 8 | v;
 		}
 	}
+	con_fb = 0;	/* the panel now shows only the logo: later console lines go to the log only (user bl1: new shim text appeared over the logo) */
 }
 #endif
 
