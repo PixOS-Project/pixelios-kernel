@@ -195,6 +195,29 @@ def add_wdt_node(root, board='sweet', qemu=False):
     return wdt
 
 
+def add_backlight_node(root, board='sweet', qemu=False, path=D22AP_ADT):
+    """cheetah 2026-11-28 (xnu patch 0444, brightness slider witness): backboardd reads IODeviceTree:/backlight (every cheetah log: "path
+    IODeviceTree:/backlight -> none"). The node is the D22AP one (research/ipsw-x/d22ap.adt: DBVMin/DBVMax, max-nit-value, calibration
+    tables), without its function-* properties (iBoot/kernel function references to hardware this phone does not have). cheetah only;
+    added after build() like add_wdt_node (phandle = the tree's largest + 1, appended last)."""
+    if qemu or board != 'cheetah' or not os.path.exists(path):
+        return None
+    src, _ = adt.parse(open(path, 'rb').read())
+    bl = [c for c in src.children if dict((k, v) for k, f, v in c.props).get('name') == b'backlight\0']
+    if not bl:
+        sys.exit(f'mkadt: GAP: {path} has no /backlight node')
+    props = [(k, v) for k, f, v in bl[0].props if not f and k not in ('name', 'AAPL,phandle') and not k.startswith('function-')]
+    def phandles(nd):
+        out = [struct.unpack('<I', v[:4])[0] for k, _, v in nd.props if k == 'AAPL,phandle']
+        for c in nd.children:
+            out += phandles(c)
+        return out
+    n = node('backlight', [('AAPL,phandle', u32(max(phandles(root) or [0]) + 1))] + props)
+    root.children.append(n)
+    print(f'ADT GAP: /backlight copied from D22AP ({len(props)} properties, function-* dropped): calibration of the iPhone X panel, not of this one [mkadt]', file=sys.stderr)
+    return n
+
+
 def add_chg_node(root, board='sweet', qemu=False):
     """bsd/dev/sweet_chg.c (xnu patch 0283, charger phase 1, docs/research/charger-max77759-gs101.md section 8 steps 1-2): the READ windows of the MAX77759 I2C bus
     bring-up (HSI2C12/USI12, sysreg_peric1, CMU_PERIC1, CMU_TOP, pad bank gpp23) and the register offsets read in each. soc.json "chg_probe" is the only table (sources
@@ -557,6 +580,7 @@ if __name__ == '__main__':
                  wlan_node=wlan_node_default(args.board, args.qemu) and not args.no_wlan_node, bt_node=not args.no_bt_node, audio=audio_mode())
     add_wdt_node(root, args.board, args.qemu)
     add_chg_node(root, args.board, args.qemu)
+    add_backlight_node(root, args.board, args.qemu)
     mkadt_gs201.add_gs201_nodes(root, args.board, args.qemu)
     for line in bt_gap_lines(not args.no_bt_node) + audio_gap_lines(audio_mode()):
         print(line)
