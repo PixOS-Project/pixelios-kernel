@@ -1,0 +1,134 @@
+Cheetah (2026-11-28): a Settings join switch targets the AP whose RSN IE it uses. Run sf2 (cycle-20261128T100131Z.log, sweetwlanswtest):
+the network has several APs; the switch took the RSN IE of the first scan record (22 B) and joined with a wildcard BSSID, the firmware
+picked another AP, its M3 carried a 26 B RSNE ("M3 RSNE differs from the beacon RSNE", dropped x4), the AP deauthed with reason 15
+(4-way timeout) and every later attempt failed. swr_join_rsne now takes the STRONGEST record of the SSID and returns its BSSID;
+swr_join_switch passes it on and sw_jreq_step joins that BSSID (wildcard only when no RSN IE is known). No new firmware command: the
+same join payload with a BSSID instead of ff:ff:ff:ff:ff:ff. Unreviewed: the user waived the review for Wi-Fi join code (2026-11-27);
+local wip only.
+
+diff --git a/bsd/dev/sweet_wlan_radio.h b/bsd/dev/sweet_wlan_radio.h
+--- a/bsd/dev/sweet_wlan_radio.h
++++ b/bsd/dev/sweet_wlan_radio.h
+@@ -449,22 +449,32 @@
+  * Join of the SAME SSID (and the same BSSID when the request names one) succeeds with a printed note and the ASSOC_DONE event (Set 20 -> Get 21 answers success); any other join, and leave,
+  * are refused with a GAP (a leave would need the engine to disassociate: not built, W-JOIN). */
+ /* patch 0434: the RSN IE (id 48) of the scan record for this join (SSID, and the BSSID when the request names one), from the latest scan list, else from the kept target record of the same SSID. 1 = found */
+-static inline int swr_join_rsne(const struct swr *s, const struct swsta_join *j, uint8_t *out, uint32_t cap, uint32_t *olen)
++/* patch 0442: the record whose RSN IE is used is the STRONGEST one of this SSID (one network can be several APs with different RSN IEs, e.g. with or without
++ * the RSN capabilities field: run sf2 2026-11-28, M3 RSNE 26 B vs the first record's 22 B); its BSSID goes to *bssid_out (may be NULL) so the join targets that AP. */
++static inline int swr_join_rsne(const struct swr *s, const struct swsta_join *j, uint8_t *out, uint32_t cap, uint32_t *olen, uint8_t *bssid_out)
+ {
+ 	uint32_t i;
++	int found = 0;
++	int32_t best = -1000;
+ 	for (i = 0; i <= s->n; i++) {
+ 		const struct swsta_bss *b = i < s->n ? &s->bss[i] : (s->kept_bss_ok ? &s->kept_bss : NULL);
+ 		uint32_t p = 0;
+ 		if (b == NULL || b->ssid_len != j->ssid_len || !swr_eqn(b->ssid, j->ssid, j->ssid_len)) continue;
+ 		if (j->has_bssid && !swr_same6(b->bssid, j->bssid)) continue;
++		if (found && b->rssi <= best) continue;
+ 		while (p + 2u <= b->ie_len) {
+ 			uint32_t id = b->ie[p], l = b->ie[p + 1];
+ 			if (p + 2u + l > b->ie_len) break;
+-			if (id == 48u && 2u + l <= cap) { SWSTA_MEMCPY(out, b->ie + p, 2u + l); *olen = 2u + l; return 1; }
++			if (id == 48u && 2u + l <= cap) {
++				SWSTA_MEMCPY(out, b->ie + p, 2u + l); *olen = 2u + l;
++				if (bssid_out) SWSTA_MEMCPY(bssid_out, b->bssid, 6);
++				found = 1; best = b->rssi;
++				break;
++			}
+ 			p += 2u + l;
+ 		}
+ 	}
+-	return 0;
++	return found;
+ }
+ 
+ /* patch 0434: a join the kept link cannot answer by itself (another SSID, or any join after Set 22) is handed to the keep thread, which re-joins with the request's SSID and key (the
+@@ -472,12 +482,13 @@
+  * Accepted: kept.joined cleared, kept_down set (swr_kept_up posts ASSOC_DONE when the re-join is UP), the kept SSID becomes the requested one. 0 = handed over, else refused (a GAP). */
+ static inline int swr_join_switch(struct swr *s, const struct swsta_join *j, int same)
+ {
+-	uint8_t rsne[64];
++	uint8_t rsne[64], tb[6];
+ 	uint32_t rl = 0, i, n;
+ 	int ok_akm = 0, rc;
++	struct swsta_join jj;
+ 
+ 	s->sw_reqs++;
+-	if (!swr_join_rsne(s, j, rsne, sizeof rsne, &rl)) {
++	if (!swr_join_rsne(s, j, rsne, sizeof rsne, &rl, tb)) {
+ 		if (!same) { s->sw_refused++; swr_gap(s, "join switch refused: no RSN IE for this SSID in the scan list (scan first)"); return SWSTA_EOPNOTSUPP; }
+ 		rl = 0;
+ 	} else {
+@@ -488,7 +499,9 @@
+ 		if (!ok_akm) { s->sw_refused++; swr_gap(s, "join switch refused: the network's RSN IE has no PSK AKM (only WPA2-PSK)"); return SWSTA_EOPNOTSUPP; }
+ 	}
+ 	if (j->key_kind == SWSTA_KEY_NONE && !same) { s->sw_refused++; swr_gap(s, "join switch refused: no key for another network (open networks not built)"); return SWSTA_EOPNOTSUPP; }
+-	rc = s->swreq(s->swreq_cx, j, rl ? rsne : NULL, rl);
++	jj = *j;
++	if (rl && !jj.has_bssid) { jj.has_bssid = 1; SWSTA_MEMCPY(jj.bssid, tb, 6); }   /* patch 0442: join the AP whose RSN IE the 4-way will compare */
++	rc = s->swreq(s->swreq_cx, &jj, rl ? rsne : NULL, rl);
+ 	if (rc != 0) { s->sw_refused++; swr_gap(s, "join switch refused by the keep thread (busy or not armed, see the line above)"); return SWSTA_EIO; }
+ 	s->kept.joined = 0;
+ 	s->kept_down = 1;
+diff --git a/bsd/dev/sweet_wlan_a80211.c b/bsd/dev/sweet_wlan_a80211.c
+--- a/bsd/dev/sweet_wlan_a80211.c
++++ b/bsd/dev/sweet_wlan_a80211.c
+@@ -247,11 +247,11 @@
+  * (sweet_wlan_l25_hs.h swl25_live, copied by the caller before the engine record is reused); `ok` says which were read (1 ssid, 2 bssid, 4 channel, 8 rssi). Read once, not refreshed (a GAP says so). The radio then answers joined (sweet_wlan_radio.h swr_kept_set), the station is told so (ASSOC_DONE -> kev 9, 2, 3, 4)
+  * once the handler is installed. Prints the install line of sweet_wlan_a80211_attach and `SWEET WLAN: A80211 kept link announced` on success; any refusal is a WIFI GAP and nothing is announced. Returns 0 or a positive errno. */
+ /* patch 0434 (Settings join): Set 20 for another network goes to the keep thread (sweet_wlan.c), which re-joins; this runs under sw_a80211_mtx and only fills the keep thread's mailbox */
+-extern int sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen);
++extern int sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen, const uint8_t *bssid);
+ static int
+ sw_join_req(void *cx __unused, const struct swsta_join *j, const uint8_t *rsne, uint32_t rlen)
+ {
+-	return sweet_wlan_keep_join_request(j->ssid, j->ssid_len, j->key, j->key_len, j->key_kind, rsne, rlen);
++	return sweet_wlan_keep_join_request(j->ssid, j->ssid_len, j->key, j->key_len, j->key_kind, rsne, rlen, j->has_bssid ? j->bssid : NULL);   /* patch 0442: target BSSID */
+ }
+ 
+ /* patch 0434 self-test (boot-arg sweetwlanswtest, keep thread, outside the en0 lock): the kept network goes through the Settings path once, as Set 22 + Set 20 without a key would */
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -2443,15 +2443,16 @@
+ static struct {
+ 	uint32_t st;
+ 	uint8_t ssid[32], key[64], rsne[SWJ_RSNE_MAX];
++	uint8_t bssid[6];               /* patch 0442: the AP whose RSN IE was taken (ff x6 = wildcard) */
+ 	uint32_t slen, klen, rlen;
+ 	int kind;
+ 	uint32_t taken, refused;
+ } sw_jreq;
+ enum { SW_JK_NONE = 0, SW_JK_PASSPHRASE = 1, SW_JK_PMK = 2 };      /* = SWSTA_KEY_* of sweet_wlan_sta.h (not included here) */
+ static void sw_en0_kick(void);
+-int sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen);
++int sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen, const uint8_t *bssid);
+ int
+-sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen)
++sweet_wlan_keep_join_request(const uint8_t *ssid, uint32_t slen, const uint8_t *key, uint32_t klen, int kind, const uint8_t *rsne, uint32_t rlen, const uint8_t *bssid)
+ {
+ 	if (ssid == NULL || slen == 0u || slen > 32u || klen > sizeof sw_jreq.key || rlen > sizeof sw_jreq.rsne || !sw_rj.armed) {
+ 		printf("WIFI GAP: keep switch: join request refused (bad lengths or the re-join machine is not armed)\n");
+@@ -2475,6 +2476,11 @@
+ 		memcpy(sw_jreq.rsne, rsne, rlen);
+ 	}
+ 	sw_jreq.rlen = rlen;
++	if (bssid != NULL) {
++		memcpy(sw_jreq.bssid, bssid, 6);
++	} else {
++		memset(sw_jreq.bssid, 0xff, 6);
++	}
+ 	os_atomic_store(&sw_jreq.st, 2u, release);
+ 	sw_en0_kick();          /* wake the keep thread */
+ 	return 0;
+@@ -2504,7 +2510,7 @@
+ 	} else {
+ 		bad = 1;        /* e.g. a 64-digit hex key: not built */
+ 	}
+-	if (!bad && swj_join_ext_v1(join, sw_jreq.ssid, sw_jreq.slen, wild) != 0) {
++	if (!bad && swj_join_ext_v1(join, sw_jreq.ssid, sw_jreq.slen, sw_jreq.rlen ? sw_jreq.bssid : wild) != 0) {     /* patch 0442: the AP of the RSN IE */
+ 		bad = 1;
+ 	}
+ 	if (!bad && sw_jreq.rlen >= 8u) {

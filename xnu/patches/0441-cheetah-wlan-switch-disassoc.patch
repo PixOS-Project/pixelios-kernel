@@ -1,9 +1,11 @@
-Cheetah (2026-11-28): Settings join switch, attempt 1 no longer fails on the old association's DISASSOC. In w33 and in the human run of
-2026-11-28 (cycle-20261128T090703Z.log, another network with a typed passphrase) attempt 1 of every switch failed as "link lost while
-joining": the new join makes the firmware leave the old AP and its DISASSOC (11) arrives while attempt 1 joins; attempt 2 then came up.
-sw_jreq_step marks the episode (kl_switch); swg_ke_note notes the first DISASSOC while that switch joins as the old link's leave, not a
-verdict. Any later loss still fails the attempt; a real link loss clears the mark. Event bookkeeping only: no new firmware command.
-Unreviewed: the user waived the review for Wi-Fi join code (2026-11-27); local wip only.
+Cheetah (2026-11-28): re-join attempts no longer fail on the DISASSOC of the association the firmware leaves. In w33 and in the human run
+of 2026-11-28 (cycle-20261128T090703Z.log, another network with a typed passphrase) attempt 1 of every Settings switch failed as "link
+lost while joining": the new join makes the firmware leave the old AP and its DISASSOC (11) arrives while attempt 1 joins. In sf2
+(cycle-20261128T100131Z.log) attempts 2-9 failed the same way after a failed 4-way had left the AP associated: DISASSOC reason 8 (IEEE
+802.11 "the sending STA is leaving the BSS", our own leave) + LINK down reason 2. swg_ke_note now notes, while an attempt joins, the first
+DISASSOC of a switch (kl_switch, set by sw_jreq_step) and every DISASSOC with reason 8 as that leave, and accepts the LINK down (reason 2)
+after it as its tail. Any other loss still fails the attempt; a real link loss clears the switch mark. Event bookkeeping only: no new
+firmware command. Unreviewed: the user waived the review for Wi-Fi join code (2026-11-27); local wip only.
 
 diff --git a/bsd/dev/sweet_wlan_g2.h b/bsd/dev/sweet_wlan_g2.h
 --- a/bsd/dev/sweet_wlan_g2.h
@@ -24,16 +26,19 @@ diff --git a/bsd/dev/sweet_wlan_g2.h b/bsd/dev/sweet_wlan_g2.h
  		printf("SWEET WLAN: keep link DOWN cause %u status %u reason %u\n", ev->type, ev->status, ev->reason);
  	} else if (x->klink != 0u && (x->rj_state == SWG_RJ_DOWN || x->rj_state == SWG_RJ_JOINING) && swg_ke_tail(x, ev)) {
  		x->kl_tail = 1u;
-@@ -2462,6 +2464,12 @@
+@@ -2462,6 +2464,15 @@
  		}
  		printf("SWEET WLAN: keep rejoin: trailing LINK down (reason 2 = disassoc) of the lost association (cause %u) noted %s, not a verdict\n", x->kl_cause,
  		    x->rj_state == SWG_RJ_JOINING ? "while joining, the attempt goes on" : "before the attempt");
-+	} else if (x->klink != 0u && x->rj_state == SWG_RJ_JOINING && x->kl_switch != 0u && ev->type == SWG_E_EV_DISASSOC) {
-+		/* patch 0441 (w33 / cheetah 2026-11-28 [obs]: every Settings switch failed attempt 1 as "link lost while joining" on this event): the new join makes the firmware
-+		 * leave the old AP, and its DISASSOC (11) arrives while attempt 1 joins. Once per switch it is that leave, not a loss of the new link; any later loss still fails. */
++	} else if (x->klink != 0u && x->rj_state == SWG_RJ_JOINING && ev->type == SWG_E_EV_DISASSOC && (x->kl_switch != 0u || ev->reason == 8u)) {
++		/* patch 0441 (w33 / cheetah 2026-11-28 [obs]: every Settings switch failed attempt 1 as "link lost while joining" on this event): a new join makes the firmware
++		 * leave the AP it is still associated with, and that DISASSOC (11) arrives while the attempt joins. Once per switch, and always with reason 8 (IEEE 802.11 "disassociated
++		 * because the sending STA is leaving the BSS": our own leave; sf2 cycle-20261128T100131Z.log attempts 2-8 failed on 11/reason 8 + LINK down/reason 2 after a failed 4-way
++		 * left the AP associated), it is that leave, not a loss of the new link; the LINK down (reason 2) that follows is then its tail (kl_tail reset). Any other loss still fails. */
 +		x->kl_switch = 0u;
++		x->kl_tail = 0u;
 +		x->rj_ev_n++;
-+		printf("SWEET WLAN: keep rejoin: DISASSOC of the old association (status %u reason %u) noted while the switch joins, not a verdict (patch 0441)\n", ev->status, ev->reason);
++		printf("SWEET WLAN: keep rejoin: DISASSOC of the previous association (status %u reason %u) noted while joining, not a verdict (patch 0441)\n", ev->status, ev->reason);
  	} else if (x->klink != 0u && x->rj_state == SWG_RJ_JOINING) {
  		x->rj_ev_n++;
  		if (swg_ke_lost(ev)) {
