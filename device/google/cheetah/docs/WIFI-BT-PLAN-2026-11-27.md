@@ -198,3 +198,11 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
   Metal (none on this port). Next: find a WebKit preference that keeps DOM rendering out of the GPU process / off accelerated drawing.
   libsweetgl 02d0e4b (seed-based clean of CPU-written 'w30r'/'b3a8'/large surfaces) stays: correct, but not this bug.
 - Note for scripted runs: `sweetnull=` REPLACES the default list (backboardd,SpringBoard); always include both.
+
+## Root 26 (standard) flashed 2026-11-28 14:47Z
+
+- Flash with the user's explicit gate waiver (the formal gate stopped in its affected-tests pre-check: test_mkdevoverlay.py wants
+  ~/pixelios-artifacts/standard-root.txt, absent on this host).
+- First boot (`cycle-20261128T145141Z.log`, `tools/cheetah-standard-image --wdt 1500`, no overlay): SpringBoard, pixos-bluetool, en0 address,
+  patchram done, bluetoothd state On. The user paired a phone over Bluetooth: status "connected". [observed] Tearing again on this first
+  boot after the flash (tesync: 7251 of 7920 copies without a wait, frame-during-copy 2), as on the first boot after the root 25 flash.
