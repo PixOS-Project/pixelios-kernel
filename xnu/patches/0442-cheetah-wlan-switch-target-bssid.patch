@@ -4,11 +4,13 @@ picked another AP, its M3 carried a 26 B RSNE ("M3 RSNE differs from the beacon 
 (4-way timeout) and every later attempt failed. swr_join_rsne now takes the STRONGEST record of the SSID and returns its BSSID;
 swr_join_switch passes it on and sw_jreq_step joins that BSSID (wildcard only when no RSN IE is known). No new firmware command: the
 same join payload with a BSSID instead of ff:ff:ff:ff:ff:ff. Unreviewed: the user waived the review for Wi-Fi join code (2026-11-27);
-local wip only. Witness lines: the join target BSSID, and both RSN IEs (public AP data) when M3 differs.
+local wip only. Witness lines: the join target BSSID, and both RSN IEs (public AP data) when M3 differs. sw3 (cycle-20261128T105309Z.log)
+then showed the "expected" 22 B RSNE was our own association RSNE taken from the kept record (the AP sends 26 B: PSK + SAE, MFPC): scan
+records now win over the kept record, and a same-network switch without a new key keeps the boot join's RSN IEs and its wildcard join.
 diff --git a/bsd/dev/sweet_wlan_radio.h b/bsd/dev/sweet_wlan_radio.h
 --- a/bsd/dev/sweet_wlan_radio.h
 +++ b/bsd/dev/sweet_wlan_radio.h
-@@ -449,22 +449,32 @@
+@@ -449,22 +449,33 @@
   * Join of the SAME SSID (and the same BSSID when the request names one) succeeds with a printed note and the ASSOC_DONE event (Set 20 -> Get 21 answers success); any other join, and leave,
   * are refused with a GAP (a leave would need the engine to disassociate: not built, W-JOIN). */
  /* patch 0434: the RSN IE (id 48) of the scan record for this join (SSID, and the BSSID when the request names one), from the latest scan list, else from the kept target record of the same SSID. 1 = found */
@@ -23,6 +25,7 @@ diff --git a/bsd/dev/sweet_wlan_radio.h b/bsd/dev/sweet_wlan_radio.h
  	for (i = 0; i <= s->n; i++) {
  		const struct swsta_bss *b = i < s->n ? &s->bss[i] : (s->kept_bss_ok ? &s->kept_bss : NULL);
  		uint32_t p = 0;
++		if (i == s->n && found) break;	/* the kept record only when no scan record matched (sw3 2026-11-28: its RSN IE was our own 22 B association RSNE, not the AP's 26 B one) */
  		if (b == NULL || b->ssid_len != j->ssid_len || !swr_eqn(b->ssid, j->ssid, j->ssid_len)) continue;
  		if (j->has_bssid && !swr_same6(b->bssid, j->bssid)) continue;
 +		if (found && b->rssi <= best) continue;
@@ -44,7 +47,7 @@ diff --git a/bsd/dev/sweet_wlan_radio.h b/bsd/dev/sweet_wlan_radio.h
  }
  
  /* patch 0434: a join the kept link cannot answer by itself (another SSID, or any join after Set 22) is handed to the keep thread, which re-joins with the request's SSID and key (the
-@@ -472,12 +482,13 @@
+@@ -472,12 +483,13 @@
   * Accepted: kept.joined cleared, kept_down set (swr_kept_up posts ASSOC_DONE when the re-join is UP), the kept SSID becomes the requested one. 0 = handed over, else refused (a GAP). */
  static inline int swr_join_switch(struct swr *s, const struct swsta_join *j, int same)
  {
@@ -60,7 +63,7 @@ diff --git a/bsd/dev/sweet_wlan_radio.h b/bsd/dev/sweet_wlan_radio.h
  		if (!same) { s->sw_refused++; swr_gap(s, "join switch refused: no RSN IE for this SSID in the scan list (scan first)"); return SWSTA_EOPNOTSUPP; }
  		rl = 0;
  	} else {
-@@ -488,7 +499,9 @@
+@@ -488,7 +500,9 @@
  		if (!ok_akm) { s->sw_refused++; swr_gap(s, "join switch refused: the network's RSN IE has no PSK AKM (only WPA2-PSK)"); return SWSTA_EOPNOTSUPP; }
  	}
  	if (j->key_kind == SWSTA_KEY_NONE && !same) { s->sw_refused++; swr_gap(s, "join switch refused: no key for another network (open networks not built)"); return SWSTA_EOPNOTSUPP; }
@@ -122,16 +125,23 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
  	os_atomic_store(&sw_jreq.st, 2u, release);
  	sw_en0_kick();          /* wake the keep thread */
  	return 0;
-@@ -2504,7 +2510,7 @@
+@@ -2504,7 +2510,14 @@
  	} else {
  		bad = 1;        /* e.g. a 64-digit hex key: not built */
  	}
 -	if (!bad && swj_join_ext_v1(join, sw_jreq.ssid, sw_jreq.slen, wild) != 0) {
++	{	/* patch 0442: the same network without a new key keeps the boot join's RSN IEs (beacon and association, read from the firmware at L25) and its wildcard join;
++		 * the request's RSN IE may be the kept record's, which is our own association RSNE (sw3 2026-11-28: 22 B vs the AP's 26 B, every M3 dropped) */
++		if (sw_jreq.kind == SW_JK_NONE && sw_rj.rsne_beacon_len != 0u) {
++			sw_jreq.rlen = 0u;
++			memset(sw_jreq.bssid, 0xff, 6);
++		}
++	}
 +	if (!bad && swj_join_ext_v1(join, sw_jreq.ssid, sw_jreq.slen, sw_jreq.rlen ? sw_jreq.bssid : wild) != 0) {     /* patch 0442: the AP of the RSN IE */
  		bad = 1;
  	}
  	if (!bad && sw_jreq.rlen >= 8u) {
-@@ -2535,6 +2541,7 @@
+@@ -2535,6 +2548,7 @@
  		x->kl_switch = 1u;                      /* patch 0441: and its DISASSOC (11) while attempt 1 joins, once */
  		sw_jreq.taken++;
  		printf("SWEET WLAN: keep switch: join request %u taken (key kind %d, rsne %u B, group %s): re-join machine started\n", sw_jreq.taken, sw_jreq.kind, sw_jreq.rlen, tkip ? "TKIP" : "CCMP");
