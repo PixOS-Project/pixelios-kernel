@@ -155,3 +155,29 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
 - Boot image `~/pixelios-artifacts/scratch/img-r25/shim-boot-avb.img`: kernel with cheetah's BCM.hcd embedded (local stack, firmware outside
   git), best GPU args + `sweetcpu_bigfirst=4 sweetbt=1 sweetbtpatchram=1`, `sweetwdt_stop=1500` for the slow first boot after a flash.
 - Expected: bluetoothd runs, mediaserverd stops flooding launchd (~1.2 cores back), Settings > Bluetooth can be tried.
+
+## Human session 2026-11-28 (root 25 flashed 08:47Z) and the BT transport
+
+- Flash: root 25 via `tools/fflash-userdata.sh` (user OK; the formal gate waived by the user for this flash, `PREFLIGHT_GATE_WAIVER`).
+- Overlay gotcha [observed]: a ramdisk overlay that carries `System/Library/xpc/launchd.plist` replaces the root's whole job list. overlay47
+  (GPU work) was made before root 25 and has no com.apple.bluetoothd job, so the first boot (`cycle-20261128T085532Z.log`) ran without
+  bluetoothd. overlay48 = overlay47 + root 25's bluetoothd job (read with tools/hfs_read.py).
+- r25x (`cycle-20261128T090703Z.log`, overlay48, Wi-Fi command line): bluetoothd runs; idle load gone: mediaserverd ~1 s CPU after 4 min
+  (287 s in the run without bluetoothd), launchd 10 s (296 s). [observed] Tearing seen by the user on the first boot after the flash, gone on
+  this boot (the first boot had tesync waits avg 6.1 ms instead of ~0.1 ms: phase lock lost under the first-boot load) [observed / guess for the cause].
+- Wi-Fi: the user joined another network with a typed passphrase from Settings: `join switch handed to the keep thread: another network,
+  key kind 2` -> attempt 1 failed (`link lost while joining`, the old AP's DISASSOC) -> attempt 2 up, `configd en0 add address 10.x.x.x`. [observed]
+  Patch 0441 notes that first DISASSOC of a switch as the old link's leave.
+- Status bar showed 1 bar while Settings showed full bars; the keep thread read -39 dBm; Get 16 was asked twice per boot, no RSSI event was
+  ever posted. Our Get 16 puts the value at +8, which is `rssi_unit` in itlwm's apple80211_rssi_data; Get 17 answered noise 0 dBm.
+  Patch 0439 (`sweetwlanrssi=1|2`) tests the layout and posts APPLE80211_M_RSSI_CHANGED (39). Needs the user's eyes on the status bar.
+- Bluetooth: with bluetoothd alone, Settings showed Off + spinner: stock BlueTool (com.apple.BlueTool, `/usr/sbin/BlueTool -R`) looped
+  with "Device not open yet" and bluetoothd never opened the transport. Main's answer is pixos-bluetool (pixelios-userland `bluetool/`,
+  root tweak `PIXOS_BLUETOOL_BIN`). Built here with the theos clang/ld and signed with theos `ldid -S` (no rcodesign on this host), put
+  into overlay49 at `/usr/local/libexec/pixos-bluetool` with the com.apple.BlueTool job's ProgramArguments changed (as tweak_bluetool does).
+- bt1 (`cycle-20261128T093550Z.log`, overlay49): `pixos-bluetool: control opened after 23 retries` (the kernel bring-up holds the UART
+  ~45 s; the first request timed out after 25 s and bluetoothd asked again), `hci_rev=0x20cb`, btaddress written and read back, scripts
+  boot/init result 0; bluetoothd `IOAOSSKYSETCHANNELSPEC`, `connected: UART RX now goes to the channel`, `Update Dynamic Store with
+  state On`. The user: Bluetooth is on in Settings and devices are found. [observed]
+- Safari: page loads (progress bar, the app banner renders) but the page content stays black; no large format-0 surface reached backboardd
+  this time, com.apple.WebKit.GPU sends IOSurface selector 44 (accepted, reply zeroed). Witness patch 0440 (`sweetsurfweb=1`).
