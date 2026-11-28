@@ -227,3 +227,30 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
 - Brightness: backboardd/SpringBoard match IOPropertyMatch backlight-control and IODeviceTree:/backlight. Witness stage: xnu 0444
   SweetBacklight (sweetbacklight=1) + the D22AP /backlight node (mkadt, cheetah): `-> SweetBacklight` found by both. [observed] The panel
   is samsung,s6e3hc4 on DSIM0 0x1C2C0000; we send no DSI packet yet. The DCS 0x51 writer is a new hardware writer: user OK needed first.
+
+## Late evening 2026-11-28: stutter profiling and fixes
+
+Measured with the user's own swipes (SWEETGL_STALL=1,SWEETGL_FLUSHT=1 via tools/cheetah-standard-image --sweetenv-add; PACE windows with
+>= 30 animated frames averaged; libsweetgl from an overlay on root 27):
+
+| image | change | fps | late | per draw |
+|---|---|---|---|---|
+| C/D (`cycle-20261128T202755Z`, `T211136Z`) | root 27 baseline; Mesa b_ndebug=true made no difference | ~35 | 42% | 87 us |
+| E (`T214415Z`, profiling run) | same + sweetpcsamp=2 | 33 | 32% | 101 us |
+| F (`T215756Z`) | xnu 0446 (csf_wait polls 50 us for 2 ms) + sweet_drm_csf keeps BO mappings (userland cafd6ae) | 43-49 | 25-27% | 55-61 us |
+| G2 (`T223505Z`) | + xnu 0447 v2 (CSF totals for the 0343 present gate) + sweetfb_gate=1 + SWEETGL_REALFLUSH=2 | ~42 | 34% | 65 us |
+| G3 (`T224*`) | + sweet_drm_csf skips same-queue CPU sync waits | GPU queue fatal (CS fatal 0x40 loop), UI froze: reverted to opt-in (6810d15) |
+
+- Profiles (PC sampler, kernel stacks symbolised with llvm-symbolizer-21 on the kernel dSYM): before F, backboardd's kernel time was
+  csf_wait's 1 ms delay (11.5%), page faults (14%), FlushPoC in submit/vm_map, per-frame IOConnect unmap/map. After F the faults dropped to
+  ~5%; ~60% of kernel samples are now real waits for the GPU: sweet_drm_csf's run_syncs waits on the CPU for every GROUP_SUBMIT's wait
+  sync ops (Mesa chains each job to the previous one), so CPU and GPU never overlap, with or without the non-blocking glFlush.
+- G (0447 v1, csf.lock taken under the framebuffer lock): the kernel log stopped for good mid-boot while the UI ran (the user felt it
+  smoother than any run before); H (same kernel, no gate) logged normally; v2 reads lock-free and G2 logged normally.
+- 0447 side effect: sweet_mali_seq_peek now answers on gs201, so SweetFramebuffer's sweetfb_skip logic (present skip when nothing changed)
+  sees GPU seqnos for the first time on cheetah.
+- Next: (1) standard root 28 + kernel with 0446 (and the keep-map libsweetgl); (2) understand which dependencies Mesa expresses in the wait
+  sync ops before any CPU wait is dropped (G3); (3) the remaining per-frame "other" (~10-13 ms outside GL).
+- Brightness: SweetBacklight (0444) is found by backboardd but CoreBrightness never writes and backboardd stalls ~5 s per frame while it
+  is published (runs bm2/uxA): keep sweetbacklight off. 0445 (DCS 0x51 over DSIM0) is built, never run, needs the user's OK.
+- Interactive images now use --wdt 300 (user request).
