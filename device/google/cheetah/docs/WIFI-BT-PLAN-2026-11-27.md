@@ -193,7 +193,7 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
 - Status-bar RSSI: patch 0439 mode 1 posts RSSI_CHANGED (39) and answers Get 16/17 in itlwm's layout; not yet looked at by the user.
 - Safari black page (sf1-sf9; the scripted tap first hit Wallet at 566,2175 — Safari is the 2nd dock icon, 541,2910 in panel coordinates):
   com.apple.WebKit.GPU creates the page tiles (1125x1536 'w30r', several 'b3a8') and write-unlocks them, but the kernel view of every one
-  is all zero (0441 sampler: `kernel view nonzero 0/4096`), while a MobileSafari surface has content (580/4096). [observed] So WebKit's GPU
+  is all zero (0440 sampler: `kernel view nonzero 0/4096`), while a MobileSafari surface has content (580/4096). [observed] So WebKit's GPU
   process draws nothing into its surfaces; the black page is not a compositor or cache issue. Likely cause [guess]: its drawing path needs
   Metal (none on this port). Next: find a WebKit preference that keeps DOM rendering out of the GPU process / off accelerated drawing.
   libsweetgl 02d0e4b (seed-based clean of CPU-written 'w30r'/'b3a8'/large surfaces) stays: correct, but not this bug.
