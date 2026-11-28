@@ -1,0 +1,50 @@
+Cheetah (2026-11-28): Settings join switch, attempt 1 no longer fails on the old association's DISASSOC. In w33 and in the human run of
+2026-11-28 (cycle-20261128T090703Z.log, another network with a typed passphrase) attempt 1 of every switch failed as "link lost while
+joining": the new join makes the firmware leave the old AP and its DISASSOC (11) arrives while attempt 1 joins; attempt 2 then came up.
+sw_jreq_step marks the episode (kl_switch); swg_ke_note notes the first DISASSOC while that switch joins as the old link's leave, not a
+verdict. Any later loss still fails the attempt; a real link loss clears the mark. Event bookkeeping only: no new firmware command.
+Unreviewed: the user waived the review for Wi-Fi join code (2026-11-27); local wip only.
+
+diff --git a/bsd/dev/sweet_wlan_g2.h b/bsd/dev/sweet_wlan_g2.h
+--- a/bsd/dev/sweet_wlan_g2.h
++++ b/bsd/dev/sweet_wlan_g2.h
+@@ -276,6 +276,7 @@
+ 	uint8_t kl_new;                 /* set by the detector on the UP -> DOWN edge, cleared by the keep thread once it has told iOS (radio, en0) */
+ 	uint32_t kl_cause, kl_status, kl_reason;        /* the event that made the link DOWN */
+ 	uint32_t kl_up_n;               /* link-up events seen while DOWN outside a re-join attempt (a GAP each, not acted on) */
++	uint8_t kl_switch;              /* patch 0441: a Settings join switch (sw_jreq_step) is running: the old association's own DISASSOC (11) during attempt 1 is expected, noted once */
+ 	uint8_t kl_tail;                /* T-32: the trailing LINK down (reason SWG_E_LINK_R_DISASSOC) of a DEAUTH/DISASSOC loss was seen in this DOWN episode (1 also when the cause itself was a LINK down: no tail to wait for) */
+ 	/* patch 0282 (W-D6 boot B): the re-join state machine, driven by the keep thread (sweet_wlan_l25_hs.h swl25_rj_step); the events set the flags here */
+ 	uint8_t rj_state;               /* SWG_RJ_UP / DOWN / JOINING / KEYING; the detector sets DOWN, only swl25_rj_* move it on */
+@@ -2454,6 +2455,7 @@
+ 		x->kl_status = ev->status;
+ 		x->kl_reason = ev->reason;
+ 		x->kl_tail = ev->type == SWG_E_EV_LINK ? 1u : 0u;      /* T-32: a LINK-down cause has no trailing LINK down */
++		x->kl_switch = 0u;     /* patch 0441: a real loss is never a switch */
+ 		printf("SWEET WLAN: keep link DOWN cause %u status %u reason %u\n", ev->type, ev->status, ev->reason);
+ 	} else if (x->klink != 0u && (x->rj_state == SWG_RJ_DOWN || x->rj_state == SWG_RJ_JOINING) && swg_ke_tail(x, ev)) {
+ 		x->kl_tail = 1u;
+@@ -2462,6 +2464,12 @@
+ 		}
+ 		printf("SWEET WLAN: keep rejoin: trailing LINK down (reason 2 = disassoc) of the lost association (cause %u) noted %s, not a verdict\n", x->kl_cause,
+ 		    x->rj_state == SWG_RJ_JOINING ? "while joining, the attempt goes on" : "before the attempt");
++	} else if (x->klink != 0u && x->rj_state == SWG_RJ_JOINING && x->kl_switch != 0u && ev->type == SWG_E_EV_DISASSOC) {
++		/* patch 0441 (w33 / cheetah 2026-11-28 [obs]: every Settings switch failed attempt 1 as "link lost while joining" on this event): the new join makes the firmware
++		 * leave the old AP, and its DISASSOC (11) arrives while attempt 1 joins. Once per switch it is that leave, not a loss of the new link; any later loss still fails. */
++		x->kl_switch = 0u;
++		x->rj_ev_n++;
++		printf("SWEET WLAN: keep rejoin: DISASSOC of the old association (status %u reason %u) noted while the switch joins, not a verdict (patch 0441)\n", ev->status, ev->reason);
+ 	} else if (x->klink != 0u && x->rj_state == SWG_RJ_JOINING) {
+ 		x->rj_ev_n++;
+ 		if (swg_ke_lost(ev)) {
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -2532,6 +2532,7 @@
+ 		x->rj_lost = 0u;
+ 		x->kl_cause = SWG_E_EV_DISASSOC;        /* the old association's LINK down (reason 2) after the new join is the expected tail (swg_ke_tail), not a verdict */
+ 		x->kl_tail = 0u;
++		x->kl_switch = 1u;                      /* patch 0441: and its DISASSOC (11) while attempt 1 joins, once */
+ 		sw_jreq.taken++;
+ 		printf("SWEET WLAN: keep switch: join request %u taken (key kind %d, rsne %u B, group %s): re-join machine started\n", sw_jreq.taken, sw_jreq.kind, sw_jreq.rlen, tkip ? "TKIP" : "CCMP");
+ 	}
