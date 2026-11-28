@@ -7,6 +7,7 @@
 #   --wdt N      unattended cycle image: WDT_ARMED=1 and sweetwdt_stop=N (tools/cheetah-cycle needs both); without it the image is for the
 #                human: the watchdog stays petted and the phone stays in iOS.
 #   --extra      more tokens appended last (a knob for one run; a token that is already in the file wins, XNU takes the first).
+#   --sweetenv-add "A=1,B=2"   extra assignments for backboardd's sweetenv entry (e.g. SWEETGL_STALL=1 for the stutter witness).
 #   --no-wifi    no credentials and no Wi-Fi firmware in the payload, the sweetwlan* tokens are dropped.
 #   --overlay    a dev overlay as ramdisk (not needed with the standard root: an overlay carrying launchd.plist REPLACES the root's job list).
 #   --kernel     use this kernel instead of building the local hcd kernel.
@@ -25,7 +26,7 @@ GPUFW=${GPUFW:-$A/cheetah-fw/gpu/mali_csffw-legacy-r56p0.bin}
 WLANFW=${WLANFW:-$A/cheetah-fw/wlanfw-cheetah-s.bin}
 ARGS_FILE=$REPO/device/google/cheetah/standard/boot-args.txt
 DVFS="MIF:3172000,G3DL2:470000,G3D:400000,CPUCL1:1836000,CPUCL2:2048000"   # the DVFS201_REQ every run of 2026-11-27/28 used
-out="" wdt="" extra="" wifi=1 overlay="" kernel=""
+out="" wdt="" extra="" wifi=1 overlay="" kernel="" envadd=""
 fail() { echo "RESULT: FAIL cheetah-standard-image: $*"; exit 1; }
 while [ $# -gt 0 ]; do case "$1" in
 	--out) out=${2:-}; shift ;;
@@ -34,6 +35,7 @@ while [ $# -gt 0 ]; do case "$1" in
 	--no-wifi) wifi=0 ;;
 	--overlay) overlay=${2:-}; shift ;;
 	--kernel) kernel=${2:-}; shift ;;
+	--sweetenv-add) envadd=${2:-}; shift ;;
 	-h|--help) sed -n '2,/^set -uo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
 	*) fail "unknown argument $1" ;;
 esac; shift; done
@@ -45,6 +47,7 @@ for f in "$ARGS_FILE" "$GPUFW"; do [ -f "$f" ] || fail "missing $f"; done
 # command line
 cmd=$(grep -v '^[[:space:]]*#' "$ARGS_FILE" | tr -s ' \n' '\n' | grep -v '^$')
 [ "$wifi" = 1 ] || cmd=$(printf '%s\n' "$cmd" | grep -v '^sweetwlan')
+[ -z "$envadd" ] || { [[ $envadd =~ ^[A-Za-z0-9_]+=[^\ \;]*(,[A-Za-z0-9_]+=[^\ \;]*)*$ ]] || fail "--sweetenv-add wants VAR=value[,VAR=value]"; cmd=$(printf '%s\n' "$cmd" | sed "s#^\(sweetenv=backboardd:[^;]*\)#\1,$envadd#"); }
 [ -z "$wdt" ] || cmd=$(printf '%s\nsweetwdt_stop=%s\n' "$cmd" "$wdt")
 [ -z "$extra" ] || cmd=$(printf '%s\n%s\n' "$cmd" "$(printf '%s' "$extra" | tr -s ' ' '\n')")
 cmdline=$(printf '%s\n' "$cmd" | grep -v '^$' | paste -sd' ')
