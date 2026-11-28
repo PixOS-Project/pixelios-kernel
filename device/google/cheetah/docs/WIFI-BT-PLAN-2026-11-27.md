@@ -206,3 +206,6 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
 - First boot (`cycle-20261128T145141Z.log`, `tools/cheetah-standard-image --wdt 1500`, no overlay): SpringBoard, pixos-bluetool, en0 address,
   patchram done, bluetoothd state On. The user paired a phone over Bluetooth (status "connected") and AirPods connect too. [observed] Tearing again on this first
   boot after the flash (tesync: 7251 of 7920 copies without a wait, frame-during-copy 2), as on the first boot after the root 25 flash.
+- Safari on root 26 (`cycle-20261128T152020Z.log`, user: page still black): WebKit.GPU still creates 'w30r'/'b3a8' IOSurface tiles and leaves
+  them empty, so `WebKitDebugAcceleratedDrawingEnabled=false` in .GlobalPreferences did not reach WebKit (Bitmap backing would not be an
+  IOSurface). [observed] Open: which defaults domain MobileSafari's WKPreferences read on iOS 16.7, or MobileGestalt HasExtendedColorDisplay.
