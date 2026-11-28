@@ -209,3 +209,21 @@ Skywalk; (8) human: Settings toggle, scan, pair; (9) optional 4 Mbaud download. 
 - Safari on root 26 (`cycle-20261128T152020Z.log`, user: page still black): WebKit.GPU still creates 'w30r'/'b3a8' IOSurface tiles and leaves
   them empty, so `WebKitDebugAcceleratedDrawingEnabled=false` in .GlobalPreferences did not reach WebKit (Bitmap backing would not be an
   IOSurface). [observed] Open: which defaults domain MobileSafari's WKPreferences read on iOS 16.7, or MobileGestalt HasExtendedColorDisplay.
+
+## Evening 2026-11-28: Safari fixed (sRGB), root 27 standard, stutter and brightness
+
+- Safari: the D22AP /product artwork-display-gamut 'P3' makes MobileGestalt report an extended-colour display; WebKit then draws 10-bit
+  'w30r'/'b3a8' tiles that its GPU process leaves empty on this port. With 'sRGB' (mkadt PIXOS_ADT_GAMUT, cheetah default since 40255bf)
+  WebKit draws BGRA tiles (`kernel view nonzero 4096/4096`) and Safari shows pages (run g1 `cycle-20261128T153702Z.log`, user-confirmed).
+  [observed] Side effect: CA's display surfaces become BGRA too; libsweetgl f2ff327 feeds them to the panel twin, xnu 0443 lets only the
+  creator register a twin (SpringBoard's full-screen BGRA surfaces overflowed the 8-slot table, run g2). A dyld interpose of
+  IOSurfaceCreate does not see CA's creates (run g3).
+- Root 27 (sha 11564a6e, flashed 17:0xZ, user OK + gate waiver): new libsweetgl, no overlay needed; boot 2 (`cycle-20261128T172731Z.log`):
+  tearing gone, resolution good, Safari loads, Wi-Fi bars in the status bar now match Settings. [observed, user]
+- Stutter: user feels it; SWEET FPS median 20/s in that boot (P3 root 26 boot: 60/s, not comparable activity). STALL-ANIM gaps are almost all
+  "other" (outside GL), backboardd CPU only 2-7%. Found and fixed one per-frame cost: libsweetgl's seed_clean witness locked and sampled
+  the >4 MB sRGB display surfaces on every attach (fde39b1). Scripted swipes (sweetscript) produced no measurable animation (likely still
+  on the lock screen): the next stutter measurement needs the user's own swipes.
+- Brightness: backboardd/SpringBoard match IOPropertyMatch backlight-control and IODeviceTree:/backlight. Witness stage: xnu 0444
+  SweetBacklight (sweetbacklight=1) + the D22AP /backlight node (mkadt, cheetah): `-> SweetBacklight` found by both. [observed] The panel
+  is samsung,s6e3hc4 on DSIM0 0x1C2C0000; we send no DSI packet yet. The DCS 0x51 writer is a new hardware writer: user OK needed first.
