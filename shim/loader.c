@@ -267,6 +267,9 @@ const char *loader_boot(uintptr_t dtb)
 	uintptr_t entry_pa = p->entry_va + pa_of_va_base;
 	con_hex("JUMP", entry_pa);
 	con_str("XNU", "jumping (fbcon clears screen)");
+#ifdef BOOT_LOGO
+	con_logo();	/* the boot logo replaces the text on the panel (the log keeps every line) */
+#endif
 	LOADER_GS201_BEFORE_JUMP();	/* gs201: USB drain, WDT reload (loader_gs201.h) */
 
 	/* Everything was written with the MMU and caches off; drop any stale I-cache lines too. */

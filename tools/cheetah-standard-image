@@ -13,7 +13,8 @@
 #   --kernel     use this kernel instead of building the local hcd kernel.
 # Kernel: by default the local stack with cheetah's own BCM.hcd embedded (tools/bcm-hcd-stack + tools/xnu-local-build --label hcd); the
 #   firmware never enters git. Root: the standard root of pixelios-userland tools/build-cheetah-standard-root.sh (flashed by the human).
-# Inputs outside git (env overrides): BCM_HCD, GPUFW, WLANFW, and the repo's .env (PIXOS_WIFI_SSID / _PSK / _SECURITY). The Wi-Fi
+# Inputs outside git (env overrides): BCM_HCD, GPUFW, WLANFW, BOOT_LOGO_PNG (iOS ProgressUI apple-logo@3x~iphone.png: the shim's
+#   boot logo, skipped when absent), and the repo's .env (PIXOS_WIFI_SSID / _PSK / _SECURITY). The Wi-Fi
 #   credential blob lives only in a 0700 dir under /run/user/$UID and is deleted right after mkpayload; nothing secret is printed.
 # Ends with one RESULT line: PASS (exit 0) or FAIL (exit 1).
 set -uo pipefail
@@ -109,6 +110,8 @@ blob_rm
 
 # boot image
 envs=(DVFS201_REQ="$DVFS" XNU_UFS=1)
+BOOT_LOGO_PNG=${BOOT_LOGO_PNG:-$A/bootlogo/apple-logo@3x~iphone.png}   # 2026-11-28: the shim draws iOS' boot logo (local IPSW asset, tools/mklogo.py)
+[ ! -f "$BOOT_LOGO_PNG" ] || envs+=(BOOT_LOGO="$BOOT_LOGO_PNG")
 [ -z "$wdt" ] || envs+=(WDT_ARMED=1)
 pixargs=(build cheetah --avb --usb-gadget --boot-xnu "$d/xnu.payload" --out "$out")
 [ "$wifi" = 0 ] || pixargs=(build cheetah --avb --usb-gadget --wlan-hold --boot-xnu "$d/xnu.payload" --out "$out")

@@ -128,7 +128,8 @@ AVBTOOL=${AVBTOOL:-$tp/avbtool.py}
 # when detached from git), so the pulled pstore log names its build.
 build_id=$(git rev-parse --short HEAD 2>/dev/null || date -u +%Y%m%d)
 CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -march=armv8-a+crc -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra -Werror -I$O -include $O/board_config.h -DPSTORE_BUILD_ID=\"$build_id\""
-[ -z "$payload" ] || [ ! -f "$payload" ] || CFLAGS="$CFLAGS -DSHIM_PAYLOAD_SIZE=$(stat -c %s "$payload")ULL"	# boot speed: loader.c checks the ramdisk tail first (payload.c shim_find_payload_tail)
+[ -z "$payload" ] || [ ! -f "$payload" ] || CFLAGS="$CFLAGS -DSHIM_PAYLOAD_SIZE=$(stat -c %s "$payload")ULL"
+[ -z "${BOOT_LOGO:-}" ] || CFLAGS="$CFLAGS -DBOOT_LOGO"	# cheetah boot logo: header generated below, once $O exists	# boot speed: loader.c checks the ramdisk tail first (payload.c shim_find_payload_tail)
 [ "$usb2" = 0 ] || [ "$usb_gadget" = 1 ] || { echo "--usb2 needs --usb-gadget (or --udump)" >&2; exit 2; }
 [ "$pr3_marker" != 1 ] || [ "$boot_xnu" != 1 ] || { echo "--pr3-marker is a shim-only probe (site A is XNU RAM)" >&2; exit 2; }
 [ "$pr3_marker" != 1 ] || [ "$gs101" = 1 ] || { echo "--pr3-marker needs a gs101 board (try_write32)" >&2; exit 2; }
@@ -435,6 +436,9 @@ if [ "$qrlog" = 1 ]; then
 	CFLAGS="$CFLAGS -DQRLOG -I../qrlog -I../qrlog/stubs"
 fi
 mkdir -p "$O"
+if [ -n "${BOOT_LOGO:-}" ]; then	# cheetah boot logo (tools/mklogo.py): a local IPSW asset, the header lands in $O only
+	python3 -I ../tools/mklogo.py "$BOOT_LOGO" 1440 1125 > $O/bootlogo.h || { echo "build: BOOT_LOGO=$BOOT_LOGO: mklogo failed"; exit 1; }
+fi
 "$PYTHON" ../tools/boards.py "$board" $O/board_config.h
 [ -f "../$("$PYTHON" ../tools/boards.py "$board" --get soc_dir)/wlan_seq.json" ] && "$PYTHON" ../tools/boards.py "$board" $O/wlan_seq.h --wlan-seq	# gs101, gs201: wlanlink.c is compiled (and audited) every build
 # the gs201 --wlan-link host test (wlanlink_gs201_host_test.c) runs on every board's build: the cheetah board header and the gs201 table, generated apart from this board's
