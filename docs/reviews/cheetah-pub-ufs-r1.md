@@ -1,0 +1,29 @@
+<!-- Publication review, package 2 (ufs), 2026-11-29. Reviewer: DeepSeek V4.1 Flash (opencode-go/deepseek-v4.1-flash, plan agent, read-only, different family; AGENTS.md rule 8). Reviewed tree: kernel wip/cheetah-on-main at ac64cac. Prompt: device/google/cheetah/docs/REVIEW-REQUEST-2026-11-29.md. Reviewer output below, unedited except for dropping its 'I'll start by reading' preamble line(s). The author's disposition of every finding: device/google/cheetah/docs/PORT-STATUS.md, section 'Publication review 2026-11-29'. -->
+
+## Review — package 2 (**ufs**), `wip/cheetah-on-main` vs `origin/main`
+
+What I checked beyond the files: the shim doorbell guard and its audit, `soc/google/gs101/` for regressions (empty diff), the write path's bounds and partition selection (patch 0028/0030), the generated tables against `ufsphy_tables.h` consumers, and tree + branch history for identifiers (only synthetic MACs: `02:00:5e:77:ee:0x`, `02:50:49:58:45:4c` = "PIXEL").
+
+**Clean (stated positively, so it isn't re-litigated):** `shim/ufs.c` still has no write path — one doorbell write (line 214), gated by `op_ok = op == 0x00 || op == 0x25 || op == 0x28` and `DD != 1`, and `tools/test-bluejay-boot.py:154-229` still audits exactly that. `0372`/`0413` are gs201-gated (`su.byte_gran`, per-slot UCD, `cmd_type`, PRD fill, 64 KiB cap, rotation, AHIT) and compile to the old values for gs101. No firmware, vendor source, Apple asset or binary in the diff.
+
+### SHOULD-FIX
+
+**S1 — uncited gs201 constant, plus a dead gs101 PMU macro.** `soc/google/gs201/shim/ufsinit.c:432-435` `uint32_t shr = rd(SYSREG + 0x710) … wr(SYSREG + 0x710, shr | 3);` The offset and value `0x3` are cited only for gs101 (`soc/google/gs101/docs/07-gs101-ufs-bringup.md:101-103`, `dmem-coherent` + `samsung,sysreg … 0x710`). Nothing in `soc/google/gs201/docs/` records `0x14420710`; the comment claims it is "the confirmed gs201 sysreg", which is not backed. Also `ufsinit.c:22-27` hard-codes HCI/VS/UNIPRO/PMA/SYSREG although `soc/AGENTS.md` makes `soc.json` the place for them (`soc.json` has only `ufs_base`). Scenario: if gs201's `sysreg_hsi2` shareability field moved, this RMW rewrites an unrelated field of another block — volatile, but the one write in the package with no gs201 source. Fix: cite the gs201 DT node + vendor `exynos_ufs_shareability`, or drop the write. Related footgun: `#define PMU 0x17460000UL` (line 27) is gs101's PMU inside a gs201 file whose comment says gs201's is `0x18060000`; a later edit that uses it faults in another block.
+
+**S2 — `ufsroot` can name any partition, and `ufsrw=1` will then write it.** `0028` (patch line 507) `char want[64] = "userdata"; PE_parse_boot_argn("ufsroot", …)`, and the only guard (`0030`, patch line 80) bounds writes to *that* partition's LBA range. Scenario: a human types `ufsroot=boot ufsrw=1 rootrw=1` while chasing a mount problem and writes inside `boot`. Cost of the fix is one `strcmp(want, "userdata")` refusal when `ufsrw` is set — worth it before this is public.
+
+**S3 — `ufs_recover()` resets the controller and device but not the PHY.** `xnu/patches/0372-…patch:132-210`: `ufs_wr(VS_BASE + VS_SW_RESET, 3); … VS_DEVICE_RST 0/1;` then only UTRLBA, `VS_UTRL_NEXUS`, `REG_HCE` and `DME_LINKSTARTUP`. gs101's cold init applies the PHY/PCS/PMA tables *before* link startup (`ufsinit.c:446-456`). Scenario: a command wedges, `ufs_recover()` succeeds, the retried command completes on an M-PHY at reset defaults — marginal timing, i.e. exactly the silent catalog damage `0413` exists to diagnose. Either re-apply the tables or refuse to retry WRITE commands after recovery. (Highest priority of the four; still not a blocker under the stated list.)
+
+**S4 — the sequence silently drops rows the vendor runs.** `ufsinit.c:160-165` `default: break; /* waits handled elsewhere / not used yet */` swallows `UFS_L_UNIPRO_ADAPT_LENGTH` (`ufsphy_tables.h:219-220`, UniPro 0x3348/0x334C) and `UFS_L_EMB_CDR_WAIT` (`ufsphy_tables.h:279`, PMA 0xCE4). `power_mode_hs()` line 413 then polls `PMA + 0xCE0` bit 3, not 0xCE4. And `config_row()` never reads `c->pmd`, although `docs/08-gs201-ufs-phy.md:69` says rows are filtered by it (`ufsphy_calib_of_pwm` is emitted and unusable). Scenario: link comes up but with a calibration state the vendor never produces — the intermittent stalls 0372 spends three commits working around.
+
+### NIT
+
+**N1 — comment corruption from the `int`→`int32_t` pass.** `shim/ufs.c:190` `zero(buf, len); /* a int16_t DMA must not leave the previous block looking valid */` and `:248` `/* int16_t transfer: residual != 0 */` — both now say nothing. Same pass left doubled escapes at `146/148`, `342/344`, `683/685`, `847/849`.
+**N2 — stale docs.** `soc/google/gs201/docs/gs201-facts.md:62` "`ufsinit.c` and `ufsdiag.c` … write and read **nothing** yet", `:88` "refuses UFS", `:78` "Do not boot such an image"; `shim/ufsinit.h:7` "bluejay only; other boards return -1".
+**N3 — series hygiene.** `0371` places `extern int sweet_is_gs201(void);` between `ufs_go`'s doc comment and the function (patch line 25); `0372` then moves it. Intermediate state is misleading, final state fine.
+**N4 — verify scope.** `0413`: `if (su.verify && nb <= UFS_IO_MAX)` means a `sweetufsverify=1` boot on sweet silently verifies nothing above 64 KiB. Harmless on cheetah (cap makes it always true); say so in the header.
+**N5 — audit reach.** `shim/AGENTS.md` asks that new registers extend `tools/test-bluejay-boot.py`; the gs201 `ufsinit.c` register set is unaudited (gs101's was too, and `0x16` there would false-positive the query check at `test-bluejay-boot.py:224`). Not loosened, just not covered.
+
+The four SHOULD-FIX items are ordinary follow-ups: none writes a non-userdata partition unprompted, none touches PMIC/charger/thermal/OTP/display, and no audit was weakened.
+
+**PUBLISH OK AFTER FIXES: S1, S2, S3, S4**
