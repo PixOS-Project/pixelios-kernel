@@ -1432,7 +1432,7 @@ index 00000000..eae652b2
 +#endif /* SWEET_WLAN_L25_H */
 diff --git a/bsd/dev/sweet_wlan_l25_hs.h b/bsd/dev/sweet_wlan_l25_hs.h
 new file mode 100644
-index 00000000..3bbe13d6
+index 00000000..b4b2ca28
 --- /dev/null
 +++ b/bsd/dev/sweet_wlan_l25_hs.h
 @@ -0,0 +1,2387 @@
