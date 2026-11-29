@@ -7,8 +7,7 @@ request's PMK, or the kept PMK for the same network), builds a new join payload 
 L25 join row) and starts the patch 0282 re-join machine with the new PMK / payload / RSNE; UP tells iOS via sweet_wlan_a80211_kept_up
 (ASSOC_DONE) with the new SSID, en0 goes link off while it runs and on again at UP. sweetwlanswtest=N sends the kept network through
 the same path N s after the keep loop starts (leave + join without key), for unattended runs.
-Sends firmware commands (security iovars, join, wsec_key) through the existing re-join code. Unreviewed: the user waived the review for
-now (2026-11-27); local wip only. Secrets: key and PMK never printed, wiped after use.
+Sends firmware commands (security iovars, join, wsec_key) through the existing re-join code. Publication review 2026-11-29: docs/reviews/cheetah-pub-wifi-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md). Secrets: key and PMK never printed, wiped after use.
 
 diff --git a/bsd/dev/sweet_wlan_radio.h b/bsd/dev/sweet_wlan_radio.h
 --- a/bsd/dev/sweet_wlan_radio.h

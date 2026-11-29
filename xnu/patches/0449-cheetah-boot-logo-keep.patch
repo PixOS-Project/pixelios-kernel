@@ -2,7 +2,7 @@ Cheetah (2026-11-28): the framebuffer keeps the shim's boot logo. The shim now d
 tools/mklogo.py); AppleCLCD::start then cleared the whole panel (meant for the shim's log lines around a smaller logical screen), which put
 a black gap between the logo and the kernel's progress bar (user, run bl1: shim -> logo -> black -> progress bar -> logo -> lock screen).
 Scaled (cheetah: 1440x3119 of 1440x3120), only the panel outside the scaled area is cleared; unscaled boards keep the full clear.
-Framebuffer RAM only. Unreviewed: local wip only.
+Framebuffer RAM only. Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp

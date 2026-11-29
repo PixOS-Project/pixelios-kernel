@@ -5,7 +5,7 @@ the gaps: backboardd switches the display on, shows two frames, switches it off 
 of the first display-on is ignored and logged; later ones (power button, auto-lock) fade as before; sweetfb_bootoff=0 restores the old
 behaviour. Also: on that first display-on the kernel boot progress meter (video_console.c, enabled by launchd through
 kern.progressmeterenable, drawing straight into the panel framebuffer) is switched off; it was never stopped and showed as a white
-stripe after the power button (user 2026-11-28). Framebuffer bookkeeping only. Unreviewed: local wip only.
+stripe after the power button (user 2026-11-28). Framebuffer bookkeeping only. Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp

@@ -3,7 +3,8 @@ cheetah: sweetwdt_stop=N ends a test run through the watchdog
 After N s the pet thread stops; the CL0 watchdog (~59 s, measured) then resets
 the phone, which ABL sends to recovery with adb (observed 2026-11-18, hang
 test of 0175). An unattended run thus returns without a button press, using
-only the path already measured. Not yet run on hardware.
+only the path already measured. Not yet run on hardware when written; since run in every WDT_ARMED cycle image
+(tools/cheetah-cycle requires it; device/google/cheetah/docs/SESSION-2026-11-26.md).
 
 Ported onto main as 0410 (2026-11-20) from wip/cheetah-usb-wdt 0177: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Applied to bsd/dev/sweet_wdt_keepalive.c (see the port of 0175).
 

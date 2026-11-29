@@ -7,7 +7,7 @@ backend on cheetah: the first HCI read went to gs101 register addresses and took
 not ported to XNU yet.
 
 sweet_bt_init() now returns on gs201 with one `BT GAP` line before registering the controls or attaching the backend;
-bluejay and sweet are unchanged (sweet_is_gs201() is 0 there). No hardware access. Unreviewed.
+bluejay and sweet are unchanged (sweet_is_gs201() is 0 there). No hardware access. Publication review 2026-11-29: docs/reviews/cheetah-pub-bt-power-input-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 Written 2026-11-20 for the main merge (patch 0420).
 

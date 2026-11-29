@@ -5,7 +5,7 @@ dongle's index updates for the flow ring never reach host memory. Every 10 s the
 the en0 lock: H2D write/read slots 0..6 and D2H write/read slots 0..3 of the DMA index arrays (stride rw_index_sz 4, G2-verified),
 read with swg_hrd (host memory only, the helper en0l_h2d_sync uses), next to the host cursors of the flow ring and the tx completion
 ring. No store, no firmware command, no register access.
-Unreviewed: local wip only.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-wifi-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 --- a/bsd/dev/sweet_wlan.c

@@ -8,7 +8,7 @@ SoC fact that differs is the PHY isolation word: on gs201 it is PMU syscon 0x180
 (gs201-pcie.dtsi:116), pinned here as SW_ISO_GS201 (soc.json wlan.pmu_pcie1_iso) and selected when /sweet-wlan carries
 compatible "google,gs201-bcm4389-pcie" (tools/mkadt.py from soc.json). A gs101 node takes exactly the old path (same
 checks, same messages): bluejay and sweet behaviour is unchanged. Needs the shim flavor --wlan-hold on cheetah.
-Unreviewed; no hardware result yet (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md, "Wi-Fi stage 2/3 on gs201").
+No hardware result when written (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md, "Wi-Fi stage 2/3 on gs201").
 
 Ported onto main as 0417 (2026-11-20) from wip/cheetah-usb-wdt 0184: regenerated against main's stack 0001-0368 plus the
 ports before it. Difference to the wip patch: that one read the isolation word from the ADT's pmu-iso property without
@@ -18,7 +18,7 @@ accepted, so cheetah can run main's level 7+ stack. The wip 0185 (level 7 "alive
 RESET_ST after the release (swl_st_spin; only the IOCTL and RESET_CTL read-backs decide), W17 polls the shared address and
 version, and the firmware console dump exists in 0134 (run F1).
 
-HW-WRITE path, unreviewed: local wip only.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-wifi-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 --- a/bsd/dev/sweet_wlan.c

@@ -11,7 +11,7 @@ Vsync lock (run f15, 20261127T145947Z: the 16.667 ms emulated vsync drifts again
 a wait): with a phase the vsync timer deadline is put 0.5 ms after the predicted transfer end (probe-measured transfer time, period
 refined on references >= 30 frames apart), so CA and present() follow the panel; a reference older than ~10 s falls back to the
 free-running deadline until a wait refreshes it.
-Unreviewed: local wip only.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp

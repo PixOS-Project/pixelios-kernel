@@ -2,7 +2,7 @@ Cheetah (2026-11-28): Safari black-page witness, boot-arg sweetsurfweb=1 (opt-in
 shown) but the page content stays black; the large format-0 surface of run w32 did not appear, and com.apple.WebKit.GPU sends IOSurface
 selector 44, which this driver accepts and answers with zeros. The witness logs every surface create of the WebKit processes and
 MobileSafari (first 400, past the global first-64 cap) and every ignored selector they send (first 64: scalar inputs, struct sizes).
-Also: every WebKit write-unlock (first 48) samples the kernel view of the buffer (nonzero words of 4096). Log only. Unreviewed: local wip only.
+Also: every WebKit write-unlock (first 48) samples the kernel view of the buffer (nonzero words of 4096). Log only. Publication review 2026-11-29: docs/reviews/cheetah-pub-witness-misc-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp

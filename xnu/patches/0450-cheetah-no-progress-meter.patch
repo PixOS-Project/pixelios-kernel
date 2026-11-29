@@ -2,7 +2,7 @@ Cheetah (2026-11-28): boot-arg sweetnoprogress=1 keeps the kernel progress meter
 logo) stay on the panel until iOS draws its own boot logo: the shim draws nothing (PANEL_QUIET build), the framebuffer no longer clears
 the panel (0449) and ignores backboardd's boot-time display off (0448); the last thing drawing in between was the kernel's progress meter,
 switched on by launchd through kern.progressmeterenable and by the kernel itself when it acquires the screen (vc_progress_set). With the
-boot-arg both are ignored (the sysctl request is logged once). Unreviewed: local wip only.
+boot-arg both are ignored (the sysctl request is logged once). Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp

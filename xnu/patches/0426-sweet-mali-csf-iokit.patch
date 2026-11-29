@@ -1,6 +1,6 @@
 Patch 0426 (gs201 / cheetah): IOKit service + user client SweetMaliCSF for the Mali-G710 CSF core of patch 0425 (boot-arg sweetcsf=3 or 4).
 Every client gets its own GPU address space (a core VM, AS 2..7); BOs, binds at user-chosen GPU VAs, groups, submit, wait. The core behind it is a
-HARDWARE WRITER, unreviewed: local wip only (AGENTS.md rule 8).
+Publication review 2026-11-29: docs/reviews/cheetah-pub-gpu-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
 index eb25aa9..21f9786 100644

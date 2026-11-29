@@ -4,7 +4,7 @@ glFinish, so the CPU idles while the GPU draws and CPU and GPU never overlap. li
 without waiting and relies on 0343, which reads the gs101 JM seqnos (sweet_mali_seq_peek) - not up on gs201, so the gate would pass
 unfinished frames. sweet_mali_seq_peek now falls back to CSF totals (sweet_csf_seq_peek): submitted = all jobs handed to any queue,
 done = all jobs their queue's sync object passed, a destroyed group's jobs count as done; both only grow. v2: read lock-free (v1 took csf.lock under the framebuffer lock and the kernel log stopped for good on the first gated boot, run uxG; run uxH without the gate logged normally).
-Reads only (the scratch sync words). Unreviewed: local wip only.
+Reads only (the scratch sync words). Publication review 2026-11-29: docs/reviews/cheetah-pub-gpu-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 --- a/bsd/dev/sweet_mali_csf.c
 +++ b/bsd/dev/sweet_mali_csf.c

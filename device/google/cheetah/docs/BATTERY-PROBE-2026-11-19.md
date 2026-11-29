@@ -52,7 +52,8 @@ battery on a charger.
 ## iOS driver (patch 0183)
 - **Code.** `bsd/dev/sweet_max77759.c` does the reads. `bsd/dev/sweet_hsi2c.h` is a verbatim copy of `shim/hsi2c.h`; the
   gate checks that they are identical. `bsd/dev/sweet_max77759.h` decodes the values and is host-tested in
-  `shim/max77759_host_test.c` with the values above.
+  `shim/max77759_host_test.c` with the values above - on the original, unpublished branch `wip/cheetah-usb-wdt`; that test and
+  the identity check were not carried onto main yet (publication review 2026-11-29, bt-power-input S1).
 - **iOS side.** SweetBattery polls every 5 s when the ADT has `/sweet-battery` (board.json `battery`, cheetah only).
 - **Writes.** Same as the probe: only allowlisted HSI2C controller registers, never a chip register.
 - **Failures.** 8 failed samples in a row fall back to the static source.

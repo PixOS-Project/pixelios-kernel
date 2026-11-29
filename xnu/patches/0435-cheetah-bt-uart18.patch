@@ -5,7 +5,7 @@ on cheetah: UART18 0x181B0000, USI18 mode 0x180204E4 [2:0] := 1, CMU_APM 0x18000
 gs201, so the store audit adds both pin fields). Facts and clock decode from the shim's proven BT_HCI step (shim/shim.c bt_hci: HCI_Reset 0,
 Read_Local_Version HCI 5.1, LMP subversion 0x6209, 2026-11-19; WIFI-BT-RESEARCH-2026-11-19.md). On gs201 the patchram download is refused
 (the embedded image is bluejay's BCM.hcd; cheetah's differs) and sweetbt / sweetbtpatchram are off unless set to 1.
-Writes GPIO, pinctrl, USI mode and UART registers. Unreviewed: the user waived the review for now (2026-11-27); local wip only.
+Writes GPIO, pinctrl, USI mode and UART registers. Publication review 2026-11-29: docs/reviews/cheetah-pub-bt-power-input-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/bsd/dev/sweet_bt_uart.c b/bsd/dev/sweet_bt_uart.c
 --- a/bsd/dev/sweet_bt_uart.c

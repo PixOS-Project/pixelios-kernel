@@ -4,7 +4,7 @@ bsd/dev/sweet_touch_tcm.c runs only when the ADT has /sweet-tcm (tools/mkadt.py,
 cheetah). It repeats what the shim did on the device on 2026-11-19 (device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md,
 steps 2-5): touch pins to the Linux state, reset pulse, USI0 clock from OSCCLK, USI SPI mode, s3c64xx hwinit, identify,
 GET_APPLICATION_INFO, GET_TOUCH_REPORT_CONFIG, then a polled loop that parses REPORT_TOUCH with the device's own config
-(bsd/dev/sweet_tcm.h, host-tested in shim/tcm_host_test.c) and calls sweet_hid_touch() per slot.
+(bsd/dev/sweet_tcm.h, host-tested in shim/tcm_host_test.c on the original, unpublished branch wip/cheetah-usb-wdt; that test was not carried onto main yet) and calls sweet_hid_touch() per slot.
 
 SweetHIDTouch gains sweet_hid_touch_panel(w, h): the digitizer range in panel pixels. The default stays 1080x2400, so
 sweet is unchanged; cheetah sets 1440x3120 and contacts are mapped into the centred 1125x2436 logical screen (patch 0165

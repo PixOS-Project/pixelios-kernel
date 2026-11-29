@@ -59,8 +59,11 @@ Two things differ and both change what gets written:
    UFS node has that property (l. 5264), so cheetah uses the standard DWORD PRDT layout:
    `ufs_prdt_byte_gran = 0` (gs101 has no such property and uses the byte layout).
 
-`shim/ufsinit.c` and `shim/ufsdiag.c` in this directory therefore write and read **nothing** yet; they
-log a refusal. The next step is to extract the 38.4 MHz tables and the sequence from V
+*Superseded (2026-11-29):* `shim/ufsinit.c` / `shim/ufsdiag.c` now run the 38.4 MHz cold init from the generated
+`shim/ufsphy_tables.h` (xnu 0371/0372 on the kernel side; the iOS root mounts from userdata, observed on hardware).
+Known gaps from the publication review (`docs/reviews/cheetah-pub-ufs-r1.md`): the SYSREG 0x710 shareability write is cited
+for gs101 only, two vendor row types are skipped, `ufs_recover()` does not re-apply the PHY tables. The text below is the
+original Phase-0 plan: The next step is to extract the 38.4 MHz tables and the sequence from V
 (`ufs-cal-if.c`: `init_cfg`, `post_init_cfg`, `calib_of_pwm`, `calib_of_hs_rate_a/b`), put them in a
 generated `ufsphy_tables.h` with the generator and a research note, and get the result reviewed.
 
@@ -78,11 +81,15 @@ bluejay, not here.
   (0x17610000 / 0x2039000, channel 2, S2MPG10) is a different chip and must not be reused. gs201's
   PMIC (S2MPG12/13) rails have not been read.
 - **WLAN.** gs201's PCIe/PMU/pinctrl words differ (e.g. `iomem.txt` lists a PCIe controller at
-  0x11920000 that has no gs101 counterpart). No `wlan` block.
+  0x11920000 that has no gs101 counterpart). *Superseded:* `soc.json` now has a `wlan` block, cited in
+  `device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md`.
 - **GPU.** V `gs201-gpu.dtsi` exists; no addresses have been read or pinned here.
 - **Touch / keys.** V `gs201-cheetah-touch.dtsi` exists; the GPIO banks are not gs101's.
 
-## What a cheetah image does today
+## What a cheetah image did at Phase 0 (superseded)
+
+Today: `tools/cheetah-standard-image` builds the working image (device/google/cheetah/standard/). Phase-0 text:
+
 
 `soc/google/gs201/shim` refuses UFS, and `tools/pix build cheetah` can produce an image, but
 `device/google/cheetah/board.json` has `fb_base = 0` (the splash framebuffer is unmeasured). **Do not

@@ -10,7 +10,8 @@ New bsd/dev/sweet_max77759.c reads the gauge and the charger status block with t
 HSI2C read of bsd/dev/sweet_hsi2c.h (a verbatim copy of shim/hsi2c.h; shim/build.sh checks
 they are identical and runs shim/hsi2c_host_test.c) and decodes it with the pure
 bsd/dev/sweet_max77759.h (units from google-modules/bms 0dc346205b6b, host-tested in
-shim/max77759_host_test.c with the observed values). SweetBattery uses it when the ADT has
+shim/max77759_host_test.c with the observed values on the original, unpublished branch wip/cheetah-usb-wdt;
+that test and the shim/hsi2c.h identity check were not carried onto main yet). SweetBattery uses it when the ADT has
 /sweet-battery (tools/mkadt.py from board.json battery; only cheetah), polling every 5 s;
 sweet and bluejay are unchanged.
 
@@ -19,7 +20,7 @@ only byte sent to a device is a register number, so no chip register is written,
 read-to-clear CHG_INT 0xB0/0xB1 are never read. The controller is never initialised or
 reset: the read refuses unless it is in the observed idle state. 8 failed samples in a row
 fall back to the static source. Boot-arg sweetbattery=0: no bus access.
-Hardware-writing (I2C controller), unreviewed: local wip only.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-bt-power-input-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 Ported onto main as 0416 (2026-11-20) from wip/cheetah-usb-wdt 0183: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Merged with main's 0336 thermal temperature: the gauge temperature is published when the MAX77759 source measured it, else main's thermal / 25 C path; the poll period is 5 s for the MAX77759 source, else main's 30 s / 10 s.
 

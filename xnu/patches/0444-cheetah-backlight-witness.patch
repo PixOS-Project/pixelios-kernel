@@ -2,7 +2,7 @@ Cheetah (2026-11-28): SweetBacklight, the brightness slider's service, witness s
 SpringBoard match IOPropertyMatch { backlight-control = true } and read IODeviceTree:/backlight, and found neither in any cheetah boot, so
 the brightness slider drives nothing. This publishes backlight-control and an IODisplayParameters brightness range (0..2047 = DBVMax of
 the D22AP /backlight node, which tools/mkadt.py now copies for cheetah) and logs every property write and user-client open. No register
-access: the panel's brightness command (DSI) is a separate, reviewed step built on what this logs. Unreviewed: local wip only.
+access: the panel's brightness command (DSI) is a separate, reviewed step built on what this logs. Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/iokit/Kernel/arm/SweetBacklight.cpp b/iokit/Kernel/arm/SweetBacklight.cpp
 new file mode 100644

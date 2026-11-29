@@ -7,7 +7,7 @@
  * (captured cheetah DT, exynos-dm acpm-ipc-channel 1, cal_id & 0xFFFF; fvmap type == index observed 2026-11-27). Whether the gs201 firmware answers
  * FREQ_GET on channel 1 and acts on a FREQ_REQ is what this module finds out: every refusal and every non-answer is a console line.
  *
- * Unreviewed hardware writer (DVFS201_WRITE): local wip only (AGENTS.md rule 8).
+ * Hardware writer (DVFS201_WRITE). Publication review 2026-11-29: docs/reviews/cheetah-pub-boot-r1.md (no blocker).
  */
 #include <stdint.h>
 #include "console.h"

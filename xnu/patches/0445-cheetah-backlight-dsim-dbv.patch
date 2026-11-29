@@ -4,7 +4,7 @@ range only (DBV 4..2047 = 2..600 nits, no HBM / 0x53). Sources (kernel/google-mo
 @631ee003a376): cal_9845/regs-dsim.h register map, exynos_drm_dsim.c write order and 80 ms drain timeout, panel-samsung-s6e3hc4.c
 byte order and range; Linux v5.10 drm_mipi_dsi.c packet type. Guards: DSIM0 +0x30 must read the ABL's 3120-line value before the
 first write, both FIFOs must be empty before each packet, INTSRC error bits and drain timeouts count as failures, three failures turn
-the writer off. Writes DSIM0 INTSRC (done bits), PAYLOAD and PKTHDR only. Unreviewed hardware writer: local wip only; not run without
+the writer off. Writes DSIM0 INTSRC (done bits), PAYLOAD and PKTHDR only. Hardware writer. Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md). Still not run without
 the user's OK.
 
 diff --git a/iokit/Kernel/arm/SweetBacklight.cpp b/iokit/Kernel/arm/SweetBacklight.cpp

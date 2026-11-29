@@ -26,3 +26,6 @@ state. Everything here is local wip (AGENTS.md rule 8); the BT firmware, the Wi-
   overlay that carries `launchd.plist` replaces the root's whole job list (overlay47 hid bluetoothd on 2026-11-28).
 - For scripted diagnostics, `--extra "sweetnull=backboardd,SpringBoard,..."` adds to the defaults. sweetnull REPLACES its default list,
   so always name backboardd and SpringBoard again.
+- **The image carries your Wi-Fi passphrase.** Unless built with `--no-wifi`, the boot image embeds the credentials from the
+  gitignored `.env` (`shim/out/` is gitignored too). Treat every built image as a secret: never upload or share it.
+- Review state: see `../docs/PORT-STATUS.md`, section "Publication review 2026-11-29" (no blocker; open items listed there).

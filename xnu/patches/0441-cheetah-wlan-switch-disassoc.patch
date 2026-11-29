@@ -5,7 +5,7 @@ lost while joining": the new join makes the firmware leave the old AP and its DI
 802.11 "the sending STA is leaving the BSS", our own leave) + LINK down reason 2. swg_ke_note now notes, while an attempt joins, the first
 DISASSOC of a switch (kl_switch, set by sw_jreq_step) and every DISASSOC with reason 8 as that leave, and accepts the LINK down (reason 2)
 after it as its tail. Any other loss still fails the attempt; a real link loss clears the switch mark. Event bookkeeping only: no new
-firmware command. Unreviewed: the user waived the review for Wi-Fi join code (2026-11-27); local wip only.
+firmware command. Publication review 2026-11-29: docs/reviews/cheetah-pub-wifi-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/bsd/dev/sweet_wlan_g2.h b/bsd/dev/sweet_wlan_g2.h
 --- a/bsd/dev/sweet_wlan_g2.h

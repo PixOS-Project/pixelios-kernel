@@ -3,7 +3,7 @@ likely blocker is Get 12 (card capabilities), which this driver answers all zero
 from itlwm's apple80211_var.h:545-566 (TKIP 1, AES_CCM 3, PMGT 6, SHSLOT 9, SHPREAMBLE 10, TKIPMIC 12, WPA1 13, WPA2 14, WPA 15, WME 17;
 macOS, not iOS-verified). The layout is open: RE-A L6 says a 13-byte bitmap, itlwm says u32 version + bitmap. Mode 1 writes the bitmap
 at +0, mode 2 writes version 1 at +0 and the bitmap from +4. Answer data only: no firmware command, no register access.
-Unreviewed: local wip only.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-wifi-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/bsd/dev/sweet_wlan_sta.h b/bsd/dev/sweet_wlan_sta.h
 --- a/bsd/dev/sweet_wlan_sta.h

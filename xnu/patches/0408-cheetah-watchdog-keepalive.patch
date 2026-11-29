@@ -11,7 +11,8 @@ layout holds. A pet writes WTCNT := WTDAT read back from the register.
 
 Boot-args: sweetwdt=0 (stop it instead), sweetwdt_ms (period, 1000..20000,
 default 5000), sweetwdt_hang=N (test: interrupts off after N s, a reset must
-follow). Not yet run on hardware.
+follow). Not yet run on hardware when written; since run in every WDT_ARMED cycle image
+(tools/cheetah-cycle requires it; device/google/cheetah/docs/SESSION-2026-11-26.md).
 
 Ported onto main as 0408 (2026-11-20) from wip/cheetah-usb-wdt 0175: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Renamed for main: bsd/dev/sweet_wdt_keepalive.c, sweet_wdt_keepalive_start(), ADT node /sweet-wdt-keepalive (tools/mkadt_gs201.py) and log prefix `SWEET WDT KEEPALIVE:` - main's bsd/dev/sweet_wdt.c and /sweet-wdt are the gs101 re-arm driver of patch 0278. The boot-args stay sweetwdt=0 / sweetwdt_ms / sweetwdt_hang (main's sweetwdt=<period> is a different driver: do not pass both).
 

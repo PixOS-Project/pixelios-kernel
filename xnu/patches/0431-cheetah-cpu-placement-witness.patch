@@ -4,7 +4,7 @@ launches (SESSION-2026-11-26.md). The boot clock probe puts cpu 0-3 (A55) at ~1.
 ~2.0 GHz. Question: where do backboardd and SpringBoard run while CA animates? A kernel thread samples every processor's
 active_thread every 2 ms (lock-free, task pointers only compared) and prints one `SWEET CPUPLACE` row per 2 s with per-cpu percentages
 idle / backboardd / SpringBoard / kernel / other. Reads only, no register access, no hardware write.
-Unreviewed: local wip only.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-witness-misc-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
 --- a/osfmk/kern/exception.c

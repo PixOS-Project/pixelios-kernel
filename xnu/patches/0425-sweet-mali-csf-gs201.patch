@@ -1,4 +1,4 @@
-Patch 0425 (gs201 / cheetah, HARDWARE WRITER, unreviewed: local wip only, AGENTS.md rule 8): boot the Mali-G710 CSF firmware inside XNU and keep it
+Patch 0425 (gs201 / cheetah, HARDWARE WRITER; Publication review 2026-11-29: docs/reviews/cheetah-pub-gpu-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md)): boot the Mali-G710 CSF firmware inside XNU and keep it
 running (boot-arg sweetcsf=1, off by default). The sequence is the shim stage observed on hardware 2026-11-21 (shim/gpufw.c; boot=global-if
 version=01050000 ping=acked; device/google/cheetah/docs/GPU-G710-2026-11-21.md). The firmware comes from mkpayload.py --gpufw
 (/chosen/memory-map GPUFW). bsd/dev/gpufw.h is a byte-identical copy of shim/gpufw.h (tools/gen-wlan-hunks; shim/build.sh checks it).

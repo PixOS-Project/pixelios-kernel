@@ -9,7 +9,7 @@ New bsd/dev/sweet_pwrkey_acpm.c polls that register every 30 ms with one ACPM FU
 feeds edges to SweetHID key 0 (side button). The transaction is the pure header
 bsd/dev/sweet_acpm.h, a port of the shim's acpm.c read path (the one used on cheetah for the
 touch rail reads and the key probe), host-tested against a simulated APM in
-shim/acpm_xnu_host_test.c. Writes: only the ACPM queue words (request slot, request front,
+shim/acpm_xnu_host_test.c on the original, unpublished branch wip/cheetah-usb-wdt (not carried onto main yet). Writes: only the ACPM queue words (request slot, request front,
 doorbell bit, reply rear, INTCR0 bit); the PMIC is only read, never its read-to-clear INT
 registers. A busy channel is skipped; a timeout or 8 errors in a row stop the poll.
 ADT /sweet-pwrkey from soc.json gs201 acpm (+ pwrkey, mbox_size); no node, no driver (bluejay,

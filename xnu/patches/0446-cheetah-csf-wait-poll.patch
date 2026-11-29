@@ -1,7 +1,7 @@
 Cheetah (2026-11-28): GPU waits poll every 50 us for the first 2 ms (csf_wait). The PC sampler during user swipes (cycle-20261128T214415Z.log,
 sweetpcsamp=2, kernel stacks symbolised with the dSYM) put 11.5% of backboardd's kernel samples in thread_block < delay_for_interval <
 csf_wait: the 1 ms poll rounds every GPU wait up to the next millisecond, several waits per frame (UI ~36 fps, 42% late frames). The
-first 40 loops now poll every 50 us, then every 1 ms as before; same reads, same 20 ms kick rule. Unreviewed: local wip only.
+first 40 loops now poll every 50 us, then every 1 ms as before; same reads, same 20 ms kick rule. Publication review 2026-11-29: docs/reviews/cheetah-pub-gpu-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
 --- a/bsd/dev/sweet_mali_csf.c

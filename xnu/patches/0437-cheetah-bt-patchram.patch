@@ -2,7 +2,7 @@ Cheetah (2026-11-27): patchram download of cheetah's own BCM.hcd on gs201 (sweet
 git: it is embedded only in a local stack built with tools/bcm-hcd-stack --hcd <cheetah-fw>/firmware/brcm/BCM.hcd --sha256 c42039b3...
 On gs201 the image must have that sha256 (else refused, as patch 0435); the bluejay pins (chip id 0xaa, stock build 203 / rev 0x20cb) are
 logged instead of enforced, and the launch counts as patched when the controller leaves build 0 / rev 0x2000. gs101 unchanged.
-Unreviewed: the user waived the review for now (2026-11-27); local wip only.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-bt-power-input-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/bsd/dev/sweet_bt_uart.c b/bsd/dev/sweet_bt_uart.c
 --- a/bsd/dev/sweet_bt_uart.c

@@ -5,7 +5,7 @@ cycle-20261127T204335Z.log, boot without touches) found 78 % of backboardd's sam
 machine_choose_processor (the platform hook choose_processor consults first, a no-op on arm64) now returns the highest idle cpu >= N when the
 hint is below N or absent, and the idle search in choose_processor takes the highest idle cpu >= N before lsb_first. Absent / 0: unchanged.
 Scheduling policy only, no register access. More time on the big cores means more power and heat (the thermal witness stays as is).
-Unreviewed: local wip only.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-boot-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
 
 diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
 --- a/osfmk/arm64/machine_routines.c
