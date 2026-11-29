@@ -453,6 +453,7 @@ swd_wakereason_panic	xnu
 swd_waketimeout	xnu
 sweet_amfi_debug	patch:0035
 sweetaccel	patch:0084
+sweetbacklight	patch:0444
 sweetbattery	patch:0061
 sweetbt	patch:0189
 sweetbtkeepbaud	patch:0215
@@ -476,6 +477,8 @@ sweetchgicl	patch:0287
 sweetchgprobe	patch:0283
 sweetcntvct	patch:0125
 sweetcomplat	patch:0364
+sweetcpu_bigfirst	patch:0432
+sweetcpuplace	patch:0431
 sweetcpustat	patch:0121
 sweetcputop	patch:0341
 sweetcpuwatch	patch:0121
@@ -488,6 +491,7 @@ sweetel2	patch:0180
 sweetenv	patch:0110
 sweetepoch	patch:0345
 sweetfb_alpha	patch:0385
+sweetfb_bootoff	patch:0448
 sweetfb_copytime	patch:0164
 sweetfb_drawn	patch:0368
 sweetfb_fifo	patch:0368
@@ -501,6 +505,7 @@ sweetfb_noconsole	patch:0046
 sweetfb_scale	patch:0414
 sweetfb_skip	patch:0361
 sweetfb_strict	patch:0402
+sweetfb_tesync	patch:0428
 sweetfbhash	patch:0366
 sweetfblog	patch:0384
 sweetfbquiet	patch:0383
@@ -516,12 +521,18 @@ sweethidcount	patch:0155
 sweethidtest	patch:0058
 sweetiolog	patch:0049
 sweetiortc	patch:0123
+sweetipcl	patch:0438
+sweetipcldump	patch:0438
+sweetipcldumpid	patch:0438
+sweetipcldumpskip	patch:0438
 sweetjetsam_skip	patch:0392
 sweetkdbg	patch:0264
+sweetkevwit	patch:0436
 sweetkeys	patch:0087
 sweetkeysdelay	patch:0087
 sweetlat	patch:0153
 sweetlog	patch:0047
+sweetlog_quiet	patch:0430
 sweetlogts	patch:0115
 sweetmali	patch:0104
 sweetmalicache	patch:0266
@@ -536,6 +547,7 @@ sweetnav	patch:0243
 sweetnavstart	patch:0243
 sweetnofbcon	patch:0381
 sweetnogadget	patch:0379
+sweetnoprogress	patch:0450
 sweetnull	patch:0048
 sweetpace	patch:0146
 sweetpanic	patch:0195
@@ -583,6 +595,7 @@ sweetsurf_clientaddr	patch:0161
 sweetsurf_rowalign	patch:0159
 sweetsurfcpu	patch:0194
 sweetsurfscan	patch:0160
+sweetsurfweb	patch:0440
 sweetswipe	patch:0152
 sweetswipecount	patch:0155
 sweetswipems	patch:0220
@@ -619,11 +632,15 @@ sweetwdtabort	patch:0333
 sweetwdtparkfail	patch:0333
 sweetwifiirq	patch:0347
 sweetwlan	patch:0124
+sweetwlancaps	patch:0433
 sweetwlanflow	patch:0424
+sweetwlanidx	patch:0429
 sweetwlanka	patch:0313
 sweetwlankeep	patch:0268
 sweetwlanmac	patch:0174
+sweetwlanrssi	patch:0439
 sweetwlanrxpost	patch:0357
+sweetwlanswtest	patch:0434
 sweetwlantxage	patch:0424
 syscall_rejection_mode	xnu
 task_exc_guard_default	xnu

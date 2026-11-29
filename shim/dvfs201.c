@@ -2,12 +2,16 @@
  * dvfs201.c - gs201 (cheetah) ACPM DVFS read and opt-in requests (see dvfs201.h).
  * Freestanding, stack-only, no MMIO of its own.
  *
- * Source: the DVFS client is Linux exynos_acpm_get_rate / exynos_acpm_set_rate (soc/gs cal-if/acpm_dvfs.c), the same mailbox code the reviewed gs101
- * CPU --dvfs, GPU --gpu-clk and MIF --mif-clk paths use (acpm.c). gs201 channel and domain indexes: soc/google/gs201/soc.json acpm.dvfs and its notes
- * (captured cheetah DT, exynos-dm acpm-ipc-channel 1, cal_id & 0xFFFF; fvmap type == index observed 2026-11-27). Whether the gs201 firmware answers
- * FREQ_GET on channel 1 and acts on a FREQ_REQ is what this module finds out: every refusal and every non-answer is a console line.
+ * Source: the DVFS client is Linux exynos_acpm_get_rate / exynos_acpm_set_rate
+ * (soc/gs cal-if/acpm_dvfs.c), the same mailbox code the reviewed gs101 CPU --dvfs,
+ * GPU --gpu-clk and MIF --mif-clk paths use (acpm.c). gs201 channel and domain indexes:
+ * soc/google/gs201/soc.json acpm.dvfs and its notes (captured cheetah DT, exynos-dm
+ * acpm-ipc-channel 1, cal_id & 0xFFFF; fvmap type == index observed 2026-11-27).
+ * Whether the gs201 firmware answers FREQ_GET on channel 1 and acts on a FREQ_REQ is
+ * what this module finds out: every refusal and every non-answer is a console line.
  *
- * Hardware writer (DVFS201_WRITE). Publication review 2026-11-29: docs/reviews/cheetah-pub-boot-r1.md (no blocker).
+ * Hardware writer (DVFS201_WRITE). Publication review 2026-11-29:
+ * docs/reviews/cheetah-pub-boot-r1.md (no blocker).
  */
 #include <stdint.h>
 #include "console.h"
@@ -18,10 +22,12 @@
 #if defined(DVFS201) && SOC_GS201 && defined(ACPM_DVFS_CH) && defined(ACPM_DVFS_NALL)
 
 static const uint32_t d_idx[ACPM_DVFS_NALL] = { ACPM_DVFS_IDXS };
-static const char d_name[ACPM_DVFS_NALL][8] = { ACPM_DVFS_NAMES };	/* char arrays, not pointers: the shim has no absolute relocations */
+/* char arrays, not pointers: the shim has no absolute relocations */
+static const char d_name[ACPM_DVFS_NALL][8] = { ACPM_DVFS_NAMES };
 
 #ifdef DVFS201_WRITE
-/* { idx, kHz } in request order, validated by tools/boards.py dvfs201_requests (build.sh DVFS201_REQ) and again by acpm.c before anything is sent */
+/* { idx, kHz } in request order, validated by tools/boards.py dvfs201_requests
+ * (build.sh DVFS201_REQ) and again by acpm.c before anything is sent */
 static const uint32_t r_req[][2] = { DVFS201_REQS };
 #define N_REQ	(sizeof(r_req) / sizeof(r_req[0]))
 #endif
@@ -111,7 +117,8 @@ static void kline(const char *what, uint32_t dom, uint32_t khz)
 	con_str("DVFS201", line);
 }
 
-/* the gates of mifclk.c: a configured, verified DVFS channel whose descriptor validates and whose queues are empty; 0 = refused (printed) */
+/* the gates of mifclk.c: a configured, verified DVFS channel whose descriptor validates
+ * and whose queues are empty; 0 = refused (printed) */
 static uint32_t gates(struct acpm_cfg *c)
 {
 	struct acpm_chan h;
@@ -120,7 +127,8 @@ static uint32_t gates(struct acpm_cfg *c)
 
 	/* style-allow: assert audited object (dvfs201.o): every refusal is printed */
 	if (!c->dvfs_ch || !c->layout_verified || !c->elem_unit_verified || !counter_freq()) {
-		con_str("DVFS201", "GAP: gate: no DVFS channel / layout or elem unit unverified / no timer, nothing sent");
+		con_str("DVFS201", "GAP: gate: no DVFS channel / layout or elem unit unverified"
+			" / no timer, nothing sent");
 		return 0;
 	}
 	c->ch_id = c->dvfs_ch;
@@ -163,7 +171,8 @@ void dvfs201_run(void)
 	uint32_t khz, bad = 0;
 
 	/* style-allow: assert audited object (dvfs201.o): every outcome is a console line */
-	con_str("DVFS201", "start: FREQ_GET of every soc.json DVFS domain (gs201, channel ACPM_DVFS_CH)");
+	con_str("DVFS201",
+		"start: FREQ_GET of every soc.json DVFS domain (gs201, channel ACPM_DVFS_CH)");
 	acpm_cfg_init(&c);
 	if (!gates(&c))
 		return;
@@ -192,7 +201,8 @@ void dvfs201_run(void)
 			kline("already at", r_req[r][0], r_req[r][1]);
 		else if (e)
 			bad++;
-		wait_ticks(counter_freq() / 100);	/* ~10 ms for the firmware to act (guess, as mifclk.c) */
+		/* ~10 ms for the firmware to act (guess, as mifclk.c) */
+		wait_ticks(counter_freq() / 100);
 	}
 	for (uint32_t r = 0; r < N_REQ; r++) {
 		if (get_dom(&c, r_req[r][0], &khz, "get after") == 0 && khz != r_req[r][1]) {
@@ -200,7 +210,8 @@ void dvfs201_run(void)
 			bad++;
 		}
 	}
-	con_str("DVFS201", bad ? "SUMMARY: requests sent, NOT all confirmed (see GAP lines)" : "SUMMARY: every request confirmed by a FREQ_GET");
+	con_str("DVFS201", bad ? "SUMMARY: requests sent, NOT all confirmed (see GAP lines)"
+			     : "SUMMARY: every request confirmed by a FREQ_GET");
 #else
 	con_str("DVFS201", "SUMMARY: read-only image (DVFS201_READ), every domain answered");
 #endif

@@ -71,3 +71,5 @@ cam-frame.py	allowlisted		human-run: one webcam frame of the phone screen (cheet
 cheetah-cycle	allowlisted		human-run cheetah (Pixel 7 Pro) boot cycle (device/google/cheetah/docs/RUNBOOK.md); refuses any other product	cheetah merge onto main	2026-11-20
 gen-ufsphy-tables-gs201.py	allowlisted		maintainer: regenerates soc/google/gs201/shim/ufsphy_tables.h from the gs201 UFS PHY source	cheetah merge onto main	2026-11-20
 symbolicate-cache.py	allowlisted		human-run: maps a dyld shared cache runtime address to image+offset (cheetah userland debugging)	cheetah merge onto main	2026-11-20
+cheetah-standard-image	allowlisted		human-run: builds the cheetah (Pixel 7 Pro) standard boot image (device/google/cheetah/standard/README.md)	device runs 2026-11-28/29	2026-11-29
+mklogo.py	allowlisted		build helper called by shim/build.sh only with BOOT_LOGO set (optional cheetah boot logo, local IPSW asset)	cheetah boot-screen work 2026-11-28	2026-11-29

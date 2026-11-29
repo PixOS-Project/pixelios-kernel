@@ -2244,7 +2244,8 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 		video.base = 0;
 #endif
 #ifdef PANEL_QUIET
-	/* cheetah boot screen (user 2026-11-28): the bootloader's splash (Google logo) stays on the panel until iOS draws its own boot logo;
+	/* cheetah boot screen (user 2026-11-28): the bootloader's splash (Google logo) stays on
+	 * the panel until iOS draws its own boot logo;
 	 * the console keeps writing the RAM log, pstore and USB, never the panel (PANEL_QUIET build) */
 	video.base = 0;
 #endif
@@ -2890,7 +2891,8 @@ static void delay_ms(uint32_t ms)
 #if defined(TOUCH_PROBE) || defined(GPU_POWER) || defined(GPU_CLK) || defined(GPU_RAILS) \
 	|| defined(GPU_RAIL_ON) || defined(GPU_JOB) || defined(WLAN_RAILS) || defined(PMIC_SRC) \
 	|| defined(WLAN_LINK_RUN) || defined(SWEET_PROBE) \
-	|| defined(ACPM_RAILS_READ) || defined(PWRKEY_READ) || defined(GPU_L2) || defined(GPU_FW) || defined(DVFS201)
+	|| defined(ACPM_RAILS_READ) || defined(PWRKEY_READ) || defined(GPU_L2) || defined(GPU_FW) \
+	|| defined(DVFS201)
 uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) */
 {
 	return now();
