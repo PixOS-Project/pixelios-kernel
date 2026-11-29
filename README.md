@@ -1,6 +1,6 @@
 # PixOS: kernel and shim
 
-**Apple's XNU kernel and iOS 16 userland on a Google Pixel 6a (Tensor G1).**
+**Apple's XNU kernel and iOS 16 userland on a Google Pixel 6a (Tensor G1), and experimentally on a Pixel 7 Pro (Tensor G2).**
 
 [![xnu build](https://github.com/PixOS-Project/pixelios-kernel/actions/workflows/xnu.yml/badge.svg)](https://github.com/PixOS-Project/pixelios-kernel/actions/workflows/xnu.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -31,6 +31,16 @@ then lives in the phone's `userdata` partition. It is inspired by, and builds on
 > and the 2026-11-15 release note on the site; what comes next: [ROADMAP.md](ROADMAP.md).
 > **Disclaimer:** AI was used heavily to make this run on the Pixel 6a; it is based on ios-sweet.
 > The older single-run notes below (2026-10 / early 2026-11) are kept with their original run labels; where they say "not yet", the status above is newer.
+
+> **Status 2026-11-29 (Pixel 7 Pro, `cheetah`, Tensor G2 / gs201), experimental, one phone.** Observed on hardware in the
+> human tester's runs: iOS 16.7 boots with `fastboot boot` to the lock screen and home screen; **GPU-composited UI** (Mesa on the
+> Mali-G710 CSF; swipes at about 35 fps with the standard root, 43-49 fps with the newer libsweetgl in a test run on
+> 2026-11-28; stutter still visible), panel at full resolution, **touch**, power and volume keys,
+> battery level; **Wi-Fi** joins at boot and in Settings, switches networks, status-bar bars match Settings; **Bluetooth** turns on,
+> discovers, pairs and connects AirPods (no audio); **Safari** loads pages; one continuous boot screen (Google -> Apple -> lock
+> screen). **Not done:** audio, brightness control, camera, cellular, sensors, sleep/wake; the remaining stutter; Metal.
+> **Open review items** and known limitations: [device/google/cheetah/docs/PORT-STATUS.md](device/google/cheetah/docs/PORT-STATUS.md);
+> the standard image and its command line: [device/google/cheetah/standard/README.md](device/google/cheetah/standard/README.md).
 
 > **This is one of three repositories.** `pixelios-kernel` (this one): the pre-kernel shim, the XNU patch series, SoC and
 > device trees, and the test and boot tools. [pixelios-userland](https://github.com/PixOS-Project/pixelios-userland): the
@@ -80,7 +90,8 @@ Each item names the run or record it was seen in. Run labels refer to the mainta
 
 ## Hardware and safety
 
-- A **Google Pixel 6a** (`bluejay`) with an **unlocked bootloader**. Unlocking wipes the phone.
+- A **Google Pixel 6a** (`bluejay`), or for the experimental port a **Pixel 7 Pro** (`cheetah`), with an **unlocked bootloader**.
+  Unlocking wipes the phone.
 - Use a spare phone. Experimental code runs at the highest privilege level on it. Every step up
   to the final `userdata` flash uses `fastboot boot`, which writes nothing, and the phone can
   always be restored from Google's factory image. **Read [docs/SAFETY.md](docs/SAFETY.md) first.**
@@ -97,7 +108,10 @@ fastboot getvar product          # must say: bluejay
 fastboot boot shim/out/shim-boot-avb.img
 ```
 
-This boots the shim alone (it shows its log on the screen as QR codes and writes nothing to storage). You need an AArch64 bare-metal GCC,
+This boots the shim alone (it shows its log on the screen as QR codes and writes nothing to storage).
+On a Pixel 7 Pro the standard image is one command, `tools/cheetah-standard-image --out DIR` (check `fastboot getvar product` says
+`cheetah`, then `fastboot boot DIR/shim-boot-avb.img`); it needs the iOS root in `userdata` and the phone's own firmware files, see
+[device/google/cheetah/standard/README.md](device/google/cheetah/standard/README.md). You need an AArch64 bare-metal GCC,
 Python 3, `adb`/`fastboot`; see [docs/BUILD.md](docs/BUILD.md) and [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
 The XNU kernel is built by GitHub Actions on a macOS runner ([workflow](.github/workflows/xnu.yml)) or locally without a Mac
 (`tools/xnu-local-build`, [docs/LOCAL-BUILD.md](docs/LOCAL-BUILD.md)); the iOS root image by `build-ios-root-rootless.sh` in
@@ -135,7 +149,8 @@ fastboot boot -> ABL -> shim (EL2, read-only, MMU off)
 | `docs/` | safety, build, automation, licensing, research, reviews |
 
 `tools/pix devices | check | build | new-device` is the entry point. **Another Pixel?** Start with
-[Adding a device](https://github.com/PixOS-Project/pixelios-site/blob/main/docs/PORTING.md); Pixel 6 and 6 Pro share the 6a's SoC tree.
+[Adding a device](https://github.com/PixOS-Project/pixelios-site/blob/main/docs/PORTING.md); Pixel 6 and 6 Pro share the 6a's SoC tree,
+Pixel 7 and 7a (also Tensor G2) would share the 7 Pro's gs201 tree (guess: not tried) (`soc/google/gs201/`, `device/google/cheetah/`).
 
 Documentation site: <https://pixos-project.github.io/pixelios-site/>.
 
