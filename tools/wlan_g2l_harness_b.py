@@ -98,7 +98,7 @@ static void check(const char *what, int got, int want_)
 	}
 }
 
-static uint8_t clmblob[12 * 1400 + 8];
+static uint8_t clmblob[14 * 1400 + 8];   /* SW_G2_CLMMAX 14 (cheetah's 18,348 B blob, 2026-11-20) */
 static void setclm(const uint8_t *p, uint32_t len, int goodcrc)
 {
 	sw_clm.p = p;
@@ -220,9 +220,12 @@ int main(void)
 	setclm(clmblob, 12u * 1400u, 1);
 	one("F3 layout, d4b 11, 16800 B CLM (the 12 chunks the table has)", SH, RI, RI + 0x4Cu, RA, RC, END, 1, 0);
 	check("d4b 11, 12 chunks: list size", (int)hw.g2n, 884); /* T-2543: +4 = the 7-channel escan payload words (T-0fdd), as the d4b 11 checks above */      /* T-1142: the count of want(), entry for entry equal to the glue list by one() above (the old 1445 predated the 11 repeatable event re-posts of T-4a7f); sizes: 598 at 1 chunk, 630 at 2, 655 at 3 (+25 per chunk from the 2nd on) */
-	setclm(clmblob, 12u * 1400u + 1u, 1);
-	one("F3 layout, d4b 11, 16801 B CLM (more than 12 chunks: no CLM entries, the level-23 list)", SH, RI, RI + 0x4Cu, RA, RC, END, 1, 0);
-	check("d4b 11, over 12 chunks: list size", (int)hw.g2n, 520); /* T-2543: +4 = the 7-channel escan payload words (T-0fdd), as the d4b 11 checks above */
+	setclm(clmblob, 13u * 1400u + 1u, 1);
+	one("F3 layout, d4b 11, 18201 B CLM (14 chunks, the last 1 B; cheetah's blob is 18,348 B = 14 chunks)", SH, RI, RI + 0x4Cu, RA, RC, END, 1, 0);
+	check("d4b 11, 14 chunks: list size", (int)hw.g2n, 884 + 2 * 25);   /* + 2 chunks x (BLOB entry + request + re-post = 1 + 12 + 12) */
+	setclm(clmblob, 14u * 1400u + 1u, 1);
+	one("F3 layout, d4b 11, 19601 B CLM (more than 14 chunks: no CLM entries, the level-23 list)", SH, RI, RI + 0x4Cu, RA, RC, END, 1, 0);
+	check("d4b 11, over 14 chunks: list size", (int)hw.g2n, 520); /* T-2543: +4 = the 7-channel escan payload words (T-0fdd), as the d4b 11 checks above */
 	setclm(clmblob, 3000u, 0);
 	one("F3 layout, d4b 11, CLM with a wrong CRC (the level-23 list)", SH, RI, RI + 0x4Cu, RA, RC, END, 1, 0);
 	check("d4b 11, bad CRC: list size", (int)hw.g2n, 520); /* T-2543: +4 = the 7-channel escan payload words (T-0fdd), as the d4b 11 checks above */

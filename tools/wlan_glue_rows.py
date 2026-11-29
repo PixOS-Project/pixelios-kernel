@@ -60,7 +60,7 @@ E_G2L_ROWS = [
     _gm("event post is a response post", "#define SW_G2_E_W0_EV     0x0080000Du", "#define SW_G2_E_W0_EV     0x0080000Bu"),
     _gm("event post without the phase flag", "#define SW_G2_E_W0_EV     0x0080000Du", "#define SW_G2_E_W0_EV     0x0000000Du"),
     _gm("event ids from 0x30", "#define SW_G2_E_EVID      0x20u ", "#define SW_G2_E_EVID      0x30u "),
-    _gm("re-post ids from 13", "#define SW_G2_E_RE0       12u ", "#define SW_G2_E_RE0       13u "),
+    _gm("re-post ids from 11", "#define SW_G2_E_RE0       12u ", "#define SW_G2_E_RE0       11u "),   # was 13: with SW_G2_CLMMAX 14 (cheetah) the glue's static assert RE0 + 6 + CLMMAX <= EVID already refuses 13 at compile time, so the runtime kill moved to 11
     _gm("transaction ids from 0x104", "#define SW_G2_E_TRANS     0x103u ", "#define SW_G2_E_TRANS     0x104u "),
     _gm("GET_VAR is 261", "#define SW_G2_E_GET       262u ", "#define SW_G2_E_GET       261u "),
     _gm("SET_VAR is 262", "#define SW_G2_E_SET       263u ", "#define SW_G2_E_SET       262u "),

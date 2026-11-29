@@ -41,8 +41,9 @@ struct sw_g2w {
 #define SW_G2K_E_WR     15
 #define SW_G2_E_PAYW    355u
 #define SW_G2_CLMCHUNK  1400u
-#define SW_G2_CLMMAX    12u
-#define SW_G2_MAX   1816u
+#define SWG_E_CLMCHUNK  1400u   /* SW_G2_E_CAP (0174) names the header's chunk size; restated like the other literals */
+#define SW_G2_CLMMAX    14u
+#define SW_G2_MAX   1872u
 #define SWG_E_MAX        64u    /* T-4a7f: the header constants the glue's L24 code names (sweet_wlan_g2.h; test_g2l_header_event_caps_restated checks them) */
 #define SWG_E_MAX_CLM    48u    /* T-4459: the glue asserts SW_G2_E_NREP_CLM == SWG_E_MAX_CLM (L22c); the harness restated only SWG_E_MAX, so its compile failed */
 #define SWG_E_PAYW       44u
@@ -187,11 +188,11 @@ static const uint32_t RA[4] = { 0x407800u, 0x207f40u, 0x3e7d80u, 0x47cf40u };
 
 struct ex { int space; uint32_t win, off, v, vmask, old, omask; int once, need, w16; int kind; uint32_t rep, stride, vrng, arg; };      /* 22b: kind/rep/stride/vrng restate SW_G2K_*; L22c: arg = the clmload chunk of a BLOB entry */
 
-/* L22c (T-4adb), restated with literals (docs/research/108 s.9): the CLM blob the glue was given, 12 chunks of 1400 B at most, its CRC32 checked; byte q of the payload of clmload chunk c of nch:
+/* L22c (T-4adb), restated with literals (docs/research/108 s.9): the CLM blob the glue was given, 14 chunks of 1400 B at most (SW_G2_CLMMAX, cheetah 2026-11-20), its CRC32 checked; byte q of the payload of clmload chunk c of nch:
  * "clmload" NUL (8 B), wl_dload_data { u16 flag 0x1000 | BEGIN 2 (first) | END 4 (last), u16 dload_type 2, u32 length, u32 crc 0, data[length] } */
 static int clmok(void)
 {
-	return sw_clm.p != NULL && sw_clm.len != 0u && sw_clm.len <= 12u * 1400u && swf_crc32(sw_clm.p, sw_clm.len) == sw_clm.crc;
+	return sw_clm.p != NULL && sw_clm.len != 0u && sw_clm.len <= 14u * 1400u && swf_crc32(sw_clm.p, sw_clm.len) == sw_clm.crc;
 }
 static uint32_t clmlen(uint32_t c, uint32_t nch)
 {
