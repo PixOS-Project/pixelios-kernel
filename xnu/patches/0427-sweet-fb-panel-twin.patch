@@ -170,7 +170,7 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  				/*
  				 * 0181: logical rect [dx, dx+w) x [dy, dy+h) covers panel pixels [to_panel(dx), to_panel(dx+w)) from
  				 * the pan origin (sweet_display_scale.h); each shows source pixel sx + map[X] - dx (map[X] lies in
-@@ -2423,11 +2534,35 @@
+@@ -2423,11 +2534,37 @@
      __unused void *reference)
  {
  	IOReturn ret = kIOReturnSuccess;
@@ -182,6 +182,7 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  	switch (selector) {
 +	case kSweetFBGetPanelScale:     /* patch 0427 */
 +		if (!sweet_gs201) {
++			printf("SWEET FB GAP: selector %u is gs201-only\n", selector);
 +			ret = kIOReturnUnsupported;
 +			break;
 +		}
@@ -199,6 +200,7 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 +	case kSweetFBSetPanelTwin:      /* patch 0427 */
 +		if (!sweet_gs201 || args->scalarInputCount < 2 || args->scalarInput[0] == 0 || args->scalarInput[0] > UINT32_MAX ||
 +		    args->scalarInput[1] > UINT32_MAX) {
++			printf("SWEET FB GAP: selector %u refused (%s)\n", selector, sweet_gs201 ? "bad arguments" : "gs201-only");
 +			ret = sweet_gs201 ? kIOReturnBadArgument : kIOReturnUnsupported;
 +			break;
 +		}
