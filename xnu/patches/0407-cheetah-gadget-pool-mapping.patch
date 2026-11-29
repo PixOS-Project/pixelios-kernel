@@ -6,8 +6,12 @@ boot V=P table; pmap_switch() and pmap_clear_user_ttb_internal()
 (osfmk/arm/pmap/pmap.c) replace TTBR0 on every core, so a later kprintf faults
 in the console path with the printf lock held. That matches the observed
 "boot always stops right after a log line" that sweetnogadget=1 avoided
-(device/google/cheetah/docs/USERLAND-2026-11-01.md, 2026-11-02). Guess until a
-device run without sweetnogadget=1 reaches the same point.
+(device/google/cheetah/docs/USERLAND-2026-11-01.md, 2026-11-02). Was a guess when
+written; since then every cheetah boot runs without sweetnogadget=1 (the standard
+command line device/google/cheetah/standard/boot-args.txt has no such token) and logs
+over the gadget through SpringBoard, e.g. the boot-screen runs of 2026-11-29
+(device/google/cheetah/docs/WIFI-BT-PLAN-2026-11-27.md; still open there: the log
+sometimes stops for good during the Wi-Fi bring-up burst while the system runs on).
 
 - map the pool once with ml_io_map(GEVNTADR, SG_POOL_MIN) and use only that VA
   on the CPU side; the physical address stays what the controller is given;
@@ -16,10 +20,10 @@ device run without sweetnogadget=1 reaches the same point.
   overwrote the buffer the controller might still be reading);
 - dsb before the START TRANSFER command.
 
-Applies to every board with a sweet-usb ADT node (cheetah, bluejay): same
-protocol, only the CPU-side address changes.
+Runs on cheetah only: sweet_gadget_probe() returns early unless sweet_gs201
+(0369); bluejay keeps its own USB log path (bsd/dev/sweet_usb.c).
 
-Ported onto main as 0407 (2026-11-20) from wip/cheetah-usb-wdt 0174: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+Ported onto main as 0407 (2026-11-20) from wip/cheetah-usb-wdt 0174: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. For the gadget console that gate is the early return of sweet_gadget_probe() (0369, `if (!sweet_gs201)`): this patch's hunks carry no gate of their own and only run after it.
 
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 --- a/pexpert/arm/pe_serial.c

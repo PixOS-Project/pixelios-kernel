@@ -1,4 +1,4 @@
-Ported onto main as 0374 (2026-11-20) from wip/cheetah-usb-wdt 0139: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+Ported onto main as 0374 (2026-11-20) from wip/cheetah-usb-wdt 0139: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. For the gadget console that gate is the early return of sweet_gadget_probe() (0369, `if (!sweet_gs201)`): this patch's hunks carry no gate of their own and only run after it.
 
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 --- a/pexpert/arm/pe_serial.c
