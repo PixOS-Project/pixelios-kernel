@@ -1,0 +1,28 @@
+name: pr-rules
+
+# Contributor rules from CONTRIBUTING.md, checked on every pull request. The checker is taken from the
+# base branch, so a PR is judged by the rules it was opened against, not by its own copy.
+# pull_request (not pull_request_target): fork code gets a read-only token and no secrets.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Contributor rules (CONTRIBUTING.md)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          git show "$BASE:.github/scripts/pr_rules.py" > "$RUNNER_TEMP/pr_rules.py"
+          python3 -I "$RUNNER_TEMP/pr_rules.py" --profile kernel --labels "$LABELS" "$BASE" "$HEAD"
