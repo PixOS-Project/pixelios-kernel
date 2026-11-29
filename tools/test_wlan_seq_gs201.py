@@ -1,5 +1,5 @@
 """The gs201 (cheetah) --wlan-link table soc/google/gs201/wlan_seq.json and the cheetah WLAN_* macros (device/google/cheetah/docs/WIFI-BT-RESEARCH-2026-11-19.md, section
-"Wi-Fi PCIe link-up on gs201"). Structural checks always run; the regeneration check runs only where the reference copies exist (~/pixelios-artifacts/refs/wlan-gs201, or $WLAN_REFS_GS201)."""
+"Wi-Fi PCIe link-up on gs201"). Structural checks always run; the regeneration check runs only where the reference copies exist ($WLAN_REFS_GS201, default: refs/wlan-gs201 in the local artifacts dir)."""
 import json
 import os
 import pathlib

@@ -22,7 +22,7 @@ class GpuFw(unittest.TestCase):
             self.assertIn(why, str(cm.exception))
 
     def test_real_blobs_if_present(self):
-        d = os.path.expanduser('~/pixelios-artifacts/cheetah-fw/gpu')
+        d = os.environ.get('GPUFW_DIR') or os.path.expanduser('~/pixelios-artifacts/cheetah-fw/gpu')   # read-only, skipped when absent
         names = sorted(f for f in os.listdir(d) if f.startswith('mali_csffw')) if os.path.isdir(d) else []
         for n in names:
             with open(os.path.join(d, n), 'rb') as f:

@@ -11,7 +11,7 @@ root=$PWD; ts=$(date -u +%Y%m%dT%H%M%SZ); logd=$root/logs/audit-memo-mut/$ts; mk
 w=$(mktemp -d) || exit 2; trap 'rm -rf "$w"' EXIT
 err() { echo "RESULT: ERROR $* (logs $logd)"; exit 2; }
 mkdir -p "$w/pristine/tools" "$w/pristine/soc/google/gs101" "$w/pristine/shim" "$w/run"
-for f in audit_memo.py audit_pool.py audit_wlanh1.py gpuclk_audit.py mifclk_audit.py pmicsrc_audit.py test-bluejay-boot.py boards.py; do cp "tools/$f" "$w/pristine/tools/" || err "missing tools/$f"; done
+for f in audit_gs201.py audit_memo.py audit_pool.py audit_wlanh1.py gpuclk_audit.py mifclk_audit.py pmicsrc_audit.py test-bluejay-boot.py boards.py; do cp "tools/$f" "$w/pristine/tools/" || err "missing tools/$f"; done
 cp soc/google/gs101/wlan_seq.json "$w/pristine/soc/google/gs101/" && cp shim/wlanlink.c "$w/pristine/shim/" || err "missing inputs"
 cat >"$w/driver.py" <<'PY'
 import importlib.util, pathlib, sys
