@@ -1,0 +1,37 @@
+cheetah: report the iPhone X screen size to userland, not the panel size
+
+Read from the code and observed on hardware 2026-11-09: GetDisplaySize (sel 8) returned
+1440x3120 because patch 0060 only substitutes the iPhone X geometry when the panel is
+*smaller* than 1125x2436. On cheetah the panel is larger, so the UI saw a ~480x1040 point
+screen at 3x while every layout it runs (poster extensions, SpringBoard's collection views)
+is written for 375x812 - and SpringBoard logged "item width must be less than the width of
+the UICollectionView minus the section insets" in a loop.
+
+The logical screen is now always 1125x2436 unless sweetfb_native=1; the panel is presented
+1:1 inside it and centred by fOffX/fOffY (157 px horizontally, 342 px vertically at
+1440x3120).
+
+Ported onto main as 0398 (2026-11-20) from wip/cheetah-usb-wdt 0165: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -643,7 +643,17 @@ AppleCLCD::start(IOService *provider)
+ 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
+ 	fLogicalW = fWidth;
+ 	fLogicalH = fHeight;
+-	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
++	/*
++	 * Report the iPhone X geometry to userland regardless of the panel: the iOS UI only
++	 * has layout data for real iPhone screens. On cheetah the old <= test failed (the panel
++	 * 1440x3120 is larger than 1125x2436), so GetDisplaySize returned 1440x3120 - i.e. a
++	 * ~480x1040 point screen at 3x - and UIkit's collection-view math (posters, SpringBoard)
++	 * produced "item width must be less than the width of the UICollectionView minus the
++	 * section insets". The panel is presented 1:1 inside that logical screen, centred by
++	 * fOffX/fOffY (157 px and 342 px black borders here); sweetfb_native=1 reports the panel
++	 * size instead.
++	 */
++	if (!native) {
+ 		fLogicalW = SWEET_FB_LOGICAL_W;
+ 		fLogicalH = SWEET_FB_LOGICAL_H;
+ 	}

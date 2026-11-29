@@ -12,7 +12,8 @@
  * Safety contract (audited by tools/test-bluejay-boot.py):
  *  - every register WRITE goes through the single static helper w32()
  *    in usbgadget.c, which refuses offsets outside the DWC3 device
- *    EXACT register set of base 0x11110000 (usbprobe.c): GEVNTADR/SIZ/
+ *    EXACT register set of the board's DWC3 base (USB_BASE from soc.json via usbprobe.h;
+ *    0x11110000 on gs101, 0x11210000 on gs201): GEVNTADR/SIZ/
  *    COUNT, DCFG, DCTL, DEVTEN, DALEPENA and the DEPCMD blocks of
  *    physical eps 0..3 (w32_allowed in usbgadget.c); nothing else;
  *  - register access happens only through the fault-guarded extern
@@ -72,6 +73,12 @@ size_t usbgadget_write(const char *buf, size_t len);
 
 /* Streaming is possible: configured AND DTR set AND no fault. */
 int usbgadget_ready(void);
+
+/* Non-zero while a bulk IN transfer is still in flight; 0 when idle, never
+ * initialised or faulted (a faulted gadget never drains, so waiting stops). gs201 only
+ * (defined under SOC_GS201 in usbgadget.c). Callers that are about to stop polling - e.g. the
+ * handoff to a kernel - wait on this so the last console lines reach the host. */
+int usbgadget_busy(void);
 
 /* Halt the core (clear RUN_STOP, wait <= 500 ms) and make the gadget
  * inert. Call when the window ends. Safe if never initialised. */

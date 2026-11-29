@@ -15,7 +15,15 @@
 #include "gpuprobe.h"
 #include "gpus2mpu.h"
 
-#if SOC_GS101 && defined(GPU_S2MPU_G3D0)
+#if (SOC_GS101 || SOC_GS201) && defined(GPU_S2MPU_G3D0)
+
+/* gs201 (cheetah): ONE G3D S2MPU at s2mpu_g3d@20080000 (soc/google/gs201/soc.json notes.gpu), same
+ * register layout (pantah s2mpu-regs.h:10-61). */
+#if SOC_GS201
+#define S_NINST		1u
+#else
+#define S_NINST		4u
+#endif
 
 #define S_CTRL0		0x000u
 #define S_CTRL1		0x004u
@@ -78,25 +86,34 @@ static int rd(unsigned inst, const char *name, uintptr_t pa, uint32_t *v)
 	return ok;
 }
 
-static uintptr_t base_of(unsigned i)
+static uintptr_t base_of(uint32_t i)
 {
+	/* style-allow: assert probe object, read accessors only in its symbols */
+#if SOC_GS201
+	(void)i;
+	return GPU_S2MPU_G3D0;
+#else
 	switch (i) {
 	case 0: return GPU_S2MPU_G3D0;
 	case 1: return GPU_S2MPU_G3D1;
 	case 2: return GPU_S2MPU_G3D2;
 	case 3: return GPU_S2MPU_G3D3;
-	default:	/* the only caller loops i < 4: unreachable, say so if that ever changes (AGENTS rule 8); the read stays a fault-guarded read */
+	/* the only caller loops i < 4: unreachable, say so if that ever changes (AGENTS rule 8); the
+	 * read stays a fault-guarded read */
+	default:
 		con_str("GPU", "GPU GAP: S2MPU base_of: index beyond G3D3, reading G3D3");
 		return GPU_S2MPU_G3D3;
 	}
+#endif
 }
 
 void gpu_s2mpu_dump(uintptr_t probe_pa)
 {
+	/* style-allow: assert probe object, read accessors only in its symbols */
 	uint32_t top = 0, v;
-	unsigned gb = (unsigned)(probe_pa >> 30);
+	uint32_t gb = (uint32_t)(probe_pa >> 30);
 	char line[RAMLOG_LINE_MAX];
-	unsigned p;
+	uint32_t p;
 
 	if (!try_read32(GPU_PMU_G3D_STAT, &top) || !(top & 1u)) {
 		con_str("GPU", "S2MPU skipped: pd_g3d is not on (or its PMU word is unreadable)");
@@ -107,7 +124,7 @@ void gpu_s2mpu_dump(uintptr_t probe_pa)
 	p = put_txt(line, sizeof(line), p, " gb_index=");
 	p = put_hex(line, sizeof(line), p, gb, 2);
 	emit(line, p);
-	for (unsigned i = 0; i < 4; i++) {
+	for (uint32_t i = 0; i < S_NINST; i++) {
 		uintptr_t b = base_of(i);
 
 		rd(i, "CTRL0", b + S_CTRL0, &v);
@@ -117,13 +134,13 @@ void gpu_s2mpu_dump(uintptr_t probe_pa)
 		rd(i, "PAGE_AWARE0", b + S_PAGE_AWARE0, &v);
 		rd(i, "PAGE_AWARE1", b + S_PAGE_AWARE1, &v);
 		rd(i, "FAULT_STATUS", b + S_FAULT_STATUS, &v);
-		for (unsigned vid = 0; vid < 2; vid++) {
+		for (uint32_t vid = 0; vid < 2; vid++) {
 			uint64_t rdwr = 0, l2 = 0;
-			unsigned nonzero = 0, bad = 0;
+			uint32_t nonzero = 0, bad = 0;
 
 			rd(i, vid ? "FAULT_INFO1" : "FAULT_INFO0", b + S_FAULT_INFO(vid), &v);
 			rd(i, vid ? "FAULT_PA_LOW1" : "FAULT_PA_LOW0", b + S_FAULT_PA_LOW(vid), &v);
-			for (unsigned m = 0; m < S_GRANULES; m++) {
+			for (uint32_t m = 0; m < S_GRANULES; m++) {
 				if (!try_read32(b + S_L1_ATTR(vid, m), &v)) {
 					bad++;
 					continue;
@@ -154,7 +171,7 @@ void gpu_s2mpu_dump(uintptr_t probe_pa)
 	}
 }
 
-#else	/* not gs101 (or no S2MPU constants): empty stub */
+#else	/* not gs101/gs201 (or no S2MPU constants): empty stub */
 
 void gpu_s2mpu_dump(uintptr_t probe_pa) { (void)probe_pa; }
 

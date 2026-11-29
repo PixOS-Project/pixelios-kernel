@@ -1,0 +1,185 @@
+cheetah: pin crashes per process, not as a ring of the last three lines
+
+Observed on hardware 2026-11-09 (user report): driverkitd's jetsam crash and one further
+crash between it and AegirPoster were never visible, because one crash prints several
+lines (sig, pc, x0-x28, sp+0/sp+64, bt, reason) and the pin kept only the last three lines
+- i.e. the tail of the most recent crash. Every process therefore gets its own slot for
+its sig, pc and reason line (12 slots = four processes); a process that crashes again
+replaces only its own lines, so a photo shows all recent offenders at once.
+
+Also: fbcon_glyph_at() now refuses to draw outside the panel. The pinned block grew from
+57 to up to 69 of the panel rows; on a 2400 px panel (bluejay) more than 75 rows would
+have written past the framebuffer mapping.
+
+Ported onto main as 0390 (2026-11-20) from wip/cheetah-usb-wdt 0157: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -883,10 +883,112 @@ static char fbcon_ring[FBCON_RING][FBCON_LINE];
+ static char fbcon_cur[FBCON_LINE];
+ static unsigned int fbcon_ring_n, fbcon_cur_len;
+ /* Crash lines are pinned: they stay on the panel even after the ring has scrolled past,
+- * so a photo always shows why a process died. */
+-#define FBCON_CRASH_MAX 3
++ * so a photo always shows why a process died. A crash prints several lines (sig, pc, reason),
++ * so a plain ring of the last N lines only ever showed the most recent crash - the earlier
++ * ones (driverkitd, ...) were pushed out while the last one repeated. One slot per
++ * (process, line kind): a process that crashes again replaces its own slot, a new process
++ * gets its own. 12 slots = the last four processes with their sig, pc and reason lines. */
++#define FBCON_CRASH_MAX 12
+ static char fbcon_crash[FBCON_CRASH_MAX][FBCON_LINE];
+-static unsigned int fbcon_crash_n;
++static char fbcon_crash_key[FBCON_CRASH_MAX][20];
++static unsigned int fbcon_crash_tick[FBCON_CRASH_MAX];
++static unsigned int fbcon_crash_clock;
++
++static bool
++fbcon_starts(const char *s, unsigned int len, const char *pfx)
++{
++	unsigned int i = 0;
++
++	while (pfx[i] != 0) {
++		if (i >= len || s[i] != pfx[i]) {
++			return false;
++		}
++		i++;
++	}
++	return true;
++}
++
++/*
++ * Pin "CRASH <name> <kind> ..." lines. kind is 'S' for the sig line (signal, slide, mh),
++ * 'P' for the pc line and 'R' for the reason line; everything else of a crash dump (x0-x28,
++ * sp+64, bt) is skipped, it would only push the useful lines out. Returns the slot or -1.
++ */
++static int
++fbcon_crash_pin(const char *line, unsigned int len)
++{
++	unsigned int p = 5, nlen = 0;
++	char kind = 0;
++	char key[20];
++
++	if (len < 9 || !fbcon_starts(line, len, "CRASH")) {
++		return -1;
++	}
++	while (p < len && (line[p] == ':' || line[p] == ' ')) {
++		p++;
++	}
++	while (p + nlen < len && line[p + nlen] != ' ' && line[p + nlen] != '[' &&
++	    nlen < 14) {
++		nlen++;
++	}
++	if (nlen == 0) {
++		return -1;
++	}
++	if (fbcon_starts(line, len, "CRASH") && len > 6) {
++		unsigned int i = 0;
++
++		for (i = 0; i + 5 < len; i++) {
++			if (__builtin_memcmp(line + i, " sig ", 5) == 0) {
++				kind = 'S';
++				break;
++			}
++			if (__builtin_memcmp(line + i, " pc 0x", 6) == 0) {
++				kind = 'P';
++				break;
++			}
++			if (__builtin_memcmp(line + i, " reason ns ", 11) == 0) {
++				kind = 'R';
++				break;
++			}
++		}
++	}
++	if (kind == 0) {
++		return -1;
++	}
++	key[0] = kind;
++	key[1] = ':';
++	memcpy(key + 2, line + p, nlen);
++	key[2 + nlen] = 0;
++	for (unsigned int i = 0; i < FBCON_CRASH_MAX; i++) {
++		if (fbcon_crash_key[i][0] == 0) {
++			memcpy(fbcon_crash_key[i], key, 2 + nlen + 1);
++			memcpy(fbcon_crash[i], line, len);
++			fbcon_crash[i][len] = 0;
++			fbcon_crash_tick[i] = ++fbcon_crash_clock;
++			return (int)i;
++		}
++		if (__builtin_memcmp(fbcon_crash_key[i], key, 2 + nlen) == 0) {
++			memcpy(fbcon_crash[i], line, len);
++			fbcon_crash[i][len] = 0;
++			fbcon_crash_tick[i] = ++fbcon_crash_clock;
++			return (int)i;
++		}
++	}
++	/* full: drop the process that crashed longest ago */
++	{
++		unsigned int oldest = 0;
++
++		for (unsigned int i = 1; i < FBCON_CRASH_MAX; i++) {
++			if (fbcon_crash_tick[i] < fbcon_crash_tick[oldest]) {
++				oldest = i;
++			}
++		}
++		memcpy(fbcon_crash_key[oldest], key, 2 + nlen + 1);
++		memcpy(fbcon_crash[oldest], line, len);
++		fbcon_crash[oldest][len] = 0;
++		fbcon_crash_tick[oldest] = ++fbcon_crash_clock;
++		return (int)oldest;
++	}
++}
+ /* Selector lines are pinned too: they are logged once each and would otherwise scroll out
+  * of the ring long before anyone looks. */
+ #define FBCON_SEL_MAX 12
+@@ -927,6 +1029,11 @@ fbcon_glyph_at(uint32_t x0, uint32_t y0, unsigned char ch)
+ {
+ 	const unsigned char *glyph = iso_font + ch * 16;
+ 
++	/* The pinned blocks grow with the number of crashes; on a shorter panel they must not
++	 * write past the framebuffer mapping. */
++	if (x0 + 8 * FBCON_SCALE > fbcon_width || y0 + 16 * FBCON_SCALE > fbcon_height) {
++		return;
++	}
+ 	for (uint32_t gy = 0; gy < 16; gy++) {
+ 		for (uint32_t sy = 0; sy < FBCON_SCALE; sy++) {
+ 			volatile uint32_t *line = fbcon_base + (y0 + gy * FBCON_SCALE + sy) *
+@@ -983,17 +1090,14 @@ sweet_fb_overlay(void)
+ 			    (unsigned char)line[col]);
+ 		}
+ 	}
+-	{
+-		unsigned int cn = fbcon_crash_n < FBCON_CRASH_MAX ? fbcon_crash_n : FBCON_CRASH_MAX;
+-
+-		for (unsigned int r = 0; r < cn; r++) {
+-			const char *line = fbcon_crash[(fbcon_crash_n - cn + r) % FBCON_CRASH_MAX];
++	for (unsigned int c = 0; c < FBCON_CRASH_MAX; c++) {
++		const char *line = fbcon_crash[c];
+ 
+-			for (unsigned int col = 0; line[col] != 0 && col < fbcon_cols; col++) {
+-				fbcon_glyph_at(col * 8 * FBCON_SCALE,
+-				    (FBCON_RING + FBCON_SEL_MAX + FBCON_STAT_MAX + r) * 16 * FBCON_SCALE,
+-				    (unsigned char)line[col]);
+-			}
++		for (unsigned int col = 0; fbcon_crash_key[c][0] != 0 && line[col] != 0 &&
++		    col < fbcon_cols; col++) {
++			fbcon_glyph_at(col * 8 * FBCON_SCALE,
++			    (FBCON_RING + FBCON_SEL_MAX + FBCON_STAT_MAX + c) * 16 * FBCON_SCALE,
++			    (unsigned char)line[col]);
+ 		}
+ 	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+@@ -1052,12 +1156,7 @@ fbcon_transmit_data(uint8_t c)
+ 					fbcon_stat_n[slot]++;
+ 				}
+ 			}
+-			if (fbcon_cur_len >= 5 && __builtin_memcmp(fbcon_cur, "CRASH", 5) == 0) {
+-				memcpy(fbcon_crash[fbcon_crash_n % FBCON_CRASH_MAX], fbcon_cur,
+-				    fbcon_cur_len);
+-				fbcon_crash[fbcon_crash_n % FBCON_CRASH_MAX][fbcon_cur_len] = 0;
+-				fbcon_crash_n++;
+-			}
++			fbcon_crash_pin(fbcon_cur, fbcon_cur_len);
+ 			fbcon_cur_len = 0;
+ 		}
+ 	} else if (c != '\r' && fbcon_cur_len + 1 < FBCON_LINE) {

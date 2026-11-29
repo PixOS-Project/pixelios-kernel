@@ -1,0 +1,142 @@
+Cheetah (2026-11-28): SweetBacklight stage 2, the panel brightness (boot-arg sweetbacklight=2; =1 stays the witness of 0444). One MIPI
+DCS set_display_brightness (0x51, DBV big-endian, data type 0x39 long write) over DSIM0's SFR command FIFO per slider change, normal
+range only (DBV 4..2047 = 2..600 nits, no HBM / 0x53). Sources (kernel/google-modules/display android-gs-pantah-5.10-android15
+@631ee003a376): cal_9845/regs-dsim.h register map, exynos_drm_dsim.c write order and 80 ms drain timeout, panel-samsung-s6e3hc4.c
+byte order and range; Linux v5.10 drm_mipi_dsi.c packet type. Guards: DSIM0 +0x30 must read the ABL's 3120-line value before the
+first write, both FIFOs must be empty before each packet, INTSRC error bits and drain timeouts count as failures, three failures turn
+the writer off. Writes DSIM0 INTSRC (done bits), PAYLOAD and PKTHDR only. Hardware writer. Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md). Still not run without
+the user's OK.
+
+diff --git a/iokit/Kernel/arm/SweetBacklight.cpp b/iokit/Kernel/arm/SweetBacklight.cpp
+--- a/iokit/Kernel/arm/SweetBacklight.cpp
++++ b/iokit/Kernel/arm/SweetBacklight.cpp
+@@ -24,6 +24,91 @@
+ #include <sys/proc.h>
+ 
+ #define SWEET_BL_MAX 2047u      /* D22AP /backlight DBVMax 0x7ff (research/ipsw-x/d22ap.adt) */
++
++/*
++ * patch 0445: stage 2, the panel brightness (boot-arg sweetbacklight=2; =1 stays the witness). The panel is samsung,s6e3hc4 on DSIM0
++ * (soc/google/gs201/docs/09-gs201-display.md). Source: kernel/google-modules/display android-gs-pantah-5.10-android15 @631ee003a376:
++ * gs201 builds cal_9845/dsim_reg.o (samsung/Kbuild l.8-18); cal_9845/regs-dsim.h l.233-259: DSIM_PKTHDR 0x58 (ID [7:0], DATA0 [15:8],
++ * DATA1 [23:16]), DSIM_PAYLOAD 0x5C, DSIM_FIFOCTRL 0x68 (EMPTY_PH_SFR bit 10, EMPTY_PL_SFR bit 8), DSIM_INTSRC 0x50 (SFR_PL_FIFO_EMPTY 29,
++ * SFR_PH_FIFO_EMPTY 28, INVALID_SFR_VALUE 23, ABNORMAL_CMD_ST 22); exynos_drm_dsim.c l.1962: payload first, then header; l.1935-1960
++ * payload words little-endian; l.1915 wait PL empty then PH empty, MIPI_WR_TIMEOUT 80 ms. Linux v5.10 drm_mipi_dsi.c l.711-725: a DCS
++ * write of 3 bytes is a long write (data type 0x39), header bytes 1/2 = word count. panel-samsung-s6e3hc4.c l.736-777: 0x51 with the DBV
++ * big-endian (12 bit); normal range 4..2047 = 2..600 nits, HBM 2900..4095 needs 0x53 (not used here); no F0 5A 5A unlock on this path.
++ * One packet per brightness change, normal range only (4..2047), nothing else is written. The ABL keeps the link, the PPS and the panel init.
++ * Unreviewed hardware writer: local wip only; the user is asked before any run.
++ */
++#define SWEET_DSIM0_PA          0x1C2C0000ull
++#define SWEET_DSIM_INTSRC       (0x50u / 4u)
++#define SWEET_DSIM_PKTHDR       (0x58u / 4u)
++#define SWEET_DSIM_PAYLOAD      (0x5Cu / 4u)
++#define SWEET_DSIM_FIFOCTRL     (0x68u / 4u)
++#define SWEET_DSIM_ID_WORD      (0x30u / 4u)    /* reads 0x0C30 (3120 lines) on the ABL-programmed link (09-gs201-display.md table) */
++#define SWEET_DSIM_EMPTY_PH     (1u << 10)
++#define SWEET_DSIM_EMPTY_PL     (1u << 8)
++#define SWEET_DSIM_INT_PL_EMPTY (1u << 29)
++#define SWEET_DSIM_INT_PH_EMPTY (1u << 28)
++#define SWEET_DSIM_INT_ERR      ((1u << 23) | (1u << 22))
++#define SWEET_DBV_MIN 4u
++#define SWEET_DBV_MAX 2047u
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++static volatile uint32_t *sweet_dsim;
++static int sweet_bl_mode;      /* 1 witness, 2 panel writes */
++static uint32_t sweet_bl_fail;
++
++/* one DCS 0x51 long write; 0 = sent and both FIFOs drained, else a refusal / failure (logged) */
++static int
++sweet_bl_send_dbv(uint32_t dbv)
++{
++	if (sweet_bl_fail >= 3) {
++		return -1;      /* three failures turned the writer off (logged then) */
++	}
++	if (sweet_dsim == NULL) {
++		vm_offset_t va = ml_io_map((vm_offset_t)SWEET_DSIM0_PA, 0x4000);
++		if (va == 0) {
++			sweet_bl_fail = 3;
++			IOLog("SWEET BL GAP: DSIM0 ml_io_map failed, panel brightness off\n");
++			return -1;
++		}
++		sweet_dsim = (volatile uint32_t *)va;
++		uint32_t idw = sweet_dsim[SWEET_DSIM_ID_WORD];
++		if ((idw & 0xFFFFu) != 0x0C30u) {
++			sweet_bl_fail = 3;
++			IOLog("SWEET BL GAP: DSIM0 +0x30 reads %#x, not the 3120-line link of the ABL: no packet sent, panel brightness off\n", idw);
++			return -1;
++		}
++	}
++	if (dbv < SWEET_DBV_MIN) {
++		dbv = SWEET_DBV_MIN;
++	}
++	if (dbv > SWEET_DBV_MAX) {
++		dbv = SWEET_DBV_MAX;
++	}
++	uint32_t fc = sweet_dsim[SWEET_DSIM_FIFOCTRL];
++	if ((fc & (SWEET_DSIM_EMPTY_PH | SWEET_DSIM_EMPTY_PL)) != (SWEET_DSIM_EMPTY_PH | SWEET_DSIM_EMPTY_PL)) {
++		sweet_bl_fail++;
++		IOLog("SWEET BL GAP: DSIM0 command FIFOs not empty (FIFOCTRL %#x): brightness %u not sent (failure %u of 3)\n", fc, dbv, sweet_bl_fail);
++		return -1;
++	}
++	sweet_dsim[SWEET_DSIM_INTSRC] = SWEET_DSIM_INT_PL_EMPTY | SWEET_DSIM_INT_PH_EMPTY;      /* clear the two done bits (write-1-to-clear [guess]) */
++	sweet_dsim[SWEET_DSIM_PAYLOAD] = 0x51u | ((dbv >> 8) & 0xFFu) << 8 | (dbv & 0xFFu) << 16;
++	sweet_dsim[SWEET_DSIM_PKTHDR] = 0x39u | (3u << 8);     /* long write, word count 3 */
++	for (int t = 0; t < 80; t++) {
++		fc = sweet_dsim[SWEET_DSIM_FIFOCTRL];
++		if ((fc & (SWEET_DSIM_EMPTY_PH | SWEET_DSIM_EMPTY_PL)) == (SWEET_DSIM_EMPTY_PH | SWEET_DSIM_EMPTY_PL)) {
++			uint32_t is = sweet_dsim[SWEET_DSIM_INTSRC];
++			if (is & SWEET_DSIM_INT_ERR) {
++				sweet_bl_fail++;
++				IOLog("SWEET BL GAP: DSIM0 INTSRC %#x after brightness %u: invalid SFR / abnormal command (failure %u of 3)\n", is, dbv, sweet_bl_fail);
++				return -1;
++			}
++			return 0;
++		}
++		IOSleep(1);
++	}
++	sweet_bl_fail++;
++	IOLog("SWEET BL GAP: DSIM0 FIFOs not drained in 80 ms (FIFOCTRL %#x), brightness %u (failure %u of 3)\n", fc, dbv, sweet_bl_fail);
++	return -1;
++}
+ #define SWEET_BL_DEFAULT 1000u  /* a middle value; the panel keeps the ABL brightness until the DSI stage exists */
+ 
+ class SweetBacklight : public IOService {
+@@ -66,6 +151,7 @@
+ 	if (!PE_parse_boot_argn("sweetbacklight", &on, sizeof(on)) || on == 0) {
+ 		return false;   /* opt-in */
+ 	}
++	sweet_bl_mode = on >= 2 ? 2 : 1;   /* patch 0445: 2 = panel writes */
+ 	if (!IOService::start(provider)) {
+ 		return false;
+ 	}
+@@ -76,8 +162,8 @@
+ 		p->release();
+ 	}
+ 	registerService();
+-	IOLog("SWEET BL: SweetBacklight registered (backlight-control, IODisplayParameters brightness 0..%u; witness stage: writes are logged, the panel is not touched)\n",
+-	    SWEET_BL_MAX);
++	IOLog("SWEET BL: SweetBacklight registered (backlight-control, IODisplayParameters brightness 0..%u; %s)\n", SWEET_BL_MAX,
++	    sweet_bl_mode == 2 ? "panel writes ON: DCS 0x51 over DSIM0, DBV 4..2047" : "witness stage: writes are logged, the panel is not touched");
+ 	return true;
+ }
+ 
+@@ -115,6 +201,18 @@
+ 			setProperty("IODisplayParameters", p);
+ 			p->release();
+ 		}
++		if (sweet_bl_mode == 2) {      /* patch 0445: the slider value is the DBV (both 0..2047; below 4 = 4) */
++			static uint32_t last = 0xFFFFFFFFu, sent;
++			if (val != last) {
++				int r = sweet_bl_send_dbv(val);
++				if (r == 0) {
++					last = val;
++					if (sent++ < 16) {
++						IOLog("SWEET BL: panel brightness DBV %u sent (DCS 0x51)\n", val < SWEET_DBV_MIN ? SWEET_DBV_MIN : val);
++					}
++				}
++			}
++		}
+ 	}
+ 	return kIOReturnSuccess;
+ }

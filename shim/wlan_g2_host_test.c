@@ -2929,7 +2929,7 @@ d4d_tests(struct swd_plan *p)
 }
 
 /* T-0f36: L22c (sweetwlan=24): the CLM chunks, clmload_status and country XZ before WLC_UP, against the fake dongle. The blob is 15,932 B = 11 x 1400 + 532, the size of the packed bcmdhd_clm.blob [src 108 s.9.1] */
-static uint8_t clm_blob[16900];
+static uint8_t clm_blob[19650];
 
 static void
 clm_fill(void)
@@ -2983,9 +2983,11 @@ clm_tests(struct swd_plan *p)
 	CHECK(rc == 0 && x.d4dstop && ge.nclm == 0u && ge.nclmst == 0u && ge.nctry == 0u && ge.up == 0u && ge.nescan == 0u && has("WIFI GAP: scan no CLM blob (absent or failed the glue CRC) x1 [high]\n"));
 	clm_case(p, &x, clm_blob, 0u, &rc, "clmzero");
 	CHECK(rc == 0 && x.d4dstop && ge.nclm == 0u && ge.up == 0u && has("WIFI GAP: scan no CLM blob (absent or failed the glue CRC) x1 [high]\n"));
-	/* a blob of more than 12 chunks (16,801 B) is refused before any chunk */
-	clm_case(p, &x, clm_blob, 16801u, &rc, "clmbig");
-	CHECK(rc == 0 && x.d4dstop && ge.nclm == 0u && ge.up == 0u && has("WIFI GAP: scan CLM blob 16801 B is more than 12 chunks x1 [high]\n"));
+	/* a blob of more than SWG_E_CLMMAX chunks (14 x 1400 B; raised 2026-11-20 for cheetah's 18,348 B CLM) is refused before any chunk */
+	clm_case(p, &x, clm_blob, 19601u, &rc, "clmbig");
+	CHECK(rc == 0 && x.d4dstop && ge.nclm == 0u && ge.up == 0u && has("WIFI GAP: scan CLM blob 19601 B is more than 14 chunks x1 [high]\n"));
+	clm_case(p, &x, clm_blob, 19600u, &rc, "clm14max");
+	CHECK(rc == 0 && !x.d4dstop && ge.nclm == 14u && ge.clen[13] == 1400u && ge.cflag[13] == 0x1004u);
 	clm_case(p, &x, clm_blob, 16800u, &rc, "clm12max");
 	CHECK(rc == 0 && !x.d4dstop && ge.nclm == 12u && ge.clen[11] == 1400u && ge.cflag[11] == 0x1004u);
 	/* (refused chunk) the 5th chunk completes with status -23: the run stops at once (T-4adb-hwwrite-r1 C1: the glue list has no clmload_status after a refused chunk, so none is read), no further chunk, no country, no UP */

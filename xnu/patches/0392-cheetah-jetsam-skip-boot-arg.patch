@@ -1,0 +1,77 @@
+cheetah: bring-up switch to skip the per-process jetsam kill for named processes
+
+Observed on hardware 2026-11-09: `SWEET JETSAM: driverkitd[68] per-process limit exceeded:
+limit 6 MB footprint 7 MB`, restarting every few seconds. The 6 MB does not come from the
+daemon's launchd plist (read from the IPSW's os volume: no Jetsam keys at all - only
+EnablePressuredExit/EnableTransactions/LaunchEvents/MachServices/POSIXSpawnType/
+PublishesEvents/RunAtLoad/ProgramArguments) and not from its jetsam role either
+(com.apple.jetsamproperties.D22/D221.plist: DriverKit -> Override -> Global is
+ActiveSoftMemoryLimit 15 / InactiveHardMemoryLimit 15), so the limit itself is not ours to
+change yet.
+
+`sweetjetsam_skip=name[,name]` therefore leaves such a process alive when it would be
+killed for JETSAM_REASON_MEMORY_PERPROCESSLIMIT, and prints one line per process name.
+Default: empty boot arg, i.e. exactly the old behaviour (kill).
+
+Ported onto main as 0392 (2026-11-20) from wip/cheetah-usb-wdt 0159: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -4253,6 +4253,56 @@ memorystatus_on_ledger_footprint_exceeded(boolean_t warning, boolean_t memlimit_
+ 		{
+ 			extern uint64_t get_task_phys_footprint(task_t);
+ 			extern uint64_t get_task_phys_footprint_limit(task_t);
++			extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
++			/*
++			 * Bring-up switch sweetjetsam_skip=name[,name]: a process that exceeds its
++			 * per-process footprint limit is not killed. On cheetah driverkitd gets a 6 MB
++			 * limit and needs 7 MB; the value comes neither from its launchd plist (no
++			 * Jetsam keys at all) nor from its jetsam role in
++			 * com.apple.jetsamproperties.D22*.plist (DriverKit/Global is 15 MB), so the
++			 * limit itself is not ours to change yet and the daemon loops every few
++			 * seconds. Default: empty, i.e. unchanged behaviour.
++			 */
++			static char skip[160];
++			static int skip_parsed;
++			static char reported[8][24];
++			static unsigned int n_reported;
++
++			if (!skip_parsed) {
++				skip_parsed = 1;
++				PE_parse_boot_argn("sweetjetsam_skip", skip, sizeof(skip));
++			}
++			for (const char *q = skip; *q != 0; ) {
++				size_t n = 0;
++
++				while (q[n] != 0 && q[n] != ',') {
++					n++;
++				}
++				if (n > 0 && strlen(p->p_name) == n && strncmp(q, p->p_name, n) == 0) {
++					bool seen = false;
++
++					for (unsigned int i = 0; i < n_reported; i++) {
++						if (strcmp(reported[i], p->p_name) == 0) {
++							seen = true;
++						}
++					}
++					if (!seen) {
++						if (n_reported < 8) {
++							strlcpy(reported[n_reported++], p->p_name,
++							    sizeof(reported[0]));
++						}
++						printf("SWEET JETSAM: %s[%d] limit %llu MB footprint %llu MB, not killed (sweetjetsam_skip)\n",
++						    p->p_name, proc_getpid(p),
++						    get_task_phys_footprint_limit(proc_task(p)) >> 20,
++						    get_task_phys_footprint(proc_task(p)) >> 20);
++					}
++					return;
++				}
++				q += n;
++				if (*q == ',') {
++					q++;
++				}
++			}
+ 			printf("SWEET JETSAM: %s[%d] per-process limit exceeded: limit %llu MB footprint %llu MB\n",
+ 			    p->p_name, proc_getpid(p),
+ 			    get_task_phys_footprint_limit(proc_task(p)) >> 20,

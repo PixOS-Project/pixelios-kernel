@@ -31,6 +31,9 @@ extern void (*con_service_hook)(void);
 void con_service(void);
 
 void con_clear(uint32_t bg);
+#ifdef BOOT_LOGO
+void con_logo(void);	/* BOOT_LOGO=png build: the boot logo, last thing before the XNU jump */
+#endif
 void con_skip(void);
 void con_str(const char *label, const char *s);
 void con_hex(const char *label, uint64_t v);

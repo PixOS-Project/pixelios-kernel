@@ -1,0 +1,81 @@
+Cheetah (2026-11-27): read-only DMA index dump for the "tx status absent" study (boot-arg sweetwlanidx=1, opt-in). On cheetah the
+BCM4389 transmits every posted frame but returns 1-3 tx statuses per boot, and the flow ring's read index does not move
+(SESSION-2026-11-21.md; 0424 works around it with sweetwlantxage/sweetwlanflow). Hypothesis H3 of WIFI-BT-PLAN-2026-11-27.md: the
+dongle's index updates for the flow ring never reach host memory. Every 10 s the keep thread prints one `SWEET WLAN: idx` line under
+the en0 lock: H2D write/read slots 0..6 and D2H write/read slots 0..3 of the DMA index arrays (stride rw_index_sz 4, G2-verified),
+read with swg_hrd (host memory only, the helper en0l_h2d_sync uses), next to the host cursors of the flow ring and the tx completion
+ring. No store, no firmware command, no register access.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-wifi-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -2389,6 +2389,7 @@
+ static uint32_t sw_tx_age_ms;           /* release a tx slot this many ms after it was first seen in flight (0 = off: only a tx status releases it) */
+ static uint64_t sw_tx_seen[SWDP_NSLOT]; /* when a used tx slot was first seen used (0 = not used) */
+ static uint32_t sw_tx_aged;             /* slots released by age */
++static uint32_t sw_idx_dump;           /* patch 0429: boot-arg sweetwlanidx=1, read-only index dump every 10 s (cheetah tx-status study) */
+ static uint32_t sw_flow_behind;         /* flow-ring items the dongle is assumed to be behind (0 = off: trust its read index) */
+ static struct en0 sw_keep_en;
+ static struct en0_live sw_keep_live;
+@@ -2492,6 +2493,36 @@
+ 	}
+ }
+ 
++/*
++ * patch 0429 (cheetah 2026-11-27, boot-arg sweetwlanidx=1, read-only): the "tx status absent" study (SESSION-2026-11-21; plan in
++ * WIFI-BT-PLAN-2026-11-27.md, hypothesis H3: does the dongle's read index of the flow ring, or any other slot, ever move in host memory?).
++ * Every 10 s, under the en0 lock: the DMA index arrays in host memory (H2D write/read slots 0..6, D2H write/read slots 0..3, stride
++ * rw_index_sz 4) through swg_hrd (host-memory reads only, the same helper en0l_h2d_sync uses), next to the host's own cursors of the flow
++ * ring (slot 2) and the tx completion ring (D2H slot 1). Nothing is written.
++ */
++static void
++sw_idx_line(struct swg_wx *x, struct en0 *e, uint32_t tx_frames)
++{
++	static const uint32_t arr[4] = { SWD_IDX_H2D_W, SWD_IDX_H2D_R, SWD_IDX_D2H_W, SWD_IDX_D2H_R };
++	static const uint32_t nsl[4] = { 7u, 7u, 4u, 4u };
++	static const char *const nm[4] = { "h2dW", "h2dR", "d2hW", "d2hR" };
++	char line[320];
++	int o = snprintf(line, sizeof line, "SWEET WLAN: idx tx=%u flow host rd/wr %u/%u txcpl host rd %u |", tx_frames, e->flow.ring.rd, e->flow.ring.wr, e->txcpl.rd);
++
++	for (uint32_t a = 0; a < 4u && o > 0 && o < (int)sizeof line; a++) {
++		o += snprintf(line + o, sizeof line - (size_t)o, " %s", nm[a]);
++		for (uint32_t k = 0; k < nsl[a] && o > 0 && o < (int)sizeof line; k++) {
++			uint32_t v = 0u;
++			if (swg_hrd(x, x->in.idx[SWG_IDX(arr[a])] + 4ull * k, &v) != 0) {
++				o += snprintf(line + o, sizeof line - (size_t)o, " ?");
++			} else {
++				o += snprintf(line + o, sizeof line - (size_t)o, " %u", v);
++			}
++		}
++	}
++	printf("%s\n", line);
++}
++
+ /* ---- patch 0347: the kernel side of sweet_wlan_irq.h (sweetwifiirq). Thread-context accessors run with the en0 lock held (the keep thread holds it around every bus call); the ISR accessors touch ELBI only. ----
+  * INTID 541 = SPI 509 + 32: the Wi-Fi PCIe node's interrupt, level-high [obs golden device tree pcie@14520000/interrupts = 0 0x1fd 4; live Android table "GICv3 541 Level exynos-pcie, dhdpcie:0001:01:00.0"; study-check item 1]. */
+ #define SW_IRQ_INTID 541u
+@@ -2979,6 +3010,11 @@
+ 	{       /* 0424: see the sw_tx_age_ms comment. The flow window alone would be unsafe (it needs the age-out as its bound) */
+ 		uint32_t av = 0u;
+ 
++		if (PE_parse_boot_argn("sweetwlanidx", &av, sizeof av) && av != 0u) {
++			sw_idx_dump = 1u;
++			printf("SWEET WLAN: sweetwlanidx=1: index arrays dumped every 10 s (host-memory reads only)\n");
++		}
++		av = 0u;
+ 		if (PE_parse_boot_argn("sweetwlantxage", &av, sizeof av) && av != 0u)
+ 			sw_tx_age_ms = av;
+ 		if (PE_parse_boot_argn("sweetwlanflow", &av, sizeof av) && av != 0u) {
+@@ -3186,6 +3222,11 @@
+ 			printf("SWEET WLAN: en0 poll alive polls=%u rx=%u tx=%u nquiet=%u gaps=%u r2=%u ev=%u ds=%u items=%u rx_drop=%u tx_drop=%u tx_blocked=%u tx_waits=%u kicks=%u dgaps=%u blk=%u blkw=%u plans=%u\n", polls, e->rx_frames,
+ 			       e->tx_frames, x->nquiet, swl_gap_tot + swl_gap_over, x->kr2n, x->kr2ev, x->kr2ds, items, e->rx_drop, e->tx_drop, e->tx_blocked, e->tx_waits, sw_keep.kicks, swl_dpg_tot, sw_g2_blk_n, sw_g2_blk_words, sw_plan_n);
+ 			printf("SWEET WLAN: en0 tx acks absent: slots released by age %u of %u (age %u ms, flow behind %u)\n", sw_tx_aged, e->tx_frames, (unsigned)sw_tx_age_ms, (unsigned)sw_flow_behind);
++			if (sw_idx_dump) {      /* patch 0429 */
++				sw_en0_lock();
++				sw_idx_line(x, e, e->tx_frames);
++				sw_en0_unlock();
++			}
+ 			printf("SWEET WLAN: keep events decoded=%u undecoded=%u reposted=%u link=%s up_events_while_down=%u\n", x->kev_n, x->kev_gap, x->kev_rp, x->klink ? "DOWN" : "UP", x->kl_up_n);
+ 			printf("SWEET WLAN: keep rejoin state=%u armed=%u attempts=%u up=%u failed=%u eapol rx=%u tx=%u dropped=%u tx_failed=%u\n", (unsigned)x->rj_state, (unsigned)sw_rj.armed, sw_rj.n, sw_rj.n_up, sw_rj.n_fail, e->eapol_rx, e->eapol_tx, e->eapol_drop, e->eapol_txfail);
+ 			printf("SWEET WLAN: keep scan state=%u off=%u requests=%u started=%u done=%u timeout=%u link_lost=%u failed=%u refused=%u stray_events=%u\n", (unsigned)sw_sc.state, (unsigned)sw_sc.off, sw_sc.n_req, sw_sc.n_start, sw_sc.n_done, sw_sc.n_timeout, sw_sc.n_lost, sw_sc.n_failed, sw_sc.n_refused, x->sc_stray);

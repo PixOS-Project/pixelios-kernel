@@ -101,25 +101,31 @@
 #define G_STACK_OFF	(GPU_MALI + 0xe30u)
 #define G_STACK_TR	(GPU_MALI + 0xe40u)
 
-static unsigned put_txt(char *dst, unsigned cap, unsigned pos, const char *s)
+static uint32_t put_txt(char *dst, uint32_t cap, uint32_t pos, const char *s)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	while (*s && pos + 1 < cap)
 		dst[pos++] = *s++;
 	return pos;
 }
 
-static unsigned put_hex(char *dst, unsigned cap, unsigned pos, uint64_t v, unsigned digits)
+static uint32_t put_hex(char *dst, uint32_t cap, uint32_t pos, uint64_t v, uint32_t digits)
 {
-	for (unsigned i = 0; i < digits && pos + 1 < cap; i++) {
-		unsigned d = (unsigned)((v >> (4 * (digits - 1 - i))) & 0xf);
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
+	for (uint32_t i = 0; i < digits && pos + 1 < cap; i++) {
+		uint32_t d = (uint32_t)((v >> (4 * (digits - 1 - i))) & 0xf);
 
 		dst[pos++] = (char)(d < 10 ? '0' + d : 'A' + d - 10);
 	}
 	return pos;
 }
 
-static void emit(char *buf, unsigned pos)
+static void emit(char *buf, uint32_t pos)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	if (pos >= RAMLOG_LINE_MAX)
 		pos = RAMLOG_LINE_MAX - 1;
 	buf[pos] = 0;
@@ -128,8 +134,10 @@ static void emit(char *buf, unsigned pos)
 
 static void say(const char *a, const char *b, const char *c, const char *d)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, a);
+	uint32_t p = put_txt(line, sizeof(line), 0, a);
 
 	p = put_txt(line, sizeof(line), p, b);
 	p = put_txt(line, sizeof(line), p, c);
@@ -137,8 +145,10 @@ static void say(const char *a, const char *b, const char *c, const char *d)
 	emit(line, p);
 }
 
-static int r32(uintptr_t pa, uint32_t *v)
+static int32_t r32(uintptr_t pa, uint32_t *v)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	return try_read32(pa, v);
 }
 
@@ -202,8 +212,10 @@ static void dump_all(const char *pre)
 }
 
 /* ready == want and no transition pending; an unreadable word counts as not settled. */
-static int settled(uintptr_t rdy, uint32_t want, uintptr_t trans)
+static int32_t settled(uintptr_t rdy, uint32_t want, uintptr_t trans)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	uint32_t r, t;
 
 	return r32(rdy, &r) && r32(trans, &t) && r == want && t == 0;
@@ -240,18 +252,21 @@ static int wait_idle(uintptr_t trans)
 /* Read-only. NULL = all preconditions hold, else the reason (nothing has been written). */
 static const char *precheck(void)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
+	/* style-allow: func-len one linear list of the preconditions the cycle must pass */
 	uint32_t top = 0, emb = 0, mt = 0, mc = 0, ms = 0, v, w;
-	int top_ok = r32(GPU_PMU_G3D_STAT, &top);
-	int emb_ok = r32(GPU_PMU_EMB_STAT, &emb);
-	int mux_ok = 0;
+	int32_t top_ok = r32(GPU_PMU_G3D_STAT, &top);
+	int32_t emb_ok = r32(GPU_PMU_EMB_STAT, &emb);
+	int32_t mux_ok = 0;
 	enum gpu_gate g;
 
 	if (!counter_freq())
 		return "no-timer";	/* no clock = no time-bounded wait */
 	if (top_ok && (top & 1u)) {	/* CMU_G3D is inside the top domain: read it only when that is on (as gpu_probe) */
-		int a = r32(GPU_CMU_G3D + 0x620u, &mt);
-		int b = r32(GPU_CMU_G3D + 0x600u, &mc);
-		int c = r32(GPU_CMU_G3D + 0x610u, &ms);
+		int32_t a = r32(GPU_CMU_G3D + 0x620u, &mt);
+		int32_t b = r32(GPU_CMU_G3D + 0x600u, &mc);
+		int32_t c = r32(GPU_CMU_G3D + 0x610u, &ms);
 
 		mux_ok = a && b && c;
 	}
@@ -272,7 +287,8 @@ static const char *precheck(void)
 		if (v)
 			return "present-hi-nonzero";
 	}
-	for (uintptr_t i = 0; i < 3; i++) {	/* READY 0x140/150/160 and PWRTRANS 0x200/210/220, LO then HI word */
+	/* READY 0x140/150/160 and PWRTRANS 0x200/210/220, LO then HI word */
+	for (uintptr_t i = 0; i < 3; i++) {
 		for (uintptr_t h = 0; h < 2; h++) {
 			if (!r32(GPU_MALI + 0x140u + 0x10u * i + 4u * h, &v) || !r32(GPU_MALI + 0x200u + 0x10u * i + 4u * h, &w))
 				return "core-state-unreadable";
@@ -309,10 +325,12 @@ static const char *precheck(void)
 
 /* One block's power-down in kbase order. 0 = off (or already off, nothing written), 1 = timeout, 2 = READY partial (nothing written),
  * 3 = write fault, 4 = write refused by the allowlist. */
-static int power_off(uintptr_t reg, uintptr_t rdy, uintptr_t trans, uint32_t present)
+static int32_t power_off(uintptr_t reg, uintptr_t rdy, uintptr_t trans, uint32_t present)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	uint32_t r;
-	int e;
+	int32_t e;
 
 	if (!wait_idle(trans) || !r32(rdy, &r))
 		return 1;
@@ -326,26 +344,37 @@ static int power_off(uintptr_t reg, uintptr_t rdy, uintptr_t trans, uint32_t pre
 	return wait_for(rdy, 0, trans) ? 0 : 1;
 }
 
-static const char *dname(int code, unsigned blk)
+static const char *dname(int32_t code, uint32_t blk)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	switch (code) {
 	case 1: return blk == 0 ? "timeout:shader" : blk == 1 ? "timeout:l2" : blk == 2 ? "timeout:tiler" : "timeout:stack";
 	case 2: return blk == 0 ? "partial:shader" : blk == 3 ? "partial:stack" : "partial:l2";
 	case 3: return blk == 0 ? "fault:shader" : blk == 3 ? "fault:stack" : "fault:l2";
 	case 4: return blk == 0 ? "refused:shader" : blk == 3 ? "refused:stack" : "refused:l2";
 	case 0: return "ok";
-	default: return "unknown-code";	/* power_off()/gpu_power_cycle() give 0..4 only: show anything else in the POWER line and fail the cycle (down[0] != 'o') */
+	/* power_off()/gpu_power_cycle() give 0..4 only: show anything else in the POWER line and
+	 * fail the cycle (down[0] != 'o') */
+	default: return "unknown-code";
 	}
 }
 
-static const char *uname(int e, const char *refused, const char *fault)
+static const char *uname(int32_t e, const char *refused, const char *fault)
 {
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	return e == -2 ? refused : fault;
 }
 
-/* The ON sequence (never retried): each write only after the previous step came up, else the first failing step is returned and nothing more is written. Returns "ok" on success. */
+/* The ON sequence (never retried): each write only after the previous step came up, else the
+ * first failing step is returned and nothing more is written. Returns "ok" on success. */
 static const char *power_on(void)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
 	int e = w32(G_TILER_ON, GPU_TILER_PRESENT);
 
 	if (e)
@@ -355,7 +384,8 @@ static const char *power_on(void)
 	if (!wait_for(G_L2_RDY, GPU_L2_PRESENT, G_L2_TR))
 		return "timeout:l2";
 #ifdef GPU_POWER_STACK
-	e = w32(G_STACK_ON, GPU_STACK_PRESENT);	/* corestack_driver_control path: pm_driver.c:2646-2649, wait 2656-2657 */
+	/* corestack_driver_control path: pm_driver.c:2646-2649, wait 2656-2657 */
+	e = w32(G_STACK_ON, GPU_STACK_PRESENT);
 	if (e)
 		return uname(e, "refused:stack", "fault:stack");
 	if (!wait_for(G_STACK_RDY, GPU_STACK_PRESENT, G_STACK_TR))
@@ -369,13 +399,17 @@ static const char *power_on(void)
 	return "ok";
 }
 
-int gpu_power_cycle(void)
+int32_t gpu_power_cycle(void)
 {
+	/* style-allow: func-len one linear power cycle (precheck, on, off), ordered */
+	/* style-allow: assert power step: offsets/values are cited table rows, refused by the
+	 * precheck */
+	/* style-allow: func-len one linear power cycle (precheck, on, off), ordered */
 	const char *up, *down, *why = precheck();
 	char line[RAMLOG_LINE_MAX];
 	uint64_t t0, t1, t2, tj = 0;
-	unsigned p, blk = 0;
-	int d;
+	uint32_t p, blk = 0;
+	int32_t d;
 
 	if (why) {
 		say("POWER refused: ", why, "", "");
@@ -435,7 +469,8 @@ int gpu_power_cycle(void)
 	p = put_hex(line, sizeof(line), p, t1 - t0, 8);
 	p = put_txt(line, sizeof(line), p, "/");
 	p = put_hex(line, sizeof(line), p, t2 - t1, 8);
-	p = put_txt(line, sizeof(line), p, " job=");	/* ticks inside gpu_job_run: the OFF ticks above include it plus dump_all (G-4 item b) */
+	/* ticks inside gpu_job_run: the OFF ticks above include it plus dump_all (G-4 item b) */
+	p = put_txt(line, sizeof(line), p, " job=");
 	p = put_hex(line, sizeof(line), p, tj, 8);
 	p = put_txt(line, sizeof(line), p, " freq=");
 	p = put_hex(line, sizeof(line), p, counter_freq(), 8);

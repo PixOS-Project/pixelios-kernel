@@ -1,0 +1,38 @@
+Cheetah (2026-11-28): the framebuffer keeps the shim's boot logo. The shim now draws iOS' boot logo before the XNU jump (BOOT_LOGO build,
+tools/mklogo.py); AppleCLCD::start then cleared the whole panel (meant for the shim's log lines around a smaller logical screen), which put
+a black gap between the logo and the kernel's progress bar (user, run bl1: shim -> logo -> black -> progress bar -> logo -> lock screen).
+Scaled (cheetah: 1440x3119 of 1440x3120), only the panel outside the scaled area is cleared; unscaled boards keep the full clear.
+Framebuffer RAM only. Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -753,7 +753,27 @@
+ 	 * yellow log lines). Clear the whole panel once, before the first present. This writes
+ 	 * only framebuffer RAM, the same memory presents write.
+ 	 */
+-	if (fOffX < 0 || fOffY < 0) {
++	if ((fOffX < 0 || fOffY < 0) && fScaled) {
++		/*
++		 * patch 0449 (cheetah boot logo): scaled, the logical screen covers fScale.sw x fScale.sh of the panel (1440x3119 of 1440x3120), and the
++		 * shim now leaves iOS' boot logo there (BOOT_LOGO build) for the kernel's progress bar and backboardd to continue; clearing the whole
++		 * panel put a black gap between the shim's logo and the progress bar (user, run bl1). Only the panel outside the scaled area is cleared.
++		 */
++		for (uint32_t y = 0; y < fHeight; y++) {
++			uint8_t *line = (uint8_t *)fPixels + (size_t)y * fRowBytes;
++			if (y < (uint32_t)fScale.pany || y >= (uint32_t)fScale.pany + fScale.sh) {
++				bzero(line, (size_t)fWidth * 4);
++				continue;
++			}
++			if (fScale.panx > 0) {
++				bzero(line, (size_t)fScale.panx * 4);
++			}
++			if ((uint32_t)fScale.panx + fScale.sw < fWidth) {
++				bzero(line + ((size_t)fScale.panx + fScale.sw) * 4, (size_t)(fWidth - fScale.panx - fScale.sw) * 4);
++			}
++		}
++		IOLog("SWEET FB: panel cleared outside the %ux%u scaled screen only, the shim's boot logo stays (patch 0449)\n", fScale.sw, fScale.sh);
++	} else if (fOffX < 0 || fOffY < 0) {
+ 		bzero((void *)fPixels, (size_t)fRowBytes * fHeight);
+ 		IOLog("SWEET FB: panel cleared around the %ux%u logical screen\n", fLogicalW, fLogicalH);
+ 	}

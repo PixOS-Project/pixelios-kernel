@@ -1,0 +1,834 @@
+cheetah: touch driver for the Synaptics S3908 (TouchComm v1 over the gs201 SPI), feeding SweetHIDTouch
+
+bsd/dev/sweet_touch_tcm.c runs only when the ADT has /sweet-tcm (tools/mkadt.py, boards with a board.json "tcm" block:
+cheetah). It repeats what the shim did on the device on 2026-11-19 (device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md,
+steps 2-5): touch pins to the Linux state, reset pulse, USI0 clock from OSCCLK, USI SPI mode, s3c64xx hwinit, identify,
+GET_APPLICATION_INFO, GET_TOUCH_REPORT_CONFIG, then a polled loop that parses REPORT_TOUCH with the device's own config
+(bsd/dev/sweet_tcm.h, host-tested in shim/tcm_host_test.c on the original, unpublished branch wip/cheetah-usb-wdt; that test was not carried onto main yet) and calls sweet_hid_touch() per slot.
+
+SweetHIDTouch gains sweet_hid_touch_panel(w, h): the digitizer range in panel pixels. The default stays 1080x2400, so
+sweet is unchanged; cheetah sets 1440x3120 and contacts are mapped into the centred 1125x2436 logical screen (patch 0165
+offsets), border contacts clamped onto its edge (edge swipes still work).
+
+Boot-args: sweettouch=0 (off), sweettouchlog=N (log N decoded contacts). Hardware-writing, unreviewed: local wip only.
+
+Ported onto main as 0412 (2026-11-20) from wip/cheetah-usb-wdt 0179: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. sweet_touch_tcm_start() is called from SweetPlatformExpert::start() next to the other gs201 starts.
+
+diff --git a/bsd/conf/files b/bsd/conf/files
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -109,6 +109,7 @@ bsd/dev/sweet_devoverlay.c		standard
+ bsd/dev/sweet_qr.c			standard
+ bsd/dev/sweet_restart.c			standard
+ bsd/dev/sweet_wdt.c			standard
++bsd/dev/sweet_touch_tcm.c		standard
+ bsd/dev/sweet_wdt_keepalive.c		standard
+ bsd/dev/sweet_stall.c			standard
+ bsd/dev/sweet_chg.c			standard
+diff --git a/bsd/dev/sweet_tcm.h b/bsd/dev/sweet_tcm.h
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_tcm.h
+@@ -0,0 +1,166 @@
++/*
++ * Synaptics TouchComm v1 (Pixel 7 Pro touch IC S3908): the pure parts of bsd/dev/sweet_touch_tcm.c.
++ * No kernel headers, so shim/tcm_host_test.c builds this file with plain cc.
++ *
++ * Read from Google's driver kernel/google-modules/touch/synaptics_touch b0daec73 ([DRV]); every item is quoted in
++ * device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md (sections 1.3, 1.6, 1.7, 2.1, 2.3, 3.1-3.4) and was checked on
++ * the device 2026-11-19 (same file, "Step 4" and "Step 5"): header [A5][code][len16], continued read [A5][03] + payload + 5A,
++ * app info max_x/max_y at payload bytes 32..35, and the cheetah firmware's touch report config.
++ */
++#ifndef SWEET_TCM_H
++#define SWEET_TCM_H
++
++#include <stdint.h>
++
++#define TCM_MARKER              0xA5    /* TCM_V1_MESSAGE_MARKER */
++#define TCM_PADDING             0x5A
++#define TCM_STATUS_OK           0x01
++#define TCM_STATUS_CONT_READ    0x03
++#define TCM_STATUS_PENDING      0x0D    /* PREVIOUS_COMMAND_PENDING */
++#define TCM_REPORT_IDENTIFY     0x10
++#define TCM_REPORT_TOUCH        0x11
++#define TCM_CMD_GET_APP_INFO    0x20
++#define TCM_CMD_GET_TOUCH_CFG   0x25
++#define TCM_MAX_OBJECTS         10      /* app info max_objects on cheetah (observed) and SWEET_TOUCH_FINGERS */
++
++/* touch report config entity codes (enum touch_report_code) */
++enum {
++	TCM_TE_END = 0x00, TCM_TE_FOREACH_ACTIVE = 0x01, TCM_TE_FOREACH_OBJECT = 0x02, TCM_TE_FOREACH_END = 0x03,
++	TCM_TE_PAD = 0x04, TCM_TE_INDEX = 0x06, TCM_TE_CLASS = 0x07, TCM_TE_X = 0x08, TCM_TE_Y = 0x09,
++	TCM_TE_NUM_ACTIVE = 0x18
++};
++
++/* enum object_classification; FINGER / GLOVED_OBJECT / PALM count as contact in [DRV]syna_tcm2.c */
++#define TCM_CLASS_LIFT          0
++static inline int
++tcm_class_down(unsigned c)
++{
++	return c == 1 || c == 2 || c == 6;
++}
++
++struct tcm_obj {
++	uint8_t  present;       /* listed in this report */
++	uint8_t  cls;
++	uint16_t x, y;
++};
++
++/* Fields are packed LSB-first, little-endian (syna_tcm_get_touch_data); reading past the end gives 0. */
++static inline uint32_t
++tcm_bits(const uint8_t *p, unsigned len, unsigned off, unsigned w)
++{
++	uint32_t v = 0;
++	for (unsigned i = 0; i < w && i < 32; i++) {
++		unsigned b = off + i;
++		if (b / 8 < len && (p[b / 8] >> (b % 8)) & 1) {
++			v |= 1u << i;
++		}
++	}
++	return v;
++}
++
++static inline int
++tcm_has_width(uint8_t code)
++{
++	return !(code == TCM_TE_END || code == TCM_TE_FOREACH_ACTIVE || code == TCM_TE_FOREACH_OBJECT ||
++	       code == TCM_TE_FOREACH_END || code == TCM_TE_PAD);
++}
++
++/*
++ * Parse one REPORT_TOUCH payload with the device's config (syna_tcm_parse_touch_report semantics, research 3.2):
++ * entities are [code][bits]; FOREACH_ACTIVE_OBJECT repeats its body NUM_OF_ACTIVE_OBJECTS times if that field was seen,
++ * else until the report bits run out; FOREACH_OBJECT repeats max_objects times; OBJECT_N_INDEX selects the slot for
++ * the fields after it. Unknown codes are skipped by their width. obj[] is cleared first. Returns the number of object
++ * bodies parsed, or -1 for a malformed config.
++ */
++static inline int
++tcm_parse_touch(const uint8_t *cfg, unsigned cfglen, const uint8_t *rep, unsigned replen, unsigned max_objects,
++    struct tcm_obj *obj)
++{
++	unsigned i = 0, off = 0, bits = replen * 8u, nact = 0, have_nact = 0, bodies = 0;
++
++	for (unsigned k = 0; k < TCM_MAX_OBJECTS; k++) {
++		obj[k].present = 0;
++		obj[k].cls = 0;
++		obj[k].x = obj[k].y = 0;
++	}
++	while (i < cfglen) {
++		uint8_t code = cfg[i++];
++		if (code == TCM_TE_END) {
++			break;
++		}
++		if (code == TCM_TE_PAD) {
++			off = (off + 7u) & ~7u;
++			continue;
++		}
++		if (code == TCM_TE_FOREACH_ACTIVE || code == TCM_TE_FOREACH_OBJECT) {
++			unsigned body = i, end = i, reps;
++			while (end < cfglen && cfg[end] != TCM_TE_FOREACH_END) {      /* find the body's end */
++				if (cfg[end] == TCM_TE_END) {
++					return -1;
++				}
++				end += tcm_has_width(cfg[end]) ? 2u : 1u;
++			}
++			if (end >= cfglen) {
++				return -1;
++			}
++			reps = code == TCM_TE_FOREACH_OBJECT ? max_objects : (have_nact ? nact : 0xFFFFu);
++			for (unsigned r = 0; r < reps && off < bits; r++) {
++				unsigned slot = r;
++				for (unsigned j = body; j < end; ) {
++					uint8_t c = cfg[j++];
++					if (c == TCM_TE_PAD) {
++						off = (off + 7u) & ~7u;
++						continue;
++					}
++					if (!tcm_has_width(c) || j >= end) {
++						return -1;
++					}
++					unsigned w = cfg[j++];
++					uint32_t v = tcm_bits(rep, replen, off, w);
++					off += w;
++					if (c == TCM_TE_INDEX) {
++						slot = v;
++					} else if (slot < TCM_MAX_OBJECTS) {
++						if (c == TCM_TE_CLASS) {
++							obj[slot].cls = (uint8_t)v;
++							obj[slot].present = 1;
++						} else if (c == TCM_TE_X) {
++							obj[slot].x = (uint16_t)v;
++						} else if (c == TCM_TE_Y) {
++							obj[slot].y = (uint16_t)v;
++						}
++					}
++				}
++				bodies++;
++			}
++			i = end + 1;
++			continue;
++		}
++		if (code == TCM_TE_FOREACH_END || i >= cfglen) {
++			return -1;
++		}
++		unsigned w = cfg[i++];
++		uint32_t v = tcm_bits(rep, replen, off, w);
++		off += w;
++		if (code == TCM_TE_NUM_ACTIVE) {
++			nact = v;
++			have_nact = 1;
++		}
++	}
++	return (int)bodies;
++}
++
++/* Map a sensor coordinate 0..max_in onto 0..size-1 (identity when max_in == size - 1, as on cheetah 1439/3119). */
++static inline int
++tcm_scale(int v, int max_in, int size)
++{
++	if (max_in <= 0 || size <= 1 || v <= 0) {
++		return 0;
++	}
++	if (v >= max_in) {
++		return size - 1;
++	}
++	return (int)((int64_t)v * (size - 1) / max_in);
++}
++
++#endif /* SWEET_TCM_H */
+diff --git a/bsd/dev/sweet_touch_tcm.c b/bsd/dev/sweet_touch_tcm.c
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_touch_tcm.c
+@@ -0,0 +1,481 @@
++/*
++ * SWEET touch (cheetah, Pixel 7 Pro): Synaptics S3908 over TouchComm v1 on the gs201 SPI (USI0 of PERIC1), feeding
++ * sweet_hid_touch() (iokit/Kernel/arm/hid/SweetHID.cpp). Silent no-op unless the ADT has /sweet-tcm (tools/mkadt.py adds
++ * it only for boards whose board.json has a "tcm" block; sweet and bluejay keep an unchanged tree).
++ *
++ * Every register and value comes from the ADT node, filled from board.json/soc.json, whose citations are in
++ * device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md. The sequence is the one the shim ran on the device on
++ * 2026-11-19 (shim touch_pins/touch_spi/touch_reports, same file "Steps 2+3", "Step 4", "Step 5"):
++ *  1. pins: CS GPIO high then output, SPI pin functions, AP/AOC select low then output (Linux pinctrl ts_active);
++ *  2. reset pulse low 20 ms, high, 200 ms (syna_spi_hw_reset reset_active_ms / reset_delay_ms);
++ *  3. SPI clock source OSCCLK + divider (SCK ~1.08 MHz), USI to SPI mode, USI reset released, s3c64xx hwinit
++ *     (Google drivers/spi/spi-s3c64xx.c), FB_CLK = DT feedback delay;
++ *  4. read the identify report (ATTN low after reset), GET_APPLICATION_INFO (max_x/max_y), GET_TOUCH_REPORT_CONFIG;
++ *  5. poll ATTN (polled driver, no IRQ) every few ms, read each report, parse REPORT_TOUCH with the config
++ *     (bsd/dev/sweet_tcm.h), report contacts per slot.
++ * Commands sent: GET_APPLICATION_INFO 0x20 and GET_TOUCH_REPORT_CONFIG 0x25 only (tcm_cmd refuses anything else): no
++ * config write, no reset command, no firmware update.
++ * Boot-args: sweettouch=0 disables the driver; sweettouchlog=N logs the first N decoded reports.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <kern/sched_prim.h>
++#include <kern/clock.h>
++#include <mach/mach_time.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <libkern/libkern.h>
++#include <stdint.h>
++#include "sweet_tcm.h"
++
++extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
++extern void thread_deallocate(thread_t);
++extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
++extern void sweet_hid_touch(int finger, int down, int x, int y);       /* SweetHID.cpp */
++extern void sweet_hid_touch_panel(int w, int h);                       /* SweetHID.cpp (this patch) */
++void sweet_touch_tcm_start(void);
++
++/* s3c64xx SPI registers (Google spi-s3c64xx.c) */
++#define SPI_CH_CFG      0x00u
++#define SPI_MODE_CFG    0x08u
++#define SPI_CS_REG      0x0cu
++#define SPI_INT_EN      0x10u
++#define SPI_STATUS      0x14u
++#define SPI_TX_DATA     0x18u
++#define SPI_RX_DATA     0x1cu
++#define SPI_PACKET_CNT  0x20u
++#define SPI_PENDING_CLR 0x24u
++#define SPI_SWAP_CFG    0x28u
++#define SPI_FB_CLK      0x2cu
++#define SPI_USI_CON     0xc4u
++#define CH_SW_RST       (1u << 5)
++#define CH_ON           3u              /* RX_CH_ON | TX_CH_ON */
++#define MODE_TRAILCNT   (0x3ffu << 19)
++#define PKT_EN          (1u << 16)
++#define RX_LVL(v)       (((v) >> 15) & 0x1ffu)
++#define FIFO_BYTES      64u
++#define GPIO_CON        0x0u
++#define GPIO_DAT        0x4u
++
++struct tpin {
++	volatile uint32_t *bank;
++	uint32_t pin;
++};
++
++static struct {
++	volatile uint32_t *spi, *usimode, *mux, *div, *spibank;
++	uint32_t usi_val, usi_mask, mux_bit, div_val, div_mask, spi_con_mask, spi_con_val, fb, cs_delay_us;
++	struct tpin cs, rst, irq, sel;
++	uint8_t cfg[256];
++	unsigned cfglen;
++	int max_x, max_y, max_objects;
++	int down[TCM_MAX_OBJECTS], lx[TCM_MAX_OBJECTS], ly[TCM_MAX_OBJECTS];
++	uint32_t log_left, errors, reports;
++	int chan;
++} tc;
++
++static inline uint32_t rd(volatile uint32_t *b, uint32_t off) { return b[off / 4]; }
++static inline void wr(volatile uint32_t *b, uint32_t off, uint32_t v) { b[off / 4] = v; }
++
++static void
++pin_dat(struct tpin p, int v)
++{
++	uint32_t d = rd(p.bank, GPIO_DAT);
++	wr(p.bank, GPIO_DAT, v ? (d | (1u << p.pin)) : (d & ~(1u << p.pin)));
++}
++
++static void
++pin_out(struct tpin p)
++{
++	uint32_t c = rd(p.bank, GPIO_CON);
++	wr(p.bank, GPIO_CON, (c & ~(0xFu << (4 * p.pin))) | (1u << (4 * p.pin)));
++}
++
++static int
++pin_get(struct tpin p)
++{
++	return (rd(p.bank, GPIO_DAT) >> p.pin) & 1u;
++}
++
++static void
++sleep_ms(uint32_t ms)
++{
++	assert_wait_timeout((event_t)&tc.chan, THREAD_UNINT, ms, 1000 * NSEC_PER_USEC);
++	(void)thread_block(THREAD_CONTINUE_NULL);
++}
++
++/* map the page(s) holding [pa, pa + size) and return a pointer to pa */
++static volatile uint32_t *
++map(uint64_t pa, uint64_t size)
++{
++	uint64_t base = pa & ~(uint64_t)PAGE_MASK, len = round_page(pa - base + size);
++	vm_offset_t va = ml_io_map((vm_offset_t)base, (vm_size_t)len);
++	return va ? (volatile uint32_t *)(va + (pa - base)) : NULL;
++}
++
++static int
++wait_clear(volatile uint32_t *r, uint32_t mask)
++{
++	for (int n = 0; n < 1000; n++) {
++		if (!(*r & mask)) {
++			return 1;
++		}
++		delay(1);
++	}
++	return 0;
++}
++
++static void
++spi_flush(void)
++{
++	wr(tc.spi, SPI_PACKET_CNT, 0);
++	wr(tc.spi, SPI_CH_CFG, rd(tc.spi, SPI_CH_CFG) & ~CH_ON);
++	wr(tc.spi, SPI_CH_CFG, rd(tc.spi, SPI_CH_CFG) | CH_SW_RST);
++	for (int n = 0; n < 200 && RX_LVL(rd(tc.spi, SPI_STATUS)); n++) {
++		(void)rd(tc.spi, SPI_RX_DATA);
++	}
++	wr(tc.spi, SPI_CH_CFG, rd(tc.spi, SPI_CH_CFG) & ~CH_SW_RST);
++}
++
++/* one burst (<= 64 bytes) with CS already active; tx NULL = 0xFF; 0 ok, -1 timeout (20 ms) */
++static int
++spi_burst(const uint8_t *tx, uint8_t *rx, unsigned len)
++{
++	int n;
++
++	if (len == 0 || len > FIFO_BYTES) {
++		return -1;
++	}
++	spi_flush();
++	wr(tc.spi, SPI_PACKET_CNT, len | PKT_EN);
++	for (unsigned i = 0; i < len; i++) {
++		wr(tc.spi, SPI_TX_DATA, tx ? tx[i] : 0xFFu);
++	}
++	wr(tc.spi, SPI_CH_CFG, rd(tc.spi, SPI_CH_CFG) | CH_ON);
++	for (n = 0; n < 20000 && RX_LVL(rd(tc.spi, SPI_STATUS)) < len; n++) {
++		delay(1);
++	}
++	if (n >= 20000) {
++		wr(tc.spi, SPI_CH_CFG, rd(tc.spi, SPI_CH_CFG) & ~CH_ON);
++		return -1;
++	}
++	for (unsigned i = 0; i < len; i++) {
++		uint32_t d = rd(tc.spi, SPI_RX_DATA);
++		if (rx) {
++			rx[i] = (uint8_t)d;
++		}
++	}
++	wr(tc.spi, SPI_CH_CFG, rd(tc.spi, SPI_CH_CFG) & ~CH_ON);
++	wr(tc.spi, SPI_PACKET_CNT, 0);
++	return 0;
++}
++
++static void
++cs(int active)
++{
++	if (active) {
++		pin_dat(tc.cs, 0);
++		delay(tc.cs_delay_us);
++		wr(tc.spi, SPI_CS_REG, 0);
++	} else {
++		wr(tc.spi, SPI_CS_REG, 1);      /* SIG_INACT */
++		pin_dat(tc.cs, 1);
++	}
++}
++
++/* read one message: header, then the continued read [A5][03] + payload + 5A; payload copied to out (<= cap) */
++static int
++tcm_read(unsigned *code, uint8_t *out, unsigned cap, unsigned *len)
++{
++	uint8_t h[4], buf[FIFO_BYTES];
++	unsigned n, got = 0, copied = 0;
++	int e;
++
++	cs(1);
++	e = spi_burst(NULL, h, 4);
++	cs(0);
++	if (e) {
++		return -1;
++	}
++	if (h[0] != TCM_MARKER) {
++		return -2;
++	}
++	*code = h[1];
++	*len = (unsigned)h[2] | ((unsigned)h[3] << 8);
++	if (*len == 0) {
++		return 0;
++	}
++	n = *len + 3u;
++	/*
++	 * The IC needs a turnaround between the header and the continued read (TAT_DELAY_US 100-200 us in [DRV]; the shim that
++	 * read the identify correctly waited 1 ms here). Without it the payload reads 0xFF (observed 2026-11-19, kernel 60c8dfe).
++	 */
++	delay(1000);
++	cs(1);
++	while (got < n) {
++		unsigned c = n - got > FIFO_BYTES ? FIFO_BYTES : n - got;
++		if (spi_burst(NULL, buf, c)) {
++			cs(0);
++			return -3;
++		}
++		for (unsigned i = 0; i < c; i++, got++) {
++			if (got >= 2 && got - 2 < *len && copied < cap) {
++				out[copied++] = buf[i];
++			}
++		}
++	}
++	cs(0);
++	return 0;
++}
++
++static int
++attn(void)
++{
++	return !pin_get(tc.irq);        /* active low */
++}
++
++/* send one of the two allowed queries and wait (<= 3 s, CMD_RESPONSE_TIMEOUT_MS) for its status response */
++static int
++tcm_query(uint8_t cmd, uint8_t *out, unsigned cap, unsigned *len)
++{
++	uint8_t pkt[3] = { cmd, 0, 0 };
++	unsigned code;
++
++	if (cmd != TCM_CMD_GET_APP_INFO && cmd != TCM_CMD_GET_TOUCH_CFG) {
++		return -1;
++	}
++	cs(1);
++	int e = spi_burst(pkt, NULL, 3);
++	cs(0);
++	if (e) {
++		return -1;
++	}
++	for (int t = 0; t < 1500; t++) {
++		if (!attn()) {
++			sleep_ms(2);
++			continue;
++		}
++		if (tcm_read(&code, out, cap, len)) {
++			return -2;
++		}
++		if (code < 0x10) {
++			return code == TCM_STATUS_OK ? 0 : -(int)code;
++		}
++	}
++	return -3;
++}
++
++static int
++hw_init(void)
++{
++	uint8_t buf[256];
++	unsigned code = 0, len = 0;
++
++	/* 1. pins (CS level before the pin becomes an output, select level before its output) */
++	pin_dat(tc.cs, 1);
++	wr(tc.spibank, GPIO_CON, (rd(tc.spibank, GPIO_CON) & ~tc.spi_con_mask) | tc.spi_con_val);
++	pin_dat(tc.sel, 0);
++	pin_out(tc.sel);
++	/* 2. reset pulse */
++	pin_dat(tc.rst, 0);
++	pin_out(tc.rst);
++	sleep_ms(20);
++	pin_dat(tc.rst, 1);
++	sleep_ms(200);
++	/* 3. clock, USI, engine */
++	*tc.mux &= ~(1u << tc.mux_bit);
++	if (!wait_clear(tc.mux, 1u << 16)) {
++		return -1;
++	}
++	*tc.div = (*tc.div & ~tc.div_mask) | tc.div_val;
++	if (!wait_clear(tc.div, 1u << 16)) {
++		return -2;
++	}
++	*tc.usimode = (*tc.usimode & ~tc.usi_mask) | tc.usi_val;
++	wr(tc.spi, SPI_USI_CON, 0);
++	delay(10);
++	wr(tc.spi, SPI_CS_REG, 1);
++	wr(tc.spi, SPI_INT_EN, 0);
++	wr(tc.spi, SPI_MODE_CFG, 0);
++	wr(tc.spi, SPI_PACKET_CNT, 0);
++	wr(tc.spi, SPI_PENDING_CLR, 0x1e);
++	wr(tc.spi, SPI_PENDING_CLR, 0);
++	wr(tc.spi, SPI_SWAP_CFG, 0);
++	wr(tc.spi, SPI_CH_CFG, 0);
++	wr(tc.spi, SPI_FB_CLK, tc.fb & 3u);
++	wr(tc.spi, SPI_MODE_CFG, MODE_TRAILCNT);
++	spi_flush();
++	/* 4. identify (pending since the reset), app info, report config */
++	for (int t = 0; t < 500 && !attn(); t++) {
++		sleep_ms(2);
++	}
++	if (!attn() || tcm_read(&code, buf, sizeof buf, &len) || code != TCM_REPORT_IDENTIFY || len < 18) {
++		printf("SWEET TOUCH: no identify report (attn %d code 0x%x len %u)\n", attn(), code, len);
++		return -3;
++	}
++	printf("SWEET TOUCH: identify v%u mode %u \"%.16s\"\n", buf[0], buf[1], (const char *)&buf[2]);
++	if (buf[1] != 1) {
++		printf("SWEET TOUCH: not in application firmware mode, not touching it\n");
++		return -4;
++	}
++	if (tcm_query(TCM_CMD_GET_APP_INFO, buf, sizeof buf, &len) || len < 38) {
++		return -5;
++	}
++	tc.max_x = buf[32] | (buf[33] << 8);
++	tc.max_y = buf[34] | (buf[35] << 8);
++	tc.max_objects = buf[36] | (buf[37] << 8);
++	if (tcm_query(TCM_CMD_GET_TOUCH_CFG, tc.cfg, sizeof tc.cfg, &len) || len == 0) {
++		return -6;
++	}
++	tc.cfglen = len > sizeof tc.cfg ? sizeof tc.cfg : len;
++	printf("SWEET TOUCH: max %d x %d, %d objects, report config %u bytes\n", tc.max_x, tc.max_y, tc.max_objects, tc.cfglen);
++	return 0;
++}
++
++static void
++report(const uint8_t *p, unsigned len)
++{
++	struct tcm_obj o[TCM_MAX_OBJECTS];
++	int n = tcm_parse_touch(tc.cfg, tc.cfglen, p, len, (unsigned)tc.max_objects, o);
++
++	if (n < 0) {
++		if (tc.errors++ < 5) {
++			printf("SWEET TOUCH: report config not parseable\n");
++		}
++		return;
++	}
++	tc.reports++;
++	for (int k = 0; k < TCM_MAX_OBJECTS; k++) {
++		int d = o[k].present && tcm_class_down(o[k].cls);
++		if (d) {
++			int x = tcm_scale(o[k].x, tc.max_x, tc.max_x + 1), y = tcm_scale(o[k].y, tc.max_y, tc.max_y + 1);
++			if (tc.log_left && (!tc.down[k] || tc.log_left > 1)) {
++				tc.log_left--;
++				printf("SWEET TOUCH: slot %d class %u at %d,%d\n", k, o[k].cls, x, y);
++			}
++			sweet_hid_touch(k, 1, x, y);
++			tc.down[k] = 1;
++			tc.lx[k] = x;
++			tc.ly[k] = y;
++		} else if (tc.down[k]) {
++			sweet_hid_touch(k, 0, tc.lx[k], tc.ly[k]);
++			tc.down[k] = 0;
++		}
++	}
++}
++
++static void
++sweet_touch_tcm_thread(void *arg __unused, wait_result_t wr __unused)
++{
++	uint8_t buf[256];
++	unsigned code, len;
++	int e = hw_init();
++
++	if (e) {
++		printf("SWEET TOUCH: init failed (%d), touch stays off\n", e);
++		return;
++	}
++	sweet_hid_touch_panel(tc.max_x + 1, tc.max_y + 1);
++	printf("SWEET TOUCH: running (polled)\n");
++	for (;;) {
++		if (!attn()) {
++			sleep_ms(4);
++			continue;
++		}
++		code = len = 0;
++		if (tcm_read(&code, buf, sizeof buf, &len)) {
++			if (tc.errors++ < 10) {
++				printf("SWEET TOUCH: read error (code 0x%x len %u)\n", code, len);
++			}
++			sleep_ms(4);
++			continue;
++		}
++		if (code == TCM_REPORT_TOUCH) {
++			report(buf, len > sizeof buf ? sizeof buf : len);
++		}
++	}
++}
++
++static int
++prop(DTEntry node, const char *name, uint64_t *v, unsigned n)
++{
++	uint64_t const *p = NULL;
++	unsigned int size = 0;
++
++	if (SecureDTGetProperty(node, name, (void const **)&p, &size) != kSuccess || size < n * 8u) {
++		printf("SWEET TOUCH: /sweet-tcm has no usable \"%s\"\n", name);
++		return 0;
++	}
++	for (unsigned i = 0; i < n; i++) {
++		v[i] = p[i];
++	}
++	return 1;
++}
++
++static int
++pin(DTEntry node, const char *name, struct tpin *t)
++{
++	uint64_t v[2];
++
++	if (!prop(node, name, v, 2) || v[1] > 7 || (t->bank = map(v[0], 8)) == NULL) {
++		return 0;
++	}
++	t->pin = (uint32_t)v[1];
++	return 1;
++}
++
++void
++sweet_touch_tcm_start(void)
++{
++	static int started;
++	DTEntry node;
++	uint64_t spi[2], usi[3], mux[2], div[3], pins[3], misc[2];
++	uint32_t on = 1;
++	thread_t thread;
++
++	if (started) {
++		return;
++	}
++	started = 1;
++	if (SecureDTLookupEntry(NULL, "/sweet-tcm", &node) != kSuccess) {
++		return;
++	}
++	(void)PE_parse_boot_argn("sweettouch", &on, sizeof(on));
++	if (!on) {
++		printf("SWEET TOUCH: sweettouch=0, driver off\n");
++		return;
++	}
++	(void)PE_parse_boot_argn("sweettouchlog", &tc.log_left, sizeof(tc.log_left));
++	if (!prop(node, "spi", spi, 2) || !prop(node, "usi-mode", usi, 3) || !prop(node, "clk-mux", mux, 2) ||
++	    !prop(node, "clk-div", div, 3) || !prop(node, "spi-pins", pins, 3) || !prop(node, "misc", misc, 2) ||
++	    !pin(node, "pin-cs", &tc.cs) || !pin(node, "pin-reset", &tc.rst) || !pin(node, "pin-irq", &tc.irq) ||
++	    !pin(node, "pin-sel", &tc.sel) || mux[1] > 31) {
++		printf("SWEET TOUCH: /sweet-tcm is incomplete, driver not started\n");
++		return;
++	}
++	tc.spi = map(spi[0], spi[1]);
++	tc.usimode = map(usi[0], 4);
++	tc.mux = map(mux[0], 4);
++	tc.div = map(div[0], 4);
++	tc.spibank = map(pins[0], 8);
++	if (!tc.spi || !tc.usimode || !tc.mux || !tc.div || !tc.spibank) {
++		printf("SWEET TOUCH: ml_io_map failed\n");
++		return;
++	}
++	tc.usi_val = (uint32_t)usi[1];
++	tc.usi_mask = (uint32_t)usi[2];
++	tc.mux_bit = (uint32_t)mux[1];
++	tc.div_val = (uint32_t)div[1];
++	tc.div_mask = (uint32_t)div[2];
++	tc.spi_con_mask = (uint32_t)pins[1];
++	tc.spi_con_val = (uint32_t)pins[2];
++	tc.fb = (uint32_t)misc[0];
++	tc.cs_delay_us = (uint32_t)misc[1];
++	if (kernel_thread_start(sweet_touch_tcm_thread, NULL, &thread) != KERN_SUCCESS) {
++		printf("SWEET TOUCH: no thread\n");
++		return;
++	}
++	thread_deallocate(thread);
++	printf("SWEET TOUCH: TouchComm driver starting (SPI 0x%llx)\n", spi[0]);
++}
+diff --git a/iokit/Kernel/arm/SweetPlatformExpert.cpp b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -12,6 +12,7 @@
+ #include <kern/clock.h>
+ #include <libkern/OSAtomic.h>
+ 
++extern "C" void sweet_touch_tcm_start(void); /* bsd/dev/sweet_touch_tcm.c, no-op without ADT /sweet-tcm */
+ extern "C" void sweet_restart_start(void);   /* bsd/dev/sweet_restart.c */
+ extern "C" void sweet_wdt_keepalive_start(void);   /* bsd/dev/sweet_wdt_keepalive.c (gs201: only with ADT /sweet-wdt-keepalive) */
+ extern "C" void sweet_wlan_registry_publish(void);   /* iokit/Kernel/arm/SweetWlanRegistry.cpp (patch 0200) */
+@@ -145,6 +146,7 @@ SweetPlatformExpert::start(IOService *provider)
+ 	}
+ 	sweet_restart_start();
+ 	sweet_wdt_keepalive_start();
++	sweet_touch_tcm_start();
+ 	registerService();
+ 	{
+ 		/*
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -377,6 +377,7 @@ class SweetHIDTouch : public IOHIDEventService {
+ public:
+ 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ 	void touch(int finger, bool down, int x, int y);
++	void panel(int w, int h);
+ protected:
+ 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Digitizer; }
+ 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Dig_TouchScreen; }
+@@ -384,6 +385,8 @@ protected:
+ private:
+ 	IOLock *fLock;
+ 	int fLogicalW, fLogicalH, fOffX, fOffY;
++	int fPanelW, fPanelH;		/* digitizer coordinate range = panel pixels; 1080x2400 (sweet) unless panel() */
++	bool fPanelSet, fNative;
+ 	bool fDown[SWEET_TOUCH_FINGERS];
+ 	bool fEdge[SWEET_TOUCH_FINGERS];
+ 	IOFixed fX[SWEET_TOUCH_FINGERS];
+@@ -473,6 +476,7 @@ sweetNavNs(void)
+ }
+ static SweetHIDButtons *gSweetButtons;
+ static SweetHIDTouch *gSweetTouch;
++static int gSweetTouchPanelW, gSweetTouchPanelH;	/* sweet_hid_touch_panel() before the service started */
+ 
+ /*
+  * Patch 0336 (SWEET THERMAL, docs/research/150-thermal-path.md D(i).2): the HID temperature service thermalmonitord polls. Its discovery keeps services with PrimaryUsagePage
+@@ -705,6 +709,9 @@ SweetHIDTouch::start(IOService *provider)
+ 	}
+ 	int native = 0;
+ 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
++	fNative = native != 0;
++	fPanelW = 1080;
++	fPanelH = 2400;
+ 	fLogicalW = native ? 1080 : 1125;
+ 	fLogicalH = native ? 2400 : 2436;
+ 	fOffX = (fLogicalW - 1080) / 2;
+@@ -714,6 +721,9 @@ SweetHIDTouch::start(IOService *provider)
+ 	setProperty("SurfaceWidth", (unsigned long long)(68 << 16), 32);	/* mm, 16.16 */
+ 	setProperty("SurfaceHeight", (unsigned long long)(151 << 16), 32);
+ 	gSweetTouch = this;
++	if (gSweetTouchPanelW) {
++		panel(gSweetTouchPanelW, gSweetTouchPanelH);
++	}
+ 	registerService();
+ 	IOLog("SWEET HID: touch registered\n");
+ 	/* Patch 0152: boot-arg sweetswipe=N injects a 160 ms swipe every N seconds (first one 120 s after the touch service starts):
+@@ -1582,22 +1592,35 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ 	if (finger < 0 || finger >= SWEET_TOUCH_FINGERS) {
+ 		return;
+ 	}
+-	x = x < 0 ? 0 : (x > 1079 ? 1079 : x);
+-	y = y < 0 ? 0 : (y > 2399 ? 2399 : y);
+-
+ 	IOLockLock(fLock);
++	x = x < 0 ? 0 : (x > fPanelW - 1 ? fPanelW - 1 : x);
++	y = y < 0 ? 0 : (y > fPanelH - 1 ? fPanelH - 1 : y);
+ 	bool was = fDown[finger];
+-	/* Panel pixels -> the presented 1125x2436 display (SweetFramebuffer.cpp). */
+-	IOFixed nx = (IOFixed)(((int64_t)(x + fOffX) << 16) / fLogicalW);
+-	IOFixed ny = (IOFixed)(((int64_t)(y + fOffY) << 16) / fLogicalH);
++	/*
++	 * Panel pixels -> the presented 1125x2436 display (SweetFramebuffer.cpp centres it with the same offsets).
++	 * A panel larger than the logical screen (cheetah 1440x3120, patch 0165) has black borders: a contact there is
++	 * clamped onto the visible image's edge, so a swipe from the panel border is an edge swipe.
++	 */
++	int lx = x + fOffX, ly = y + fOffY;
++	if (fPanelSet) {
++		lx = lx < 0 ? 0 : (lx > fLogicalW - 1 ? fLogicalW - 1 : lx);
++		ly = ly < 0 ? 0 : (ly > fLogicalH - 1 ? fLogicalH - 1 : ly);
++	}
++	IOFixed nx = (IOFixed)(((int64_t)lx << 16) / fLogicalW);
++	IOFixed ny = (IOFixed)(((int64_t)ly << 16) / fLogicalH);
+ 	bool moved = down && (nx != fX[finger] || ny != fY[finger]);
+ 	if (was == down && !moved) {
+ 		IOLockUnlock(fLock);
+ 		return;
+ 	}
+ 	if (!was && down) {
+-		fEdge[finger] = x < SWEET_TOUCH_EDGE_PX || x > 1079 - SWEET_TOUCH_EDGE_PX ||
+-		    y < SWEET_TOUCH_EDGE_PX || y > 2399 - SWEET_TOUCH_EDGE_PX;
++		if (fPanelSet) {
++			fEdge[finger] = lx < SWEET_TOUCH_EDGE_PX || lx > fLogicalW - 1 - SWEET_TOUCH_EDGE_PX ||
++			    ly < SWEET_TOUCH_EDGE_PX || ly > fLogicalH - 1 - SWEET_TOUCH_EDGE_PX;
++		} else {
++			fEdge[finger] = x < SWEET_TOUCH_EDGE_PX || x > fPanelW - 1 - SWEET_TOUCH_EDGE_PX ||
++			    y < SWEET_TOUCH_EDGE_PX || y > fPanelH - 1 - SWEET_TOUCH_EDGE_PX;
++		}
+ 	}
+ 
+ 	collection = IOHIDEvent::digitizerEvent(now, 0, kIOHIDDigitizerTransducerTypeHand, false, 0, 0, 0);
+@@ -1703,3 +1726,38 @@ sweet_hid_touch(int finger, int down, int x, int y)
+ 		gSweetTouch->touch(finger, down != 0, x, y);
+ 	}
+ }
++
++/*
++ * The digitizer's coordinate range in panel pixels, set by a touch driver that knows it (bsd/dev/sweet_touch_tcm.c:
++ * cheetah 1440x3120 from the IC's app info). Offsets follow SweetFramebuffer's centring (patch 0165); with
++ * sweetfb_native=1 the logical screen is the panel. Before the service exists the call is remembered.
++ */
++void
++SweetHIDTouch::panel(int w, int h)
++{
++	if (w < 2 || h < 2) {
++		return;
++	}
++	IOLockLock(fLock);
++	fPanelW = w;
++	fPanelH = h;
++	if (fNative) {
++		fLogicalW = w;
++		fLogicalH = h;
++	}
++	fOffX = (fLogicalW - w) / 2;
++	fOffY = (fLogicalH - h) / 2;
++	fPanelSet = true;
++	IOLockUnlock(fLock);
++	IOLog("SWEET HID: touch panel %dx%d -> logical %dx%d, offset %d,%d\n", w, h, fLogicalW, fLogicalH, fOffX, fOffY);
++}
++
++extern "C" void
++sweet_hid_touch_panel(int w, int h)
++{
++	gSweetTouchPanelW = w;
++	gSweetTouchPanelH = h;
++	if (gSweetTouch) {
++		gSweetTouch->panel(w, h);
++	}
++}

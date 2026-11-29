@@ -114,7 +114,7 @@ def jobs():
 TABLES = ((MUTANTS, "audit_memo.py", ()), (BOOT_MUTANTS, "test-bluejay-boot.py", ()),
           (LOCK_MUTANTS, "audit_memo.py", ("Lock", "Race")), (POOL_MUTANTS, "audit_pool.py", ("Pool", "PoolWiring", "Race")),
           (WIRING_MUTANTS, "test-bluejay-boot.py", ("PoolWiring",)))
-FILES = ("audit_memo.py", "audit_pool.py", "audit_wlanh1.py", "gpuclk_audit.py", "mifclk_audit.py", "pmicsrc_audit.py", "test_audit_memo.py", "test-bluejay-boot.py")
+FILES = ("audit_gs201.py", "audit_memo.py", "audit_pool.py", "audit_wlanh1.py", "gpuclk_audit.py", "mifclk_audit.py", "pmicsrc_audit.py", "test_audit_memo.py", "test-bluejay-boot.py")
 
 
 def run_one(fname, text, only):

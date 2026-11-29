@@ -1,0 +1,37 @@
+cheetah: crash-line parser bounds and exact process keys
+
+Review finding (2026-11-18) on 0157, read from source: the loop runs while
+i + 5 < len but compares 6 and 11 bytes, so it read up to 6 bytes past the
+current line (stale bytes of the 96-byte buffer could match), and the slot key
+compare left out the terminating NUL, so a crash of "mds" reused the slot of
+"mds_stores". Bound each compare by its own length and compare the NUL too.
+No hardware access.
+
+Ported onto main as 0411 (2026-11-20) from wip/cheetah-usb-wdt 0178: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -943,11 +943,11 @@ fbcon_crash_pin(const char *line, unsigned int len)
+ 				kind = 'S';
+ 				break;
+ 			}
+-			if (__builtin_memcmp(line + i, " pc 0x", 6) == 0) {
++			if (i + 6 <= len && __builtin_memcmp(line + i, " pc 0x", 6) == 0) {
+ 				kind = 'P';
+ 				break;
+ 			}
+-			if (__builtin_memcmp(line + i, " reason ns ", 11) == 0) {
++			if (i + 11 <= len && __builtin_memcmp(line + i, " reason ns ", 11) == 0) {
+ 				kind = 'R';
+ 				break;
+ 			}
+@@ -968,7 +968,7 @@ fbcon_crash_pin(const char *line, unsigned int len)
+ 			fbcon_crash_tick[i] = ++fbcon_crash_clock;
+ 			return (int)i;
+ 		}
+-		if (__builtin_memcmp(fbcon_crash_key[i], key, 2 + nlen) == 0) {
++		if (__builtin_memcmp(fbcon_crash_key[i], key, 2 + nlen + 1) == 0) {
+ 			memcpy(fbcon_crash[i], line, len);
+ 			fbcon_crash[i][len] = 0;
+ 			fbcon_crash_tick[i] = ++fbcon_crash_clock;

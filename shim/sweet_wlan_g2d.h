@@ -35,11 +35,22 @@ swg_dp_env(const struct swg_wx *x, struct swdp_env *e)
 	       e->depth0 == swd_rings[SWD_H2D_CTRL - SWD_H2D_CTRL].items ? 0 : -1;
 }
 
+/* 0424 (cheetah, boot arg sweetwlanflow): the BCM4389 dongle transmits every posted flow-ring frame (firmware counters, observed
+ * 2026-11-21) but never moves that ring's H2D read index, so the check below would refuse every post after depth - 1 items. While the
+ * flag is set the flow ring's full check is skipped; the host's tx-buffer window (freed by age, sweetwlantxage) is then the bound.
+ * Off by default: nothing on a board whose dongle maintains the index is affected. */
+static uint32_t swg_dp_flow_assume;
+#define SWG_DP_FLOW_ASSUME(v) (swg_dp_flow_assume = (v))
+
 /* the ring-full check the audit cannot make (r2 N1): the H2D-RD slot of the ring the plan posts to, read with the engine's host read. 0 = room, -1 = refused (text in *why) */
 static int
 swg_dp_room(struct swg_wx *x, const struct swdp_env *e, const struct swdp_store *it, const char **why)
 {
 	uint32_t depth = swdp_h2d_depth(e, it->ring), rd;
+
+	if (swg_dp_flow_assume != 0u && it->ring >= SWDP_RINGID_FLOW0) {
+		return 0;               /* 0424: the dongle does not maintain this ring's read index, see above */
+	}
 
 	/* sprint 2026-11-08: ring 0 wraps like every ring; the ring-full check below covers it (its old words come from the ring-0 shadow, swg_dp_shadow) */
 	if (swg_hrd(x, x->in.idx[SWG_IDX(SWD_IDX_H2D_R)] + 4ull * swdp_h2d_slot(it->ring), &rd) || rd == 0xFFFFFFFFu) {

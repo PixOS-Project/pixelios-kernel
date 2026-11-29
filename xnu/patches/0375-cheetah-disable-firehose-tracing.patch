@@ -1,0 +1,23 @@
+Ported onto main as 0375 (2026-11-20) from wip/cheetah-usb-wdt 0140: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/libkern/os/log.c b/libkern/os/log.c
+--- a/libkern/os/log.c
++++ b/libkern/os/log.c
+@@ -623,6 +623,17 @@ _firehose_trace(firehose_stream_t stream, firehose_tracepoint_id_u ftid,
+ 	const size_t __assert_only _firehose_chunk_payload_size = sizeof(((struct firehose_chunk_s *)0)->fc_data);
+ 	assert((ft_size + datalen) <= _firehose_chunk_payload_size);
+ 
++#if defined(SWEET)
++	/* BRING-UP (cheetah): no firehose buffer is backed on this port (the ADT has no
++	 * firehose node), and reserving a tracepoint faults in the kernel static region -
++	 * measured from IOKit statistics inside a timer callout, which turned into
++	 * "Unexpected fault in kernel static region" at countTimerTimeout(). Drop os_log
++	 * messages instead; the kprintf console is what this port reads. */
++	extern int sweet_is_gs201(void);        /* osfmk/arm64/sweet_early.c: gs201 (cheetah) only */
++	if (sweet_is_gs201()) {
++		return ftid.ftid_value;
++	}
++#endif
+ 	firehose_tracepoint_t ft = __firehose_buffer_tracepoint_reserve(stamp, stream, (uint16_t)datalen, 0, NULL);
+ 
+ 	if (fastpath(ft)) {

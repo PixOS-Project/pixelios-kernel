@@ -470,7 +470,7 @@ class RealTree(unittest.TestCase):
     def test_real_tree_passes_with_the_two_allowlisted_tags(self):
         p = subprocess.run([sys.executable, "-I", LINT, "--root", str(REPO)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertRegex(p.stdout, r"RESULT: PASS consumed packers=3 tags=8 unconsumed=0 allowed=2 ")   # L22c (T-4adb): CLM is consumed by patch 0174; T-48a0: WLANCRED is too (L24 reader), both allow rows gone
+        self.assertRegex(p.stdout, r"RESULT: PASS consumed packers=3 tags=9 unconsumed=0 allowed=2 ")   # L22c (T-4adb): CLM is consumed by patch 0174; T-48a0: WLANCRED is too (L24 reader), both allow rows gone; cheetah: mkpayload GPUFW consumed by 0425
         self.assertNotIn("NOT COVERED tools/pack_wlanfw.py", p.stdout)   # a registered packer is covered, not "not covered"
         for s in ("'FW  ' by xnu/patches/0130", "'NVRM' by xnu/patches/0131", "'WLANFW' by xnu/patches/0128", "'SWEETDEV' by xnu/patches/0117"):
             self.assertIn(s, p.stdout)

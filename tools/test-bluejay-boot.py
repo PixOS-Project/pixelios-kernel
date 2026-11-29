@@ -55,7 +55,7 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import audit_memo  # noqa: E402
 import audit_pool, gpuclk_audit, mifclk_audit  # noqa: E402
-import audit_wlanh1  # noqa: E402  H1 (docs/research/90) wiring rules + mutants, moved out of this 5k-line file (T-191f)
+import audit_wlanh1, audit_gs201  # noqa: E402  H1 (docs/research/90) wiring rules + mutants, moved out of this 5k-line file (T-191f)
 
 SCSI_WRITE_OPCODES = {
     0x0A: "WRITE(6)",
@@ -1516,10 +1516,10 @@ def usbgadget_source_selftest() -> int:
     good = open(pathlib.Path(__file__).resolve().parents[1] / "shim" / "usbgadget.c").read()
     check_usbgadget_source_text(good)  # control must pass
     cases = [
-        ("inline asm store", good.replace("static int r32", 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\nstatic int r32', 1)),
-        ("second write path", good.replace("static int r32", "static void evil(void) { try_write32(0x11110000UL + 0xC110u, 0); }\nstatic int r32", 1)),
-        ("base used in a helper", good.replace("static int r32", "static uint32_t evil(void) { return USBG_DWC3_BASE + 8; }\nstatic int r32", 1)),
-        ("literal pointer cast", good.replace("static int r32", "static void evil(void) { *(volatile uint32_t *)0x11111234 = 0; }\nstatic int r32", 1)),
+        ("inline asm store", good.replace("static int32_t r32", 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\nstatic int32_t r32', 1)),
+        ("second write path", good.replace("static int32_t r32", "static void evil(void) { try_write32(0x11110000UL + 0xC110u, 0); }\nstatic int32_t r32", 1)),
+        ("base used in a helper", good.replace("static int32_t r32", "static uint32_t evil(void) { return USBG_DWC3_BASE + 8; }\nstatic int32_t r32", 1)),
+        ("literal pointer cast", good.replace("static int32_t r32", "static void evil(void) { *(volatile uint32_t *)0x11111234 = 0; }\nstatic int32_t r32", 1)),
         ("w32 skips allowlist", good.replace("if (!w32_allowed(off))", "if (0)", 1)),
     ]
     caught = 0
@@ -1588,7 +1588,7 @@ def acpm_source_selftest() -> int:
     an allowlist that depends on the address, no asm / volatile / pointer casts."""
     good = (pathlib.Path(__file__).resolve().parents[1] / "shim" / "acpm.c").read_text()
     check_usbgadget_source_text(good, "acpm.c", **_ACPM_KW)  # control must pass
-    ins = "static int r32"
+    ins = "static int32_t r32"
     cases = [
         ("inline asm store", good.replace(ins, 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\n' + ins, 1)),
         ("second write path", good.replace(ins, "static void evil(void) { try_write32(0x17610040UL, 4); }\n" + ins, 1)),
@@ -1600,7 +1600,7 @@ def acpm_source_selftest() -> int:
          good.replace("\tif (!w32_allowed(pa, v, g))\n\t\treturn -2;\n\treturn try_write32(pa, v) ? 0 : -1;",
                       "\t(void)try_write32(pa, v);\n\tif (!w32_allowed(pa, v, g))\n\t\treturn -2;\n\treturn 0;", 1)),
         ("w32_allowed always returns 1",
-         re.sub(r"(static int w32_allowed\(uintptr_t pa, uint32_t v, const struct wguard \*g\)\n\{).*?\n\}\n",
+         re.sub(r"(static int32_t w32_allowed\(uintptr_t pa, uint32_t v, const struct wguard \*g\)\n\{).*?\n\}\n",
                 r"\1\n\treturn 1;\n}\n", good, count=1, flags=re.S)),
     ]
     caught = 0
@@ -1839,7 +1839,7 @@ def gpupower_object_variant_selftest(info, stack: bool) -> int:
 def gpupower_source_selftest() -> int:
     good = (pathlib.Path(__file__).resolve().parents[1] / "shim" / "gpupower.c").read_text()
     check_gpupower_source_text(good)  # control must pass
-    ins = "static int r32"
+    ins = "static int32_t r32"
     cases = [
         ("inline asm store", good.replace(ins, 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\n' + ins, 1)),
         ("second write path", good.replace(ins, "static void evil(void) { try_write32(0x1c5001a0UL, 1); }\n" + ins, 1)),
@@ -1858,7 +1858,7 @@ def gpupower_source_selftest() -> int:
         ("TILER_PWROFF added (0x1d0)", good.replace("G_L2_OFF\t(GPU_MALI + 0x1e0u)", "G_L2_OFF\t(GPU_MALI + 0x1d0u)", 1)),
         ("HI word of SHADER_PWRON (0x184)", good.replace("G_SHADER_ON\t(GPU_MALI + 0x180u)", "G_SHADER_ON\t(GPU_MALI + 0x184u)", 1)),
         ("write before the preconditions",
-         good.replace("int gpu_power_cycle(void)\n{\n", "int gpu_power_cycle(void)\n{\n\t(void)w32(G_TILER_ON, GPU_TILER_PRESENT);\n", 1)),
+         good.replace("int32_t gpu_power_cycle(void)\n{\n", "int32_t gpu_power_cycle(void)\n{\n\t(void)w32(G_TILER_ON, GPU_TILER_PRESENT);\n", 1)),
         ("unbounded wait (while)", good.replace("for (unsigned i = 0; i < GP_POLLS; i++)", "while (1)", 1)),
         ("unbounded wait (for(;;))", good.replace("for (unsigned i = 0; i < GP_POLLS; i++)", "for (;;)", 1)),
         ("GP_POLLS beyond the cap", good.replace("#define GP_POLLS\t100000u", "#define GP_POLLS\t4000000000u", 1)),
@@ -1879,7 +1879,7 @@ def gpupower_source_selftest() -> int:
         ("stacks powered off after the L2",
          good.replace("#ifdef GPU_POWER_STACK\n\tif (!d) {\t/* corestack path", "#ifdef GPU_POWER_STACK\n\tif (d == 99) {\t/* corestack path", 1).replace("d = power_off(G_L2_OFF, G_L2_RDY, G_L2_TR, GPU_L2_PRESENT);", "d = power_off(G_L2_OFF, G_L2_RDY, G_L2_TR, GPU_L2_PRESENT);\n\t\t\td = power_off(G_STACK_OFF, G_STACK_RDY, G_STACK_TR, GPU_STACK_PRESENT);", 1)),
         ("stacks switched on after the shaders",
-         re.sub(r"(#ifdef GPU_POWER_STACK\n\te = w32\(G_STACK_ON.*?#endif\n)(.*?)(\treturn \"ok\";)", r"\2\1\3", good, count=1, flags=re.S)),
+         re.sub(r"(#ifdef GPU_POWER_STACK\n(?:\t/\*[^\n]*\*/\n)?\te = w32\(G_STACK_ON.*?#endif\n)(.*?)(\treturn \"ok\";)", r"\2\1\3", good, count=1, flags=re.S)),
         ("stack variant skips the STACK_PRESENT check", good.replace('return "stack-present-mismatch";', "(void)w;", 1)),
         ("L2 off without draining the tiler", good.replace("if (wait_idle(G_TILER_TR)) {", "if (1) {", 1)),
         ("precheck lost the STACK_PWRTRANS refusal", good.replace('return "stack-busy";', "(void)v;", 1)),
@@ -2188,11 +2188,11 @@ def gpurailon_selftest() -> int:
         ("acpm: no 'must be off' guard", check_acpm_s11_writer_source, acpm_src, "if ((cur & ACPM_S11_ON_MASK) != 0)\t\t\t/* not exactly", "if (0)\t\t\t/* not exactly"),
         ("acpm: no voltage window", check_acpm_s11_writer_source, acpm_src, "xo.value < ACPM_S11_ON_VSEL_MIN || xo.value > ACPM_S11_ON_VSEL_MAX", "0"),
         ("acpm: a retry loop", check_acpm_s11_writer_source, acpm_src, "\treturn xfer(c, XM_PMIC, s11_w0(ACPM_S11_ON_REG), FUNC_UPDATE", "\twhile (0) { }\n\treturn xfer(c, XM_PMIC, s11_w0(ACPM_S11_ON_REG), FUNC_UPDATE"),
-        ("acpm: a second FUNC_UPDATE elsewhere", check_acpm_s11_writer_source, acpm_src, "int acpm_s11_rail_set(", "static uint32_t evil_w1(void) { return FUNC_UPDATE | 0x1000u; }\nint acpm_s11_rail_set("),
+        ("acpm: a second FUNC_UPDATE elsewhere", check_acpm_s11_writer_source, acpm_src, "int32_t acpm_s11_rail_set(", "static uint32_t evil_w1(void) { return FUNC_UPDATE | 0x1000u; }\nint32_t acpm_s11_rail_set("),
         ("shim: handover block after loader_boot", check_shim_rail_sequence, shim_src, "con_str(\"SECTION\", \"GPU handover (rail on, left on)\");", "con_str(\"SECTION\", \"GPU handover (rail on, left on)\");\n\tfor (;;) { }"),
         ("shim: handover restore for every result", check_shim_rail_sequence, shim_src, "if (gpu_ho == RAIL_UNVERIFIED || gpu_ho == RAIL_MISMATCH)", "if (1)"),
         ("shim: no restore after loader_boot failed", check_shim_rail_sequence, shim_src, "if (gpu_ho == RAIL_ON_OK)\t/* loader_boot returned", "if (0)\t/* loader_boot returned"),
-        ("shim: handover wrapped in #if 0", check_shim_rail_sequence, shim_src, "int gpu_ho;", "int gpu_ho;\n#if 0\n#endif"),
+        ("shim: handover wrapped in #if 0", check_shim_rail_sequence, shim_src, "int32_t gpu_ho;", "int32_t gpu_ho;\n#if 0\n#endif"),
         ("on: inline asm", check_gpurailon_source_text, on_src, "static void emit(", 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\nstatic void emit('),
         ("on: a raw writer", check_gpurailon_source_text, on_src, "static void emit(", "static void evil(void) { try_write32(0x17610040UL, 1); }\nstatic void emit("),
         ("on: no preflight before the enable", check_gpurailon_source_text, on_src, "if (preflight(&c))\n\t\treturn RAIL_REFUSED;", "if (0)\n\t\treturn RAIL_REFUSED;"),
@@ -3861,9 +3861,7 @@ def wlan_seq_selftest() -> int:
 _WLANLINK_KW = dict(base_macro=None, strict=True, guard_funcs=("w32_allowed",))
 _WLANLINK_ALLOWED_UNDEF = {"try_read32", "try_write32", "con_str", "counter_freq", "wait_ticks", "touch_ticks", "pstore_save", "wlan_link_iso_set", "wlan_link_iso_clear"}
 _WLANLINK_PINS = {
-    "w32_allowed": "if(((old^v)&~mask)!=0u)return0;if(pa>=WLAN_GPP14&&pa<WLAN_GPP14+0x18u)return(mask&~gpio_field_mask((uint32_t)(pa-WLAN_GPP14),1u<<(unsigned)WLAN_GPP14_EN_PIN))==0u&&mask!=0u;if(pa>=WLAN_GPH2&&pa<WLAN_GPH2+0x18u)return(mask&~gpio_field_mask((uint32_t)(pa-WLAN_GPH2),(1u<<(unsigned)WLAN_GPH2_PERST_PIN)|2u))==0u&&mask!=0u;"
-                   "if(pa>=WLAN_PMA&&pa<WLAN_PMA+0x2000u)return!(pa&3u);if(pa>=WLAN_PCS&&pa<WLAN_PCS+0x1000u)return!(pa&3u);if(pa>=WLAN_IA&&pa<WLAN_IA+0x180u)return!(pa&3u);"
-                   "if(pa>=WLAN_ELBI&&pa<WLAN_ELBI+0x2000u)returnelbi_ok((uint32_t)(pa-WLAN_ELBI));if(pa==WLAN_DBI+0x890u)return1;if(pa>=WLAN_ATU&&pa<WLAN_ATU+0x1000u)returnmask==0xFFFFFFFFu&&atu_ok((uint32_t)(pa-WLAN_ATU),v,c->r1ok);if(pa>=WLAN_CFG&&pa<WLAN_CFG+0x1000u)returnmask==0xFFFFFFFFu&&cfg_ok((uint32_t)(pa-WLAN_CFG),old,v,c);if(pa>=WLAN_MEM&&pa<WLAN_MEM+0x1000u)return!c->tear&&memw_ok(c->win,(uint32_t)(pa-WLAN_MEM),old,v,c->pred);return0;",
+    "w32_allowed": "if(((old^v)&~mask)!=0u)return0;#ifWLAN_EN_OWN_BANKif(pa>=WLAN_GPP14&&pa<WLAN_GPP14+0x18u)return(mask&~gpio_field_mask((uint32_t)(pa-WLAN_GPP14),1u<<(uint32_t)WLAN_GPP14_EN_PIN))==0u&&mask!=0u;#endifif(pa>=WLAN_GPH2&&pa<WLAN_GPH2+0x18u)return(mask&~gpio_field_mask((uint32_t)(pa-WLAN_GPH2),(1u<<(uint32_t)WLAN_GPH2_PERST_PIN)|2u|WLAN_GPH2_EN_PINS))==0u&&mask!=0u;if(pa>=WLAN_PMA&&pa<WLAN_PMA+0x2000u)return!(pa&3u);if(pa>=WLAN_PCS&&pa<WLAN_PCS+0x1000u)return!(pa&3u);if(pa>=WLAN_IA&&pa<WLAN_IA+0x180u)return!(pa&3u);if(pa>=WLAN_ELBI&&pa<WLAN_ELBI+0x2000u)returnelbi_ok((uint32_t)(pa-WLAN_ELBI));if(pa==WLAN_DBI+0x890u)return1;if(pa>=WLAN_ATU&&pa<WLAN_ATU+0x1000u)returnmask==0xFFFFFFFFu&&atu_ok((uint32_t)(pa-WLAN_ATU),v,c->r1ok);if(pa>=WLAN_CFG&&pa<WLAN_CFG+0x1000u)returnmask==0xFFFFFFFFu&&cfg_ok((uint32_t)(pa-WLAN_CFG),old,v,c);if(pa>=WLAN_MEM&&pa<WLAN_MEM+0x1000u)return!c->tear&&memw_ok(c->win,(uint32_t)(pa-WLAN_MEM),old,v,c->pred);return0;",	# 2026-11-22 style pass: the two (unsigned) casts are (uint32_t) (same width); body otherwise identical
     "cfg_ok": "intlo=(off==0x10u||off==0x18u),hi=(off==0x14u||off==0x1cu);if(off==0x04u)returnv==0u||(v==0x2u&&(old&0xFFFFu)==0u&&c->bar0==0x60000004u);if(off==0x80u)return(v==0x18001000u&&(c->tear||(old==0x18126000u&&(c->cmd&0xFFFFu)==0x0002u&&c->bar0==0x60000004u)))||(v==0x18000000u&&(old==0x18001000u||(c->tear&&(old==0x18105000u||old==0x18000000u||old==0x18012000u||old==0x18120000u||old==0x18126000u||old==0x18026000u))))||(v==0x18105000u&&!c->tear&&old==0x18000000u&&(c->cmd&0xFFFFu)==0x0002u&&c->bar0==0x60000004u)||(!c->tear&&(c->cmd&0xFFFFu)==0x0002u&&c->bar0==0x60000004u&&((v==0x18012000u&&old==0x18105000u)||(v==0x18120000u&&old==0x18012000u)||(v==0x18126000u&&old==0x18120000u)||(v==0x18126000u&&old==0x18001000u)||(v==0x18026000u&&old==0x18126000u)||(v==0x18120000u&&old==0x18026000u)));if(!lo&&!hi)return0;if(v==(lo?0x4u:0u))return1;if((c->cmd&0xFFFFu)!=0u)return0;if(v==0xFFFFFFFFu)returnold==(lo?0x4u:0u);returnlo&&old==0x4u&&v==(off==0x10u?0x60000004u:0x60400004u);",
     "mem_ok": "if(win==0x18105000u)returnoff<0xE00u;if(win==0x18000000u)returnoff==0u||off==0xACu||off==0xFCu||off==0x1E0u;if(win==0x18012000u)returnoff==0x600u||off==0x604u||off==0x608u||off==0x618u||off==0x61Cu;if(win==0x18120000u||win==0x18126000u)returnoff==0x408u||off==0x800u||off==0x804u;if(win==0x18001000u)returnoff==0x1E8u;if(win==0x18026000u)returnoff==0u||off==0x10u||off==0x40u;return0;",
     "memw_ok": "uint32_twant;if(win==0x18001000u)returnoff==0x1E8u&&old!=0xFFFFFFFFu&&(old&0xF0000000u)!=0u&&v==(old|0x200u);if(win==0x18126000u||win==0x18120000u){want=win==0x18126000u?0x3u:0x23u;if(off==0x800u)returnv==1u||(v==0u&&(pred&0x3FFFu)==want);if(off==0x408u)return(v==want&&(pred&1u)==1u)||(v==(want&~0x2u)&&(pred&1u)==0u&&(old&0x3FFFu)==want);return0;}if(win==0x18026000u)returnoff==0x10u&&v==0u&&pred!=0xFFFFFFFFu&&(pred&0x3E0u)==0u&&(pred&0x1Fu)!=0u;return0;",
@@ -3883,7 +3881,7 @@ _WLANLINK_BODY_SHA = {
     "get_row": "d73e01074e7c551f652a4322ee7bfde2a53d8f3c0a76087a53c8247c354406c9",
     "r32": "92a4305f153302ec38e0192d309e90064086bd8511c51dcf80656def295ca0be",
     "pa_of": "9d86b866272f0aa42d1adb2ad38ddecf54d9bba0d5e69825d725eb95ec04a2a6",
-    "base_of": "1d9d26d25b5a2af62e1b253d336f131a89e1f98cc80311a38b8477c803292cda",
+    "base_of": "5209ad191bef47230b5ed23a90c3b5217c94b87a1efec7718e8b93e1f67c3f30",	# 2026-11-20 cheetah merge: GPP14 branch under #if WLAN_EN_OWN_BANK (gs201 has no WLAN_EN bank); gs101 object unchanged
     "need_probe": "44c0b22ce25cae99db97ca86bcec9e471ebb8fcbfa077005de813f1073652b02",
     "delay_us": "10a70ec802b5fa345f4b514fa73dd3b1a3e383a977aedb6f4f5f1271c386dfcd",
     "poll_row": "2bab73a5704648f41011acc830dfa02985d0a67c197f790eb79765ab0b5a6877",
@@ -3951,7 +3949,7 @@ def check_wlanlink_source_text(src: str, name: str = "wlanlink.c", pins: bool = 
     if "if(r.blk!=WLB_PMU||r.off!=0x3EC4u||r.mask!=1u)returnST_REFUSED;" not in norm:
         raise AssertionError(f"{name}: the SMC row must be PMU 0x3EC4 mask 1")
     # pins: constants, probe rule, refusal before the first write, teardown always, bounded loops
-    for need in ("_Static_assert(WLAN_ATU==WLAN_DBI+0x300000u,", "_Static_assert(WLAN_CFG==0x60FFE000UL,", "_Static_assert(WLAN_MEM==0x60000000UL,", "#defineDELAY_MAX_US250000ull", "#definePOLL_CAP20000u", "#defineWLAN_LINK_NWLAN_SEQ_DEFAULT_N", "if(r.a>DELAY_MAX_US)returnST_REFUSED;",
+    for need in ("#ifdefined(WLAN_GPP14)&&defined(WLAN_GPP14_EN_PIN)&&!defined(WLAN_GPH2_EN_PIN)#defineWLAN_EN_OWN_BANK1#defineWLAN_GPH2_EN_PINS0u#elif!defined(WLAN_GPP14)&&!defined(WLAN_GPP14_EN_PIN)&&defined(WLAN_GPH2_EN_PIN)#defineWLAN_EN_OWN_BANK0#defineWLAN_GPH2_EN_PINS(1u<<(unsigned)WLAN_GPH2_EN_PIN)#endif", "_Static_assert(WLAN_ATU==WLAN_DBI+0x300000u,", "_Static_assert(WLAN_CFG==0x60FFE000UL,", "_Static_assert(WLAN_MEM==0x60000000UL,", "#defineDELAY_MAX_US250000ull", "#definePOLL_CAP20000u", "#defineWLAN_LINK_NWLAN_SEQ_DEFAULT_N", "if(r.a>DELAY_MAX_US)returnST_REFUSED;",
                  "if(r.blk!=WLB_NONE&&(need_probe(r.blk)&~*probed)&&!(r.kind==WLK_READ_ONLY&&r.a==1u))returnST_REFUSED;",
                  "if(r.a==1u)*probed|=need_probe(r.blk);",
                  "if(r.a&2u)step_line('R',r.step,\"\",1,idx,1,v,0,0);if(r.a&4u){if(v==0xFu)*probed|=EOT_SEEN;elseif(r.a&8u)returnST_REFUSED;}if((r.a&16u)&&v!=0xFFFFFFFFu&&(v&0x20200u)==0x20200u)*probed|=SRP_UP;if((r.a&64u)&&v!=0xFFFFFFFFu&&(v&0x3E0u)!=0u)*probed|=BANK_ROM;returnST_OK;",
@@ -3997,15 +3995,15 @@ def check_wlanlink_source_text(src: str, name: str = "wlanlink.c", pins: bool = 
 def wlanlink_source_selftest() -> int:
     good = (pathlib.Path(__file__).resolve().parents[1] / "shim" / "wlanlink.c").read_text()
     check_wlanlink_source_text(good)  # control must pass
-    ins = "static int get_row"
+    ins = "static int32_t get_row"
     cases = [
         ("inline asm store", good.replace(ins, 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\n' + ins, 1)),
         ("second write path", good.replace(ins, "static void evil(void) { try_write32(0x14440004UL, 0); }\n" + ins, 1)),
         ("w32 skips the allowlist", good.replace("if (!w32_allowed(pa, r.mask, old, v, &c))", "if (0)", 1)),
         ("w32 ignores the step bound", good.replace("if (!tear && r.step > WLAN_LINK_N)", "if (0)", 1)),
         ("w32 takes the row from the caller", good.replace("static int w32(unsigned idx, int tear)", "static int w32(unsigned idx, int tear, uint32_t extra)", 1)),
-        ("allowlist: GPP14 any pin", good.replace("1u << (unsigned)WLAN_GPP14_EN_PIN)) == 0u && mask != 0u;", "0xffu)) == 0u && mask != 0u;", 1)),
-        ("allowlist: GPH2 pin 2", good.replace("(1u << (unsigned)WLAN_GPH2_PERST_PIN) | 2u", "(1u << (unsigned)WLAN_GPH2_PERST_PIN) | 6u", 1)),
+        ("allowlist: GPP14 any pin", good.replace("1u << (uint32_t)WLAN_GPP14_EN_PIN)) == 0u && mask != 0u;", "0xffu)) == 0u && mask != 0u;", 1)),
+        ("allowlist: GPH2 pin 2", good.replace("(1u << (uint32_t)WLAN_GPH2_PERST_PIN) | 2u", "(1u << (uint32_t)WLAN_GPH2_PERST_PIN) | 6u", 1)),
         ("allowlist: DBI +0x8bc", good.replace("pa == WLAN_DBI + 0x890u", "pa == WLAN_DBI + 0x8bcu", 1)),
         ("allowlist: ELBI +0x2c8", good.replace("off == 0x054u ||", "off == 0x054u || off == 0x2c8u ||", 1)),
         ("allowlist: PMA window wider", good.replace("pa < WLAN_PMA + 0x2000u", "pa < WLAN_PMA + 0x4000u", 1)),
@@ -4035,10 +4033,10 @@ def wlanlink_source_selftest() -> int:
         ("S35 bank skip: BANK_ROM with the brcmfmac mask (0xF0)", good.replace("(v & 0x3E0u) != 0u)\n\t\t\t*probed |= BANK_ROM", "(v & 0xF0u) != 0u)\n\t\t\t*probed |= BANK_ROM", 1)),
         ("S35 bank skip: BANK_ROM set from any logged read", good.replace("if ((r.a & 64u) && v != 0xFFFFFFFFu", "if (v != 0xFFFFFFFFu", 1)),
         ("S35 bank skip: bankidx skipped without BANK_ROM", good.replace("if ((probed & BANK_ROM) && r.blk == WLB_MEM", "if (r.blk == WLB_MEM", 1)),
-        ("S35 bank skip: the read-back wait is not skipped", good.replace("(r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)) {\n\t\t\t\tstep_line('S', s, \"skip: bankidx", "r.kind == WLK_MMIO_WRITE) {\n\t\t\t\tstep_line('S', s, \"skip: bankidx", 1)),
-        ("S35 bank skip: the write is not skipped", good.replace("(r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)) {\n\t\t\t\tstep_line('S', s, \"skip: bankidx", "r.kind == WLK_WAIT_EQ) {\n\t\t\t\tstep_line('S', s, \"skip: bankidx", 1)),
-        ("S35 bank skip: every MEM row at 0x10 is skipped", good.replace("r.blk == WLB_MEM && r.off == 0x10u && (r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)", "r.blk == WLB_MEM && r.off == 0x10u", 1)),
-        ("S35 bank skip: every MEM write is skipped once BANK_ROM is set", good.replace("r.blk == WLB_MEM && r.off == 0x10u && (r.kind == WLK_MMIO_WRITE", "r.blk == WLB_MEM && (r.kind == WLK_MMIO_WRITE", 1)),
+        ("S35 bank skip: the read-back wait is not skipped", good.replace("r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ", "r.kind == WLK_MMIO_WRITE", 1)),
+        ("S35 bank skip: the write is not skipped", good.replace("r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ", "r.kind == WLK_WAIT_EQ", 1)),
+        ("S35 bank skip: every MEM row at 0x10 is skipped", good.replace("r.blk == WLB_MEM && r.off == 0x10u && (\n\t\t\t\tr.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)", "r.blk == WLB_MEM && r.off == 0x10u", 1)),
+        ("S35 bank skip: every MEM write is skipped once BANK_ROM is set", good.replace("r.blk == WLB_MEM && r.off == 0x10u && (\n\t\t\t\tr.kind == WLK_MMIO_WRITE", "r.blk == WLB_MEM && (r.kind == WLK_MMIO_WRITE", 1)),
         ("hold: teardown skipped on any hold run", good.replace("held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = hold;", 1)),
         ("hold: teardown skipped after a failed step", good.replace("held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && hi == WLAN_HOLD_STEP;", 1)),
         ("hold: teardown skipped before S30 is reached", good.replace("held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;", "held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK;", 1)),
@@ -4051,7 +4049,7 @@ def wlanlink_source_selftest() -> int:
         ("hold: wlan_link_hold has no N refusal", good.replace("if (WLAN_LINK_N != WLAN_HOLD_STEP) {", "if (0) {", 1)),
         ("hold: another hold step", good.replace("#define WLAN_HOLD_STEP\t30u", "#define WLAN_HOLD_STEP\t31u", 1)),
         ("hold: summary says restore=ok when held", good.replace('held ? " restore=held" : tear_bad', 'tear_bad', 1)),
-        ("hold: teardown skipped by another route", good.replace("\tif (held)\n\t\tstarted = 0;", "\tif (held)\n\t\thi = 0;", 1)),
+        ("hold: teardown skipped by another route", good.replace("started = 0;", "hi = 0;", 1)),
         ("longer delay", good.replace("#define DELAY_MAX_US	250000ull", "#define DELAY_MAX_US	2500000ull", 1)),
         ("another default N", good.replace("#define WLAN_LINK_N	WLAN_SEQ_DEFAULT_N", "#define WLAN_LINK_N	WLAN_SEQ_LAST", 1)),
         ("teardown never marked started", good.replace("\t\tstarted = 1;\n", "", 1)),
@@ -4792,7 +4790,7 @@ def wlanlink_object_selftest(disasm: str) -> int:
 
 def check_shim_wlan_sequence(src: str, name: str = "shim.c") -> None:
     """shim.c calls wlan_rails(), wlan_smc_read() and wlan_en_run() exactly once each, inside their own flag, in the WLAN section (after wlan_probe_l1, before the level-2 gate), in that order."""
-    code = _strip_c_comments(src)
+    code = audit_gs201.strip_link_site(_strip_c_comments(src), name)	# the one gs201 chain site (exact form, before boot XNU) is audited and removed there
     norm = re.sub(r"\s+", "", code)
     pos = []
     for fn, flag, guard in (("wlan_rails", "WLAN_RAILS", None), ("wlan_link_run", "WLAN_LINK_RUN", "#ifdefined(WLAN_LINK_RUN)&&!defined(WLAN_HOLD)"), ("wlan_smc_read", "WLAN_SMC_READ", None), ("wlan_iso_run", "WLAN_ISO_RUN", None), ("wlan_en_run", "WLAN_EN_RUN", None)):
@@ -4823,7 +4821,8 @@ def check_shim_wlan_sequence(src: str, name: str = "shim.c") -> None:
         raise AssertionError(f"{name}: wlan_link_release() must be called exactly once, after loader_boot(dtb) returned, only if wlan_link_hold() returned 0")
     if not re.search(r"#if defined\(WLAN_ISO_RUN\) && defined\(WLAN_EN_RUN\)\n#error", src):
         raise AssertionError(f"{name}: --wlan-iso and --wlan-en must be impossible to combine (#error in shim.c)")
-    if not re.search(r"#if defined\(WLAN_LINK_RUN\) && \(defined\(WLAN_ISO_RUN\) \|\| defined\(WLAN_EN_RUN\) \|\| defined\(WLAN_SMC_READ\)\)\n#error", src):
+    # the #if may be backslash-continued (the 100-column style rule): the property is the same
+    if not re.search(r"#if defined\(WLAN_LINK_RUN\) && \\\n\t\(defined\(WLAN_ISO_RUN\) \|\| defined\(WLAN_EN_RUN\) \|\| defined\(WLAN_SMC_READ\)\)\n#error", src):
         raise AssertionError(f"{name}: --wlan-link must be impossible to combine with --wlan-iso / --wlan-en / --wlan-smc-read (#error in shim.c)")
     m = re.search(r"#if defined\(WLAN_ISO_RUN\) \|\| defined\(WLAN_LINK_RUN\)\n(?:(?!#endif).)*?l2 skipped(?:(?!#endif).)*?#else\n(.*?)#endif\t/\* !\(WLAN_ISO_RUN \|\| WLAN_LINK_RUN\) \*/", src, re.S)
     if not m or "wlan_probe_l2_open()" not in m.group(1) or "wlan_probe_l2_group(4);" not in m.group(1) or len(re.findall(r"wlan_probe_l2_(?:open|group)\(", code)) != 3:
@@ -4854,7 +4853,7 @@ def wlan_shim_selftest() -> int:
         ("level 2 not skipped in an iso image", shim_src.replace("#if defined(WLAN_ISO_RUN) || defined(WLAN_LINK_RUN)\n\t/* review 2 F2", "#if 0\n\t/* review 2 F2", 1)),
         ("iso and en combinable", shim_src.replace("#if defined(WLAN_ISO_RUN) && defined(WLAN_EN_RUN)\n#error", "#if 0\n#error", 1)),
         ("level-2 SUMMARY outside the skip", shim_src.replace("\twlan_probe_l2_group(4);\t\t\t/* SUMMARY, also when gated */\n#endif\t/* !(WLAN_ISO_RUN || WLAN_LINK_RUN) */", "#endif\t/* !(WLAN_ISO_RUN || WLAN_LINK_RUN) */\n\twlan_probe_l2_group(4);", 1)),
-        ("link combinable with iso", shim_src.replace("#if defined(WLAN_LINK_RUN) && (defined(WLAN_ISO_RUN) || defined(WLAN_EN_RUN) || defined(WLAN_SMC_READ))\n#error", "#if 0\n#error", 1)),
+        ("link combinable with iso", shim_src.replace("#if defined(WLAN_LINK_RUN) && \\\n\t(defined(WLAN_ISO_RUN) || defined(WLAN_EN_RUN) || defined(WLAN_SMC_READ))\n#error", "#if 0\n#error", 1)),
         ("a second wlan_link_run call", shim_src.replace("\t(void)wlan_link_run();\n", "\t(void)wlan_link_run();\n\t(void)wlan_link_run();\n", 1)),
         ("wlan_link_run outside its flag", shim_src.replace("#if defined(WLAN_LINK_RUN) && !defined(WLAN_HOLD)\n\t/* W3a", "#if 1\n\t/* W3a", 1)),
         ("wlan_link_run runs a second time in a hold image", shim_src.replace("#if defined(WLAN_LINK_RUN) && !defined(WLAN_HOLD)\n\t/* W3a", "#ifdef WLAN_LINK_RUN\n\t/* W3a", 1)),
@@ -5021,7 +5020,7 @@ def check_gpujob_source_text(src: str, name: str = "gpujob.c") -> None:
 def gpujob_source_selftest() -> int:
     good = (pathlib.Path(__file__).resolve().parents[1] / "shim" / "gpujob.c").read_text()
     check_gpujob_source_text(good)  # control must pass
-    ins = "static int r32"
+    ins = "static int32_t r32"
     cases = [
         ("inline asm", good.replace(ins, 'static void evil(void) { __asm__ volatile("str wzr, [x0]"); }\n' + ins, 1)),
         ("a second write path", good.replace(ins, "static void evil(void) { try_write32(0x1c500030UL, 1); }\n" + ins, 1)),
@@ -5040,7 +5039,7 @@ def gpujob_source_selftest() -> int:
         ("a write before the preconditions", good.replace("\tgpu_s2mpu_dump(sc);", "\t(void)w32(A_JS_CMD_NEXT, JS_CMD_START, j);\n\tgpu_s2mpu_dump(sc);", 1)),
         ("the refusal does not return", good.replace('say("refused: ", why);\n\t\treturn 1;', 'say("refused: ", why);', 1)),
         ("precheck without the IRQ check", good.replace('return "job-irq-pending";', "(void)v;", 1)),
-        ("an unbounded wait", good.replace("for (unsigned i = 0; i < J_POLLS; i++) {\n\t\tif (r32(A_JOB_RAW", "for (;;) {\n\t\tif (r32(A_JOB_RAW", 1)),
+        ("an unbounded wait", good.replace("for (uint32_t i = 0; i < J_POLLS; i++) {\n\t\tif (r32(A_JOB_RAW", "for (;;) {\n\t\tif (r32(A_JOB_RAW", 1)),
         ("J_POLLS beyond the cap", good.replace("#define J_POLLS\t\t200000u", "#define J_POLLS\t\t4000000000u", 1)),
         ("no AS0 disable", good.replace("off = as_update(j, GPU_JOB_TRANSCFG_OFF, 0, 0);", "off = 0;", 1)),
         ("the data page moved to an arbitrary DRAM address", good.replace("e = entry(j, 0x3000u + 8u * 1u, 0x4000u, GPU_JOB_PTE_LEAF);", "e = put64(j, 0x3000u + 8u * 1u, 0x80000000u | GPU_JOB_PTE_LEAF, 0);", 1)),

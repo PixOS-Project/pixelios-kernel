@@ -1,6 +1,6 @@
 #!/bin/bash
 # Flash the iOS root to userdata, once per image. DESTROYS userdata: pass --yes-erase-userdata after the user confirmed.
-#   tools/fflash-userdata.sh IMG --yes-erase-userdata --reason "WHY THE ROOT IMAGE CHANGED" [--force]
+#   tools/fflash-userdata.sh IMG --yes-erase-userdata --reason "WHY THE ROOT IMAGE CHANGED" [--force] [--board NAME]   (NAME defaults to bluejay; the device must report that product)
 # No root ping-pong (user 2026-11-10, super docs/recipes/no-flash.md): an image that is not the STANDARD root (${STANDARD_ROOT:-<artifacts>/standard-root.txt},
 # first field = its sha256) is refused unless --not-overlayable "WHICH PATHS DIFFER AND WHY NO OVERLAY CAN CARRY THEM" (>= 10 chars, one line; kept in the
 # reasons file). The standard root itself always passes this check; no standard-root.txt = a loud GAP line and the check is skipped.
@@ -13,7 +13,7 @@
 case "${1:-}" in -h|--help) printf 'usage: %s\n' "${0##*/}"; sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0;; esac
 set -euo pipefail
 cd "$(dirname "$0")/.."
-img=""; yes=0; force=0; reason=""; havereason=0; fin=0; notov=""; havenotov=0
+img=""; yes=0; force=0; board=bluejay; reason=""; havereason=0; fin=0; notov=""; havenotov=0
 refuse() { fin=1; echo "REFUSED: $*" >&2; echo "RESULT: FAIL $*"; exit 1; }
 # rule 8: a failure that is not a REFUSED line (fastboot flash failing, a crash under set -e) still ends with a RESULT line
 on_exit() { local rc=$?; [ "$rc" = 0 ] || [ "$fin" = 1 ] || echo "RESULT: FAIL rc=$rc (fastboot flash or an internal command failed, see above; a started flash leaves the newest flashed-userdata.txt line as flashing)"; }
@@ -23,6 +23,7 @@ trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 printable() { local LC_ALL=C; [[ $1 != *[!\ -~]* ]]; }   # review F4: printable ASCII only, whatever the locale
 while [ $# -gt 0 ]; do case "$1" in
 	--yes-erase-userdata) yes=1 ;; --force) force=1 ;;
+	--board) board=${2-}; [ $# -gt 1 ] && shift ;;
 	--reason) havereason=1; reason=${2-}; [ $# -gt 1 ] && shift ;;
 	--not-overlayable) havenotov=1; notov=${2-}; [ $# -gt 1 ] && shift ;;
 	*) img=$1 ;; esac; shift; done
@@ -38,13 +39,15 @@ fi
 python3 -I tools/run-preflight --gate-check flash >&2 || { refuse "no formal GATE PASS for this head (see the line above); run tools/gate --formal, a quick gate does not admit a userdata flash"; }
 # The image must fit the userdata partition: board.json userdata_mib is the OBSERVED GPT size (no fastboot call, nothing written yet);
 # otherwise fastboot fails part-way through the erase. Checked before the hash, the lock and any fastboot command.
-mib=$(python3 -I tools/boards.py bluejay --get userdata_mib 2>/dev/null) || { refuse "no userdata_mib for bluejay (device/google/bluejay/board.json)"; }
-case $mib in ''|*[!0-9]*) refuse "userdata_mib for bluejay is not a number: '$mib'" ;; esac
+case $board in ''|*[!a-z0-9_]*) refuse "--board needs a device codename (got '$board')" ;; esac
+ls device/*/"$board"/board.json >/dev/null 2>&1 || { refuse "no device/*/$board/board.json (--board)"; }
+mib=$(python3 -I tools/boards.py "$board" --get userdata_mib 2>/dev/null) || { refuse "no userdata_mib for $board (device/*/$board/board.json)"; }
+case $mib in ''|*[!0-9]*) refuse "userdata_mib for $board is not a number: '$mib'" ;; esac
 # -L: the size of what fastboot will send, not of a symlink to it (review fork-fixes F1). id0 (device inode size mtime) is compared again right
 # before the flash (review fork-fixes-r2 F3): a file rewritten, grown or relinked after these checks and the hash is refused, not flashed
 # %.Y %.Z (r3 F1): nanosecond mtime plus ctime, which userspace cannot set back, so a same-size in-place rewrite (same second, or touch -r) is caught too
 id0=$(stat -L -c '%d %i %s %.Y %.Z' -- "$img") || { refuse "cannot stat $img"; }; bytes=$(echo "$id0" | cut -d' ' -f3)
-[ "$bytes" -le $(( mib * 1048576 )) ] || { refuse "$img is $bytes bytes, the bluejay userdata partition is $mib MiB"; }
+[ "$bytes" -le $(( mib * 1048576 )) ] || { refuse "$img is $bytes bytes, the $board userdata partition is $mib MiB"; }
 # an Android sparse image (magic 0xED26FF3A, little-endian) expands beyond its file size, so the check above says nothing about it: raw images only (review F2)
 [ "$(head -c 4 -- "$img" | od -An -tx1 | tr -d ' \n')" != 3aff26ed ] || { refuse "$img is an Android sparse image; pass the raw image (fastboot re-sparses it itself)"; }
 # Flash cache (user 2026-11-11, tools/flash_cache.py, super docs/recipes/phone-run.md "Flash cache"): the hash of an image unchanged since its last hash
@@ -77,7 +80,7 @@ tools/phone-lock check >&2 || { refuse "the phone lock is not held by you (tools
 # || true: a failing or timed-out getvar must reach the loud REFUSED line below, not end the script silently under set -e/pipefail (review fork-fixes-r2 F5)
 prod=$(timeout 15 fastboot getvar product 2>&1 | sed -n 's/^product: *//p' | head -1) || echo "fflash-userdata GAP: fastboot getvar product failed rc=$?" >&2
 unl=$(timeout 15 fastboot getvar unlocked 2>&1 | sed -n 's/^unlocked: *//p' | head -1) || echo "fflash-userdata GAP: fastboot getvar unlocked failed rc=$?" >&2
-[ "$prod" = bluejay ] && [ "$unl" = yes ] || { refuse "product='$prod' unlocked='$unl'"; }
+[ "$prod" = "$board" ] && [ "$unl" = yes ] || { refuse "product='$prod' unlocked='$unl' (wanted $board)"; }
 # M7 (docs/PLAN-BOOT-SPEED.md): keep fastboot's own output and print what was really sent, to settle whether holes in the image are skipped
 # r1 F7: mark the flash as started; a failed or interrupted flash leaves this as the newest line, so tools/xrun refuses to boot XNU on it
 [ "$(stat -L -c '%d %i %s %.Y %.Z' -- "$img" || { echo "fflash-userdata GAP: stat of $img failed rc=$?" >&2; })" = "$id0" ] || { refuse "$img changed after the size and hash checks (was dev/inode/size/mtime/ctime $id0)"; }

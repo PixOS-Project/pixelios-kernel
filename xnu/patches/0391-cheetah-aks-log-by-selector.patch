@@ -1,0 +1,85 @@
+cheetah: bound the AppleKeyStore selector log by selector, not by process name
+
+Observed on hardware 2026-11-09: patch 0156 keyed the "log once" on (process, selector),
+but the ring still held nothing but `SWEET AKS: <proc> sel 17 ...` after a boot, because
+the printed names do not repeat in a way that key catches. Bound the log by selector: the
+first 8 calls of a selector are logged, then only every 5000th, with the running count in
+the line ("sel 17 call 12045"). No reply, limit or kill decision changes.
+
+Ported onto main as 0391 (2026-11-20) from wip/cheetah-usb-wdt 0158: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Per-selector bound on gs201 only; other boards log every call as on main.
+
+Regenerated 2026-11-20 (build fix): the declaration moved to file scope with C linkage
+(`extern "C" int sweet_is_gs201(void);`); an `extern "C"` inside the function body is
+ill-formed, and a plain `extern int` there gave a C++-mangled reference that the linker
+could not resolve (SweetKeyStore.cpo: undefined sweet_is_gs201).
+
+diff --git a/iokit/Kernel/arm/SweetKeyStore.cpp b/iokit/Kernel/arm/SweetKeyStore.cpp
+--- a/iokit/Kernel/arm/SweetKeyStore.cpp
++++ b/iokit/Kernel/arm/SweetKeyStore.cpp
+@@ -25,6 +25,8 @@
+ #include <libkern/c++/OSString.h>
+ #include <sys/proc.h>
+ 
++extern "C" int sweet_is_gs201(void);        /* osfmk/arm64/sweet_early.c: C linkage, this file is C++ */
++
+ /* libaks selectors (AppleKeyStore.framework, iOS 16.7). */
+ enum {
+ 	kAKSOpen             = 0,
+@@ -360,35 +362,32 @@ AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 	}
+ 
+ 	/*
+-	 * Every daemon polls the device state (selector 17) from libaks, so a log line per
+-	 * call filled the whole kernel console ring within seconds and pushed out everything
+-	 * worth reading (2026-11-09, 4 h boot: the ring was nothing but sel 17). Log each
+-	 * (process, selector) pair once per boot instead.
++	 * Every daemon polls the device state (selector 17) from libaks; on a 4 h boot
++	 * (2026-11-09) the console ring held nothing but this line even with the first
++	 * per-process attempt at rate limiting, because the printed names repeat in ways the
++	 * name key did not catch. Bound it by selector instead: the first 8 calls of a selector
++	 * are logged, then only every 5000th with the running count, so the rate stays visible
++	 * and the ring stays readable. gs201 (cheetah) only; other boards log every call as before.
+ 	 */
+ 	char name[32];
+-	proc_selfname(name, sizeof(name));
+-	static struct {
+-		char     name[16];
+-		uint32_t sel;
+-	} seen[64];
+-	static unsigned int n_seen;
+-	bool logged = false;
+-
+-	extern int sweet_is_gs201(void);        /* osfmk/arm64/sweet_early.c: once-per-pair only on gs201 (cheetah); other boards log every call as before */
+-	for (unsigned int i = 0; sweet_is_gs201() && i < n_seen; i++) {
+-		if (seen[i].sel == selector && strncmp(seen[i].name, name, 15) == 0) {
+-			logged = true;
+-			break;
+-		}
+-	}
+-	if (!logged) {
+-		if (n_seen < 64) {
+-			strlcpy(seen[n_seen].name, name, sizeof(seen[n_seen].name));
+-			seen[n_seen].sel = selector;
+-			n_seen++;
+-		}
++	if (!sweet_is_gs201()) {
++		proc_selfname(name, sizeof(name));
+ 		IOLog("SWEET AKS: %s sel %u arg0 %llu in %u/%u out %u/%u -> 0x%x\n", name, selector,
+ 		    arg0, in_scalars, in_struct, out_scalars, out_struct, ret);
++		return ret;
++	}
++	static uint32_t calls[128];
++	uint32_t n = 0;
++	bool do_log = true;
++
++	if (selector < 128) {
++		n = ++calls[selector];
++		do_log = (n <= 8) || (n % 5000) == 0;
++	}
++	if (do_log) {
++		proc_selfname(name, sizeof(name));
++		IOLog("SWEET AKS: %s sel %u call %u arg0 %llu in %u/%u out %u/%u -> 0x%x\n", name,
++		    selector, n, arg0, in_scalars, in_struct, out_scalars, out_struct, ret);
+ 	}
+ 	return ret;
+ }

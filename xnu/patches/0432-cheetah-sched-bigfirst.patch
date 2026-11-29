@@ -1,0 +1,91 @@
+Cheetah (2026-11-27): boot-arg sweetcpu_bigfirst=N (opt-in) makes the scheduler prefer idle cpus >= N. This kernel runs all eight gs201
+cores in one SMP pset and choose_processor takes the lowest-numbered idle cpu, so UI work lands on the A55 cores (cpu 0-3, ~1.2 GHz by the
+boot clock probe) while the A78 (cpu 4-5, ~1.8 GHz) and X1 (cpu 6-7, ~2.0 GHz) cores idle: run f22 (patch 0431 SWEET CPUPLACE,
+cycle-20261127T204335Z.log, boot without touches) found 78 % of backboardd's samples on cpu 0-3 and cpu 4-7 82-89 % idle.
+machine_choose_processor (the platform hook choose_processor consults first, a no-op on arm64) now returns the highest idle cpu >= N when the
+hint is below N or absent, and the idle search in choose_processor takes the highest idle cpu >= N before lsb_first. Absent / 0: unchanged.
+Scheduling policy only, no register access. More time on the big cores means more power and heat (the thermal witness stays as is).
+Publication review 2026-11-29: docs/reviews/cheetah-pub-boot-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -58,6 +58,8 @@
+ #include <sys/kdebug.h>
+ #include <kern/coalition.h>
+ #include <pexpert/device_tree.h>
++#include <kern/processor.h>   /* patch 0432: processor_array, cpu_state_map */
++#include <kern/bits.h>        /* patch 0432: bit_first */
+ 
+ #include <IOKit/IOPlatformExpert.h>
+ #if HIBERNATION
+@@ -1977,9 +1979,46 @@
+ {
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * patch 0432 (cheetah stutter study 2026-11-27, boot-arg sweetcpu_bigfirst=N, opt-in). This kernel runs every core in one SMP pset, and
++ * choose_processor takes the lowest-numbered idle cpu (lsb_first of the idle map) unless the thread's last cpu is idle. On gs201 cpu 0-3 are the
++ * A55 cores (~1.2 GHz by the boot clock probe), cpu 4-5 A78 (~1.8 GHz) and 6-7 X1 (~2.0 GHz): run f22 (SWEET CPUPLACE, patch 0431) found 78 % of
++ * backboardd's samples on cpu 0-3 while cpu 4-7 were 82-89 % idle. With N > 0, cpus >= N count as "big": an idle big cpu (highest number first)
++ * is preferred over a hint below N, and the idle search in choose_processor takes the highest idle big cpu before the rest. N = 0 / absent:
++ * unchanged. Scheduling policy only, no register access.
++ */
++int sweet_cpu_bigfirst = -1;    /* -1 = boot-arg not read yet, 0 = off, else first big cpu id */
++
++int sweet_cpu_bigfirst_get(void);
++int
++sweet_cpu_bigfirst_get(void)
++{
++	if (__improbable(sweet_cpu_bigfirst < 0)) {
++		int v = 0;
++		if (!PE_parse_boot_argn("sweetcpu_bigfirst", &v, sizeof(v)) || v < 0 || v >= 64) {
++			v = 0;
++		}
++		sweet_cpu_bigfirst = v;
++	}
++	return sweet_cpu_bigfirst;
++}
++#endif
++
+ processor_t
+ machine_choose_processor(__unused processor_set_t pset, processor_t processor)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	int big = sweet_cpu_bigfirst_get();
++	if (big > 0 && (processor == PROCESSOR_NULL || processor->cpu_id < big)) {
++		uint64_t idle_big = pset->cpu_state_map[PROCESSOR_IDLE] & pset->primary_map & pset->recommended_bitmask &
++		    ~((1ULL << big) - 1);
++		int hi = bit_first(idle_big);
++		if (hi >= 0) {
++			return processor_array[hi];
++		}
++	}
++#endif
+ 	return processor;
+ }
+ 
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -5247,6 +5247,19 @@
+ 		assert((idle_primary_map & pset->pending_AST_URGENT_cpu_mask) == 0);
+ 
+ 		int cpuid = lsb_first(idle_primary_map);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		{
++			/* patch 0432 (sweetcpu_bigfirst=N, osfmk/arm64/machine_routines.c): the highest idle cpu >= N before the lowest idle one */
++			extern int sweet_cpu_bigfirst_get(void);
++			int big = sweet_cpu_bigfirst_get();
++			if (big > 0) {
++				int hi = bit_first(idle_primary_map & ~((1ULL << big) - 1));
++				if (hi >= 0) {
++					cpuid = hi;
++				}
++			}
++		}
++#endif
+ 		if (cpuid >= 0) {
+ 			processor = processor_array[cpuid];
+ 			return processor;

@@ -72,7 +72,8 @@
 /* The linked image includes both stacks (shim.ld places _stack_top and
  * _sec_stacks below _end), so the image range gate below covers the
  * stacks and every exception frame pushed beneath them. */
-/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _end = shim.ld:19; names fixed by start.S/shim.ld/build.sh, so no rename. */
+/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _end = shim.ld:19; names
+ * fixed by start.S/shim.ld/build.sh, so no rename. */
 extern char _head[], _end[]; // NOLINT(bugprone-reserved-identifier)
 
 #define PSTORE_SIG		0x43474244u	/* 'DBGC' LE in memory */
@@ -502,6 +503,41 @@ static void stream(const char *s, unsigned len, unsigned *dst, unsigned drop)
 		(*dst)++;
 	}
 }
+
+#if SOC_GS201
+/* gs201 only (bluejay keeps main's pstore.o): board-cited zone, no FDT: write the very first
+ * checkpoint before anything is parsed. board.json pstore_base/pstore_size/pstore_console_size
+ * come from the
+ * phone's own ramoops node (device DT), so this is a source constant, not
+ * runtime data; the zone math is the same as the kernel's. It is only a
+ * fallback: pstore_init() below still runs the full FDT gates and wins when it
+ * succeeds. Returns 1 when writes are enabled. */
+int32_t pstore_init_fixed(uint64_t base, uint32_t region_size, uint32_t console_size)
+{
+	/* style-allow: assert pstore.c is on the assert report path */
+	pstore_reset();
+	uint32_t cap = 0;
+	uint64_t off = pstore_console_offset(region_size, 0, console_size, 0, 0, &cap);
+	if (off == UINT64_MAX || cap < PSTORE_MIN_CONSOLE - PSTORE_HDR) {
+		status("fixed zone: no usable console zone; skipped");
+		return 0;
+	}
+	uint64_t zb = base + off;
+	uint64_t zs = (uint64_t)cap + PSTORE_HDR;
+	if (zb < base || zb + zs < zb) {
+		status("fixed zone: address wraps; skipped");
+		return 0;
+	}
+	zone_base = zb;
+	zone_mem = (volatile uint8_t *)(uintptr_t)zb;
+	zone_size = (uint32_t)zs;
+	zone_cap = cap;
+	ready = 1;
+	used_fallback = 1;
+	status_hex2("fixed zone/cap", zb, cap);
+	return 1;
+}
+#endif
 
 void pstore_save(void)
 {

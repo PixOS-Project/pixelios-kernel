@@ -34,6 +34,9 @@ mif_clk=0
 mif_clk_level=
 sweet_probe=0
 gpu_rails=0
+gpu_l2=0
+gpu_fw=
+gpu_cs=0
 gpu_rail_on=0
 gpu_handover=0
 gpu_s2mpu=0
@@ -65,7 +68,7 @@ while [ "$#" -gt 0 ]; do
 		--wlan-smc-read) wlan_smc_read=1; wlan_probe=1; shift ;;	# implies --wlan-probe; two EL3 SMC_CMD_PRIV_REG READs of PMU 0x17463EC4 / 0x17463EC0 (wlansmc.c, docs/research/29 W2a)
 		--wlan-iso) wlan_iso=1; wlan_smc_read=1; wlan_probe=1; shift ;;	# implies --wlan-smc-read --wlan-probe; WRITER via EL3: PCIe1 PHY isolation release + restore (wlansmc.c WLAN_ISO_RUN, docs/research/29 W2c)
 		--wlan-link) wlan_link=1; wlan_probe=1; shift ;;	# implies --wlan-probe; the table-driven power-up chain S00..S19 (default: the last step BEFORE the PERST release) + teardown (wlanlink.c, docs/research/29 section 14)
-		--wlan-hold) wlan_hold=1; wlan_link=1; wlan_probe=1; shift ;;	# needs --boot-xnu, gs101; implies --wlan-link=30 (the S30 step); chain up to S30, NO teardown, link left up for XNU (wlanlink.c wlan_link_hold, docs/research/42 section 7)
+		--wlan-hold) wlan_hold=1; wlan_link=1; wlan_probe=1; shift ;;	# needs --boot-xnu, gs101 or gs201; implies --wlan-link=30 (the S30 step); chain up to S30, NO teardown, link left up for XNU (wlanlink.c wlan_link_hold, docs/research/42 section 7)
 		--wlan-link=*) wlan_link=1; wlan_probe=1; wlan_link_n="${1#--wlan-link=}"; shift ;;
 		--wlan-en) wlan_en=1; wlan_probe=1; shift ;;	# implies --wlan-probe; WRITER: WLAN_EN gpp14-2 high for 200 ms and back (wlanen.c, docs/research/29 W2b)
 		--gpu-probe) gpu_probe=1; shift ;;
@@ -74,6 +77,9 @@ while [ "$#" -gt 0 ]; do
 		--gpu-rail-on) gpu_rail_on=1; gpu_rails=1; gpu_probe=1; shift ;;	# WRITER: S2MPG11 BUCK2S mode on/restore via ACPM (gpurailon.c); implies --gpu-rails
 		--gpu-handover) gpu_handover=1; gpu_rail_on=1; gpu_rails=1; gpu_probe=1; shift ;;	# needs --boot-xnu; WRITER: BUCK2S on BEFORE the jump to XNU and left on (XNU powers the cores itself, docs/research/30)
 		--gpu-rails) gpu_rails=1; gpu_probe=1; shift ;;	# implies --gpu-probe; READ-ONLY S2MPG11 GPU-rail registers via ACPM (gpurails.c)
+		--gpu-fw) gpu_fw="${2:?--gpu-fw needs a mali_csffw file}"; gpu_rails=1; gpu_probe=1; shift 2 ;;	# gs201 WRITER: CSF firmware boot + PING + halt (gpufw.c); the blob is appended to the Image (never in git)
+		--gpu-cs) gpu_cs=1; shift ;;	# with --gpu-fw (gs201 WRITER): after the PING, CSG 0 / CS 0 in AS1 run a store-one-word program (gpucs.h, gpufw.c cs_test)
+		--gpu-l2) gpu_l2=1; gpu_rails=1; gpu_probe=1; shift ;;	# gs201 WRITER: Mali-G710 L2 power on/off (gpul2.c, 3-word allowlist); implies --gpu-rails (read first)
 		--gpu-clk-level) gpu_clk_level="${2:?--gpu-clk-level needs a DT pair index}"; shift 2 ;;	# needs --gpu-clk; ask the DT pair (G3DL2/G3D) of that index instead of the init rate (boards.py gpu_clk_level)
 		--mif-clk-level) mif_clk=1; mif_clk_level="${2:?--mif-clk-level needs a MIF table row in kHz}"; shift 2 ;;	# implies --mif-clk; the ONE MIF FREQ_REQ goes to this table row instead of the top row (boards.py mif_clk_level refuses every other value; ALL-ON T-02)
 		--sweet-probe) sweet_probe=1; shift ;;	# needs --boot-xnu, gs101; READ-ONLY (xnu patch 0363, docs/research/161): PSCI_VERSION / PSCI_FEATURES x3 + the SLC channel 10/11 descriptors + ONE fixed PT_VERSION request, before the jump to XNU (sweetprobe.c, acpm_slc_version); tokens sweetprobe_* in the XNU command line
@@ -122,22 +128,25 @@ AVBTOOL=${AVBTOOL:-$tp/avbtool.py}
 # when detached from git), so the pulled pstore log names its build.
 build_id=$(git rev-parse --short HEAD 2>/dev/null || date -u +%Y%m%d)
 CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -march=armv8-a+crc -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra -Werror -I$O -include $O/board_config.h -DPSTORE_BUILD_ID=\"$build_id\""
-[ -z "$payload" ] || [ ! -f "$payload" ] || CFLAGS="$CFLAGS -DSHIM_PAYLOAD_SIZE=$(stat -c %s "$payload")ULL"	# boot speed: loader.c checks the ramdisk tail first (payload.c shim_find_payload_tail)
+[ -z "$payload" ] || [ ! -f "$payload" ] || CFLAGS="$CFLAGS -DSHIM_PAYLOAD_SIZE=$(stat -c %s "$payload")ULL"
+[ -z "${BOOT_LOGO:-}" ] || CFLAGS="$CFLAGS -DBOOT_LOGO"
+[ -z "${PANEL_QUIET:-}" ] || CFLAGS="$CFLAGS -DPANEL_QUIET"	# cheetah: the shim never draws on the panel (the bootloader splash stays until iOS)	# cheetah boot logo: header generated below, once $O exists	# boot speed: loader.c checks the ramdisk tail first (payload.c shim_find_payload_tail)
 [ "$usb2" = 0 ] || [ "$usb_gadget" = 1 ] || { echo "--usb2 needs --usb-gadget (or --udump)" >&2; exit 2; }
 [ "$pr3_marker" != 1 ] || [ "$boot_xnu" != 1 ] || { echo "--pr3-marker is a shim-only probe (site A is XNU RAM)" >&2; exit 2; }
 [ "$pr3_marker" != 1 ] || [ "$gs101" = 1 ] || { echo "--pr3-marker needs a gs101 board (try_write32)" >&2; exit 2; }
 if [ "$usb_gadget" = 1 ]; then
-	# Stage-2 CDC-ACM log gadget (default OFF): bluejay only (needs try_write32).
-	[ "$gs101" = 1 ] || { echo "--usb-gadget needs a gs101 board" >&2; exit 2; }
+	# Stage-2 CDC-ACM log gadget (default OFF). Needs try_write32, which the probe SoCs build (SHIM_PROBE in shim.c: gs101, gs201).
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--usb-gadget needs a gs101 or gs201 board" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DUSB_GADGET"
+	[ "$soc" != google/gs201 ] || usb2=1	# gs201: the gadget the cheetah port ran with is high speed only; main's SuperSpeed default (xnu 0173 port) is unverified there
 	if [ "$usb2" = 1 ]; then
 		CFLAGS="$CFLAGS -DUSB_GADGET_HS_ONLY"
 		echo "USB2 GAP: --usb2: shim gadget forced to high speed (opt-out of the SuperSpeed default)" >&2
 	fi
 fi
 if [ "$wlan_probe" = 1 ]; then
-	# Read-only BCM4389 Wi-Fi path probe (default OFF); bluejay only.
-	[ "$gs101" = 1 ] || { echo "--wlan-probe needs a gs101 board" >&2; exit 2; }
+	# Read-only BCM4389 Wi-Fi path probe (default OFF); bluejay only. On gs201 only as the carrier of --wlan-link (wlanprobe.c compiles to empty stubs there).
+	[ "$gs101" = 1 ] || { [ "$soc" = google/gs201 ] && [ "$wlan_link" = 1 ]; } || { echo "--wlan-probe needs a gs101 board (gs201: only with --wlan-link)" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DWLAN_PROBE"
 fi
 if [ "$pmic_src" = 1 ]; then
@@ -160,10 +169,14 @@ if [ "$wlan_hold" = 1 ]; then
 	CFLAGS="$CFLAGS -DWLAN_HOLD"
 fi
 if [ "$wlan_link" = 1 ]; then
-	[ "$gs101" = 1 ] || { echo "--wlan-link needs a gs101 board" >&2; exit 2; }
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--wlan-link needs a gs101 or gs201 board (a soc wlan_seq.json)" >&2; exit 2; }
 	[ "$wlan_en" = 0 ] && [ "$wlan_iso" = 0 ] && [ "$wlan_smc_read" = 0 ] || { echo "--wlan-link cannot be combined with --wlan-en / --wlan-iso / --wlan-smc-read (separate reviewed units; the chain contains their steps)" >&2; exit 2; }
 	case "$wlan_link_n" in ''|[0-9]|[0-9][0-9]) ;; *) echo "--wlan-link=N needs a step number 0..36" >&2; exit 2 ;; esac
 	[ -z "$wlan_link_n" ] || [ "$wlan_link_n" -le 36 ] || { echo "--wlan-link=N: N must be <= 36 (the last step of soc/google/gs101/wlan_seq.json)" >&2; exit 2; }
+	if [ "$gs101" != 1 ]; then	# gs201: the bound is this SoC's own wlan_seq.json last_step
+		wlan_last=$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["last_step"])' "../$("$PYTHON" ../tools/boards.py "$board" --get soc_dir)/wlan_seq.json") || { echo "--wlan-link: no wlan_seq.json for this SoC" >&2; exit 2; }
+		[ -z "$wlan_link_n" ] || [ "$wlan_link_n" -le "$wlan_last" ] || { echo "--wlan-link=N: N must be <= $wlan_last (the last step of this SoC's wlan_seq.json)" >&2; exit 2; }
+	fi
 	CFLAGS="$CFLAGS -DWLAN_LINK_RUN"
 	[ -z "$wlan_link_n" ] || CFLAGS="$CFLAGS -DWLAN_LINK_N=$wlan_link_n"
 fi
@@ -177,13 +190,28 @@ if [ "$wlan_en" = 1 ]; then
 	CFLAGS="$CFLAGS -DWLAN_EN_RUN"
 fi
 if [ "$gpu_probe" = 1 ]; then
-	# Read-only Mali-G78 probe (default OFF); bluejay only.
-	[ "$gs101" = 1 ] || { echo "--gpu-probe needs a gs101 board" >&2; exit 2; }
+	# Read-only Mali probe (default OFF): G78 on gs101, G710 (CSF) on gs201 (soc.json "gpu" pinned by tools/boards.py _GPU_PINS_GS201).
+	# Every other --gpu-* flag stays gs101-only (each checks it below), so a gs201 image gets the reads and nothing else.
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--gpu-probe needs a gs101 or gs201 board" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DGPU_PROBE"
+fi
+if [ -n "$gpu_fw" ]; then
+	# Opt-in CSF firmware boot of the gs201 Mali-G710 (gpufw.c); gs201 only, a probe image (no payload), not with --gpu-l2 (that cycle leaves RAWSTAT != 0x100, gpufw refuses).
+	[ "$soc" = google/gs201 ] || { echo "--gpu-fw needs a gs201 board" >&2; exit 2; }
+	[ -f "$gpu_fw" ] || { echo "--gpu-fw: no such file: $gpu_fw" >&2; exit 2; }
+	[ "$gpu_l2" = 0 ] && [ "$boot_xnu" = 0 ] && [ -z "$payload" ] || { echo "--gpu-fw takes no --gpu-l2 / --boot-xnu / payload" >&2; exit 2; }
+	CFLAGS="$CFLAGS -DGPU_FW"
+	[ "$gpu_cs" = 0 ] || CFLAGS="$CFLAGS -DGPU_CS"
+fi
+[ "$gpu_cs" = 0 ] || [ -n "$gpu_fw" ] || { echo "--gpu-cs needs --gpu-fw FILE" >&2; exit 2; }
+if [ "$gpu_l2" = 1 ]; then
+	# Opt-in L2-only power cycle of the gs201 Mali-G710 (gpul2.c: COHERENCY_PROTOCOL / L2_PWRON / L2_PWROFF, nothing else); gs201 only.
+	[ "$soc" = google/gs201 ] || { echo "--gpu-l2 needs a gs201 board" >&2; exit 2; }
+	CFLAGS="$CFLAGS -DGPU_L2"
 fi
 if [ "$gpu_rails" = 1 ]; then
 	# Opt-in read-only S2MPG11 GPU-rail dump through the ACPM PMIC read path (gpurails.c); bluejay only.
-	[ "$gs101" = 1 ] || { echo "--gpu-rails needs a gs101 board" >&2; exit 2; }
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--gpu-rails needs a gs101 or gs201 board (gs201: S2MPG13, read-only)" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DGPU_RAILS"
 fi
 if [ "$gpu_job" = 1 ]; then
@@ -194,7 +222,7 @@ if [ "$gpu_job" = 1 ]; then
 fi
 if [ "$gpu_s2mpu" = 1 ]; then
 	# Opt-in READ-ONLY dump of the G3D S2MPU registers (gpus2mpu.c); bluejay only, runs right after the read-only probe.
-	[ "$gs101" = 1 ] || { echo "--gpu-s2mpu needs a gs101 board" >&2; exit 2; }
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--gpu-s2mpu needs a gs101 or gs201 board" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DGPU_S2MPU"
 fi
 if [ "$gpu_rail_on" = 1 ]; then
@@ -292,8 +320,8 @@ if [ "$el2_trap" = 1 ]; then
 	fi
 fi
 if [ "$boot_xnu" = 1 ]; then
-	# Jump into the SWEETXNU payload (ramdisk) right after display setup; bluejay only.
-	[ "$gs101" = 1 ] || { echo "--boot-xnu needs a gs101 board" >&2; exit 2; }
+	# Jump into the SWEETXNU payload right after display setup. Probe SoCs only (gs101: ramdisk; gs201: appended to the Image, below).
+	[ "$gs101" = 1 ] || [ "$soc" = google/gs201 ] || { echo "--boot-xnu needs a gs101 or gs201 board" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DBOOT_XNU"
 fi
 if [ "$gpu_handover" = 1 ]; then
@@ -308,6 +336,81 @@ if [ -n "${REBOOT_BL:-}" ]; then
 fi
 if [ -n "${XNU_UFS:-}" ]; then
 	CFLAGS="$CFLAGS -DXNU_UFS"	# --boot-xnu: cold-init UFS before handing over (needs an ADT with /sweet-ufs)
+fi
+if [ -n "${HOLD_BEFORE_XNU_SEC:-}" ]; then
+	CFLAGS="$CFLAGS -DHOLD_BEFORE_XNU_SEC=$HOLD_BEFORE_XNU_SEC"	# dev: stay in the shim N s before the XNU jump
+fi
+# gs201 (cheetah) experiment switches: each is a read-only probe unless its comment says WRITES; all are compiled only into a gs201 image (shim.c: `&& SOC_GS201`).
+gs201_env="WDT_ARMED PIN_PROBE ACPM_PROBE ACPM_RAILS_READ BATT_READ BT_HCI WLAN_LINK_SLOWLOG WLAN_DMA_STATE WLBT_STATE I2C_STATE PWRKEY_READ TOUCH_PINS SPI_STATE TOUCH_SPI TOUCH_REPORTS KEY_PROBE DISP_PROBE DVFS201_READ DVFS201_REQ"
+for v in $gs201_env; do
+	[ -z "${!v:-}" ] || [ "$soc" = google/gs201 ] || { echo "$v=1 is a gs201 switch (this board is $soc)" >&2; exit 2; }
+done
+if [ -n "${WDT_ARMED:-}" ]; then
+	CFLAGS="$CFLAGS -DWDT_ARMED"	# gs201 test builds: leave the bootloader watchdog running (and pet it from every log line) so a hung payload returns to Android
+fi
+if [ -n "${PIN_PROBE:-}" ]; then
+	CFLAGS="$CFLAGS -DPIN_PROBE"	# gs201: read-only dump of the touch-related pin banks (shim.c pin_probe)
+fi
+if [ -n "${ACPM_PROBE:-}" ]; then
+	CFLAGS="$CFLAGS -DACPM_PROBE"	# gs201: read-only dump of the ACPM IPC table + touch pin PUD (shim.c acpm_probe); writes nothing
+fi
+if [ -n "${ACPM_RAILS_READ:-}" ]; then
+	CFLAGS="$CFLAGS -DACPM_RAILS_READ"	# gs201: ACPM FUNC_READ of S2MPG12 L25M/L26M_CTRL (shim.c acpm_rails_read via acpm.c); links acpm.o
+fi
+if [ -n "${BATT_READ:-}" ]; then
+	CFLAGS="$CFLAGS -DBATT_READ"	# gs201 WRITES the HSI2C controller: MAX77759 register reads (PMIC id, fuel gauge, charger status; shim.c batt_read)
+fi
+if [ -n "${BT_HCI:-}" ]; then
+	CFLAGS="$CFLAGS -DBT_HCI"	# gs201 WRITES pins/USI18 mode/UART18/BT power GPIOs: BCM4389 HCI_Reset + Read_Local_Version, all restored (shim.c bt_hci)
+fi
+if [ -n "${WLAN_LINK_SLOWLOG:-}" ]; then
+	CFLAGS="$CFLAGS -DWLAN_LINK_SLOWLOG"	# diagnostic: 200 ms after every LINK line (find the row a hang is in)
+fi
+if [ -n "${WLAN_DMA_STATE:-}" ]; then
+	CFLAGS="$CFLAGS -DWLAN_DMA_STATE"	# gs201 + --wlan-hold: read-only dump of the PCIe SysMMU, HSI2 S2MPU, root port Command (shim.c wlan_dma_state, docs/research/44)
+fi
+if [ -n "${WLBT_STATE:-}" ]; then
+	CFLAGS="$CFLAGS -DWLBT_STATE"	# gs201: read-only dump of the BCM4389 Wi-Fi/BT GPIOs, USI18 mode, UART18, PCIe PHY isolation word (shim.c wlbt_state)
+fi
+if [ -n "${I2C_STATE:-}" ]; then
+	CFLAGS="$CFLAGS -DI2C_STATE"	# gs201: read-only dump of the fuel-gauge HSI2C (USI13) clocks, USI mode, pins, controller (shim.c i2c_state)
+fi
+dvfs201=0
+if [ -n "${DVFS201_READ:-}" ] || [ -n "${DVFS201_REQ:-}" ]; then
+	# gs201: ACPM FREQ_GET of every soc.json acpm.dvfs domain just before the jump to XNU (shim/dvfs201.c via acpm.c); links acpm.o and dvfs201.o
+	dvfs201=1
+	CFLAGS="$CFLAGS -DDVFS201"
+fi
+if [ -n "${DVFS201_REQ:-}" ]; then
+	# gs201 WRITER (unreviewed, wip only): ACPM FREQ_REQ of the listed CPU-cluster / G3D / G3DL2 domains, NAME:KHZ,... (tools/boards.py dvfs201_requests refuses
+	# MIF/INT, unobserved rows and anything above the soc.json ceilings; acpm.c refuses the same again). The firmware sets clock and voltage itself.
+	dvfs201_req=$("$PYTHON" ../tools/boards.py "$board" --dvfs201-check "$DVFS201_REQ") || exit 2
+	dvfs201_reqs=$(printf '%s' "$dvfs201_req" | sed -e 's/\([0-9]*\):\([0-9]*\)/{\1,\2}/g')
+	CFLAGS="$CFLAGS -DDVFS201_WRITE -DDVFS201_REQS=$dvfs201_reqs"
+	echo "DVFS201_REQ: $DVFS201_REQ -> $dvfs201_req"
+fi
+if [ -n "${PWRKEY_READ:-}" ]; then
+	CFLAGS="$CFLAGS -DPWRKEY_READ"	# gs201: 30 s ACPM FUNC_READ poll of S2MPG12 PM STATUS1 (power key level; shim.c pwrkey_read via acpm.c); links acpm.o
+fi
+if [ -n "${TOUCH_PINS:-}" ]; then
+	CFLAGS="$CFLAGS -DTOUCH_PINS"	# gs201 WRITES: touch pins to the Linux state + reset release, ATTN watch (shim.c touch_pins)
+fi
+if [ -n "${SPI_STATE:-}" ]; then
+	CFLAGS="$CFLAGS -DSPI_STATE"	# gs201: read-only clock/USI/SPI state of the touch SPI (shim.c spi_state)
+fi
+if [ -n "${TOUCH_SPI:-}" ]; then
+	[ -n "${TOUCH_PINS:-}" ] && [ -n "${SPI_STATE:-}" ] || { echo "TOUCH_SPI needs TOUCH_PINS=1 SPI_STATE=1" >&2; exit 2; }
+	CFLAGS="$CFLAGS -DTOUCH_SPI"	# gs201 WRITES: touch SPI clock/USI/engine init, loopback, read of the pending report (shim.c touch_spi)
+fi
+if [ -n "${TOUCH_REPORTS:-}" ]; then
+	[ -n "${TOUCH_SPI:-}" ] || { echo "TOUCH_REPORTS needs TOUCH_SPI=1" >&2; exit 2; }
+	CFLAGS="$CFLAGS -DTOUCH_REPORTS"	# gs201: TouchComm GET_APPLICATION_INFO/GET_TOUCH_REPORT_CONFIG + 30 s report watch (shim.c touch_reports)
+fi
+if [ -n "${KEY_PROBE:-}" ]; then
+	CFLAGS="$CFLAGS -DKEY_PROBE"	# gs201: read-only survey of the alive GPIO banks while the user presses the volume keys (shim.c key_probe)
+fi
+if [ -n "${DISP_PROBE:-}" ]; then
+	CFLAGS="$CFLAGS -DDISP_PROBE"	# --boot-xnu: survey the display blocks before handing over (gs201: soc/google/gs201/shim/disp.c)
 fi
 if [ -n "${UFS_DMA_HI_BASE:-}" ]; then
 	CFLAGS="$CFLAGS -DUFS_DMA_HI_BASE=$UFS_DMA_HI_BASE"	# dev: UFS buffers at this PA (e.g. 0x880100000ULL)
@@ -334,8 +437,13 @@ if [ "$qrlog" = 1 ]; then
 	CFLAGS="$CFLAGS -DQRLOG -I../qrlog -I../qrlog/stubs"
 fi
 mkdir -p "$O"
+if [ -n "${BOOT_LOGO:-}" ]; then	# cheetah boot logo (tools/mklogo.py): a local IPSW asset, the header lands in $O only
+	python3 -I ../tools/mklogo.py "$BOOT_LOGO" 1440 1125 > $O/bootlogo.h || { echo "build: BOOT_LOGO=$BOOT_LOGO: mklogo failed"; exit 1; }
+fi
 "$PYTHON" ../tools/boards.py "$board" $O/board_config.h
-[ "$gs101" = 1 ] && "$PYTHON" ../tools/boards.py "$board" $O/wlan_seq.h --wlan-seq
+[ -f "../$("$PYTHON" ../tools/boards.py "$board" --get soc_dir)/wlan_seq.json" ] && "$PYTHON" ../tools/boards.py "$board" $O/wlan_seq.h --wlan-seq	# gs101, gs201: wlanlink.c is compiled (and audited) every build
+# the gs201 --wlan-link host test (wlanlink_gs201_host_test.c) runs on every board's build: the cheetah board header and the gs201 table, generated apart from this board's
+mkdir -p $O/gs201 && "$PYTHON" ../tools/boards.py cheetah $O/gs201/board_config.h && "$PYTHON" ../tools/boards.py cheetah $O/gs201/wlan_seq.h --wlan-seq
 for f in start.S shim.c shim_assert.c console.c ramlog.c mmu.c fdt.c pstore.c loader.c payload.c ufs.c usbprobe.c; do
 	"$CC" $CFLAGS -c "$f" -o "$O/${f%.*}.o"
 done
@@ -344,6 +452,13 @@ socshim=../$("$PYTHON" ../tools/boards.py "$board" --get soc_dir)/shim
 for f in ufsdiag ufsinit; do
 	"$CC" $CFLAGS -I"$socshim" -I. -c "$socshim/$f.c" -o "$O/$f.o"
 done
+# Display code exists only where an SoC has been surveyed (gs201 today): the
+# object is compiled and linked conditionally so gs101 images stay identical.
+disp_objs=
+if [ -f "$socshim/disp.c" ]; then
+	"$CC" $CFLAGS -I"$socshim" -I. -c "$socshim/disp.c" -o "$O/disp.o"
+	disp_objs=$O/disp.o
+fi
 # Gate honesty: usbproto.c and usbgadget.c are
 # cross-compiled with the shim CFLAGS on EVERY build so the object
 # audits in tools/test-bluejay-boot.py always see them; they are only
@@ -397,6 +512,8 @@ NOJOB_CFLAGS="${CFLAGS//-DGPU_JOB/}"	# the plain / stack gpupower objects never 
 "$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c gpuclk.c -o $O/gpuclk.o
 # and the --gpu-clk-level variant (DT pair 3), built and audited on every build like gpupower_stack.o, linked only through the image's own gpuclk.o
 "$CC" $CFLAGS -UGPU_CLK_LEVEL -DGPU_CLK_LEVEL=3 -fno-tree-switch-conversion -fno-jump-tables -c gpuclk.c -o $O/gpuclk_level.o
+# gs201 DVFS client (DVFS201_READ / DVFS201_REQ): built on every build (an empty object without -DDVFS201), linked only with the switch; no MMIO writer of its own.
+"$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c dvfs201.c -o $O/dvfs201.o
 # Same for mifclk.c (the opt-in MIF/INT read + one MIF request); only LINKED with --mif-clk. It has no MMIO writer of its own (audited).
 "$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c mifclk.c -o $O/mifclk.o
 # and a -DMIF_CLK copy built and audited on EVERY build (like gpuclk_level.o), so the default gate audits the real code, not an empty object
@@ -417,6 +534,9 @@ NOJOB_CFLAGS="${CFLAGS//-DGPU_JOB/}"	# the plain / stack gpupower objects never 
 "$CC" $CFLAGS -DGPU_JOB -fno-tree-switch-conversion -fno-jump-tables -c gpupower.c -o $O/gpupower_job.o
 # Same for gpurails.c (read-only GPU-rail dump); only LINKED with --gpu-rails. No MMIO of its own (audited).
 "$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c gpurails.c -o $O/gpurails.o
+# gpul2.c (gs201 L2 power cycle, a WRITER): compiled on every build, LINKED only with --gpu-l2; object-checked below when linked.
+"$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c gpul2.c -o $O/gpul2.o
+"$CC" $CFLAGS -fno-tree-switch-conversion -fno-jump-tables -c gpufw.c -o $O/gpufw.o
 # Same for gpurailon.c (the opt-in rail writer's orchestration); only LINKED with --gpu-rail-on. No MMIO of its own (audited). Built with -DGPU_RAIL_ON on every
 # build so the audit sees the real code; acpm_railon.o is acpm.c with the GPU_RAIL_ON writer, for the audit only (the image links acpm.o built with the image's flags).
 "$CC" $CFLAGS -DGPU_RAIL_ON -fno-tree-switch-conversion -fno-jump-tables -c gpurailon.c -o $O/gpurailon.o
@@ -479,11 +599,24 @@ fi
 if [ "$mif_clk" = 1 ]; then
 	usb_objs="$usb_objs $O/mifclk.o"
 fi
+if [ "$dvfs201" = 1 ]; then
+	usb_objs="$usb_objs $O/dvfs201.o"
+	# a DVFS201_READ image must not contain the request path: neither the client nor acpm.o may reference acpm_dvfs_set201 (or a dvfs_set caller)
+	if [ -z "${DVFS201_REQ:-}" ]; then
+		! nm $O/dvfs201.o $O/acpm.o | grep -q -E 'acpm_dvfs_set201|acpm_dvfs_set$|acpm_dvfs_reassert|acpm_dvfs_mif_top' || { echo "error: DVFS201_READ image contains a DVFS request path" >&2; exit 1; }
+	fi
+fi
 if [ "$sweet_probe" = 1 ]; then
 	usb_objs="$usb_objs $O/sweetprobe.o $O/sweetprobe_smc.o"
 fi
 if [ "$gpu_s2mpu" = 1 ]; then
 	usb_objs="$usb_objs $O/gpus2mpu.o"
+fi
+if [ -n "$gpu_fw" ]; then
+	usb_objs="$usb_objs $O/gpufw.o"
+fi
+if [ "$gpu_l2" = 1 ]; then
+	usb_objs="$usb_objs $O/gpul2.o"
 fi
 if [ "$gpu_rails" = 1 ]; then
 	usb_objs="$usb_objs $O/gpurails.o"
@@ -504,19 +637,47 @@ fi
 if [ "$touch_probe" != 0 ]; then
 	usb_objs="$usb_objs $O/touchprobe.o"
 fi
-if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$mif_clk" = 1 ] || [ "$sweet_probe" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ] || [ "$pmic_src" = 1 ]; then
+if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$mif_clk" = 1 ] || [ "$sweet_probe" = 1 ] || [ "$gpu_rails" = 1 ] || [ "$wlan_rails" = 1 ] || [ "$pmic_src" = 1 ] || [ -n "${ACPM_RAILS_READ:-}" ] || [ -n "${PWRKEY_READ:-}" ] || [ "$dvfs201" = 1 ]; then
 	usb_objs="$usb_objs $O/acpm.o"
 fi
 clr_obj=""; [ "$pmic_src_clear" != 1 ] || clr_obj="$O/pmicsrc_clear.o"   # SC2046: no unquoted $(...) in the readelf list
-abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/pr3marker.o $O/pr3run.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/pmicsrc.o ${clr_obj:+"$clr_obj"} $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/mifclk.o $O/mifclk_audit.o $O/sweetprobe.o $O/sweetprobe_smc.o $O/sweetprobe_audit.o $O/sweetprobe_smc_audit.o $O/gpus2mpu.o $O/wlanh1.o $O/gpurails.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs $el2_objs | grep -c ABS64 || { rc=$?; [ $rc = 1 ] || { echo "error: build GAP: grep -c ABS64 failed rc=$rc" >&2; exit 1; }; })
+abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/pr3marker.o $O/pr3run.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/pmicsrc.o ${clr_obj:+"$clr_obj"} $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/mifclk.o $O/mifclk_audit.o $O/dvfs201.o $O/sweetprobe.o $O/sweetprobe_smc.o $O/sweetprobe_audit.o $O/sweetprobe_smc_audit.o $O/gpus2mpu.o $O/wlanh1.o $O/gpurails.o $O/gpul2.o $O/gpufw.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs $el2_objs | grep -c ABS64 || { rc=$?; [ $rc = 1 ] || { echo "error: build GAP: grep -c ABS64 failed rc=$rc" >&2; exit 1; }; })
 [ "$abs" = 0 ] || { echo "error: $abs absolute relocations in C objects" >&2; exit 1; }
 "$CC" $CFLAGS -static -T shim.ld -Wl,--build-id=none -Wl,--no-warn-rwx-segments -Wl,-N \
-	$O/start.o $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $O/usbprobe.o $O/usbpool.o $usb_objs $qr_objs $el2_objs -o $O/shim.elf
+	$O/start.o $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $disp_objs $O/usbprobe.o $O/usbpool.o $usb_objs $qr_objs $el2_objs -o $O/shim.elf
 "$OBJCOPY" -O binary $O/shim.elf $O/Image
 size_hex=$("$NM" $O/shim.elf | awk '$3=="_end"{print $1}')
 size=$((16#$size_hex))
 truncate -s "$size" $O/Image
+if [ -n "$gpu_fw" ]; then
+	# gpufw.c finds the blob right after _end: "PIXCSFFW" + u64 length + bytes; image_size patched so ABL copies it (as the gs201 payload below).
+	"$PYTHON" - "$O/Image" "$gpu_fw" <<'PYEOF'
+import os, struct, sys
+img, fw = sys.argv[1], open(sys.argv[2], 'rb').read()
+with open(img, 'ab') as f:
+    f.write(b'PIXCSFFW' + struct.pack('<Q', len(fw)) + fw + b'\0' * (-len(fw) % 16))
+size = os.path.getsize(img)
+with open(img, 'r+b') as f:
+    f.seek(16)
+    f.write(struct.pack('<Q', size))
+PYEOF
+fi
 if [ -n "$payload" ]; then
+	if [ "$soc" = google/gs201 ]; then
+		# gs201: the XNU payload travels inside the kernel Image, right after _end, and the arm64 header's image_size is
+		# patched to cover it (the ABL copies exactly image_size bytes). The ramdisk stays as well, but loader.c prefers the
+		# in-image copy: on cheetah the ABL does not place our ramdisk at the address /chosen reports (observed 2026-10-30:
+		# 0xb0000000 held foreign data, "no SWEETXNU payload"). gs101 keeps the ramdisk-only path.
+		cat "$payload" >> $O/Image
+		"$PYTHON" - "$O/Image" <<'PYEOF'
+import os, struct, sys
+p = sys.argv[1]
+size = os.path.getsize(p)
+with open(p, 'r+b') as f:
+    f.seek(16)
+    f.write(struct.pack('<Q', size))       # image_size: code0(4) code1(4) text_offset(8) image_size(8)
+PYEOF
+	fi
 	cp "$payload" $O/ramdisk.bin
 else
 	(cd "$O" && rm -rf rd && mkdir rd && cd rd && find . | cpio -o -H newc --quiet | gzip -9 > ../ramdisk.bin)
@@ -555,7 +716,7 @@ chk() { local what="$1" prev="" a; shift; if [ "$in_ht" = 1 ] && [ -n "$ht_filte
 	if "$@"; then echo "PASS $what"; else echo "FAIL $what" >&2; exit 1; fi; }
 htdir=${XDG_CACHE_HOME:-$HOME/.cache}/pixelios/host-tests
 # shellcheck disable=SC2046  # intentional word splitting of the file lists (an empty "" argument would break sha256sum)
-htdigest() { { sha256sum *.c *.h *.in $O/board_config.h $([ -f $O/wlan_seq.h ] && echo $O/wlan_seq.h) $(grep -o '\.\./xnu/patches/[0-9][0-9]*-[A-Za-z0-9._-]*\.patch' build.sh | sort -u) build.sh; gcc -v 2>&1; } | sha256sum | cut -c1-32; }
+htdigest() { { sha256sum *.c *.h *.in $O/board_config.h $([ -f $O/wlan_seq.h ] && echo $O/wlan_seq.h) $O/gs201/board_config.h $O/gs201/wlan_seq.h $(grep -o '\.\./xnu/patches/[0-9][0-9]*-[A-Za-z0-9._-]*\.patch' build.sh | sort -u) build.sh; gcc -v 2>&1; } | sha256sum | cut -c1-32; }
 ht=$(htdigest)
 in_ht=1
 if [ -e "$htdir/$ht.ok" ] && [ "${PIXELIOS_HOST_TESTS:-}" != always ] && [ -z "$ht_filter" ]; then
@@ -563,10 +724,12 @@ if [ -e "$htdir/$ht.ok" ] && [ "${PIXELIOS_HOST_TESTS:-}" != always ] && [ -z "$
 else
 	: >"$O/host-tests.list"
 	# sprint 2026-11-08: a patch whose last byte is not a newline is skipped by tools/xnu-local-build ("skipped (CI skips them too)") while the awk extractions here still pass: refuse it here
-	chk "wlan: xnu patches 0174/0206 new-file hunks == shim/ (tools/gen-wlan-hunks --check)" ../tools/gen-wlan-hunks --check ../xnu/patches/0174-sweet-wlan-g2-first-dma.patch ../xnu/patches/0206-sweet-wlan-l25-headers.patch
+	chk "xnu patches 0174/0206/0425 new-file hunks == shim/ (tools/gen-wlan-hunks --check)" ../tools/gen-wlan-hunks --check ../xnu/patches/0174-sweet-wlan-g2-first-dma.patch ../xnu/patches/0206-sweet-wlan-l25-headers.patch ../xnu/patches/0425-sweet-mali-csf-gs201.patch
 	chk "wlan: every xnu/patches/*.patch ends with a newline" bash -c 'for p in ../xnu/patches/[0-9]*.patch; do [ "$(tail -c1 "$p" | od -An -c | tr -d " ")" = "\n" ] || { echo "no final newline: $p"; exit 1; }; done'
 	chk "host_test (compile)" gcc -O1 -Wall -o $O/host_test console.c ramlog.c host_test.c
 	chk "host_test" $O/host_test $O/host.ppm
+	chk "host_test_gs201 (compile)" gcc -O1 -Wall -DSOC_GS201=1 -o $O/host_test_gs201 console.c ramlog.c host_test.c	# gs201: console with no framebuffer stays inert
+	chk "host_test_gs201" $O/host_test_gs201
 	chk "ramlog_host_test (compile)" gcc -O1 -Wall -Wextra -o $O/ramlog_host_test ramlog.c ramlog_host_test.c
 	chk "ramlog_host_test" $O/ramlog_host_test
 	# ASan/UBSan catch a 1-byte overflow of the report buffer (review T-98a7-assert F3); if the host gcc has no sanitizer runtime the test still runs, loudly without them
@@ -592,6 +755,10 @@ else
 	chk "usbgadget_host_test HS-only" $O/usbgadget_host_test_hs
 	chk "usbpool_host_test (compile)" gcc -O1 -Wall -Wextra -I. -DUSB_DMA_HI_BASE=1 -o $O/usbpool_host_test usbpool.c usbpool_host_test.c
 	chk "usbpool_host_test" $O/usbpool_host_test
+	# The wlan/gpu/touch/ACPM host tests need the gs101 board keys (soc/google/gs101/soc.json: wlan, gpu, acpm,
+	# touch_*). A board on another SoC has none of them, so they are gs101-only - the gate itself builds bluejay,
+	# where every one of them still runs.
+	if [ "$gs101" = 1 ]; then
 	# --el2-trap (el2.c, EL2_TRAP only): pure decode/dispatch/accounting, then the real printer against the run-plan regexes (spec B3 / B3p). The default image never links el2.c.
 	chk "el2_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DEL2_TRAP -I. -o $O/el2_host_test el2.c el2_host_test.c
 	chk "el2_host_test" $O/el2_host_test
@@ -603,9 +770,9 @@ else
 	chk "el2_handler_host_test" $O/el2_handler_host_test
 	chk "el2_handler_host_test_res (compile)" gcc -O1 -Wall -Wextra -Werror -DEL2_TRAP -DEL2_RESIDENT -I. -I$O -include $O/board_config.h -o $O/el2_handler_host_test_res el2.c el2h.c el2_handler_host_test.c	# B2 variant (SPEC 3.4 (b) item 1)
 	chk "el2_handler_host_test_res" $O/el2_handler_host_test_res
+	# --wlan-rails (wlanrails.c) against the fake APM of acpm_host_test.c; --wlan-en (wlanen.c) against a fake GPIO bank. try_write32 is deliberately absent from the rails test (linking fails if wlanrails.c ever writes).
 	chk "wlanprobe_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/wlanprobe_host_test wlanprobe_host_test.c
 	chk "wlanprobe_host_test" $O/wlanprobe_host_test
-	# --wlan-rails (wlanrails.c) against the fake APM of acpm_host_test.c; --wlan-en (wlanen.c) against a fake GPIO bank. try_write32 is deliberately absent from the rails test (linking fails if wlanrails.c ever writes).
 	chk "wlanrails_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DTOUCH_RAILS_WRITE -I. -I$O -include $O/board_config.h -o $O/wlanrails_host_test wlanrails_host_test.c
 	chk "wlanrails_host_test" $O/wlanrails_host_test
 	chk "pmicsrc_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DTOUCH_RAILS_WRITE -I. -I$O -include $O/board_config.h -o $O/pmicsrc_host_test pmicsrc_host_test.c
@@ -623,10 +790,29 @@ else
 		chk "wlanlink_host_test$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DWLAN_LINK_N=$n -I. -I$O -include $O/board_config.h -o $O/wlanlink_host_test$n wlanlink_host_test.c
 		chk "wlanlink_host_test$n" $O/wlanlink_host_test$n
 	done
+	fi
+	# --wlan-link on gs201 (cheetah): wlanlink.c against a fake gs201 SoC (WLAN_EN gph2-4 in the PERST bank, PMU 0x18063EC4, the gs201 PMA reset-value gates), once per step bound N; independent of this build's board
+	for n in 7 8 10 19 20 23 24 25 26 27 28 29 30 31 32 33 34 35 36; do	# S28..: the chip side carried over from the gs101 table (fake BCM4389 endpoint), S34/S35 with the srp skips and their non-skip paths
+		chk "wlanlink_gs201_host_test$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DGS201_N=$n -I$O/gs201 -I. -include $O/gs201/board_config.h -o $O/wlanlink_gs201_host_test$n wlanlink_gs201_host_test.c
+		chk "wlanlink_gs201_host_test$n" $O/wlanlink_gs201_host_test$n
+	done
+	for n in 27 30; do	# --wlan-hold (wlan_link_hold / wlan_link_release): N = 30 holds after a clean S00..S30 and tears down on failure; any other N is refused with nothing written
+		chk "wlanlink_gs201_host_test_hold$n (compile)" gcc -O1 -Wall -Wextra -Werror -Wno-unused-function -DWLAN_LINK_RUN -DGS201_HOLD_TEST -DGS201_N=$n -I$O/gs201 -I. -include $O/gs201/board_config.h -o $O/wlanlink_gs201_host_test_hold$n wlanlink_gs201_host_test.c
+		chk "wlanlink_gs201_host_test_hold$n" $O/wlanlink_gs201_host_test_hold$n
+	done
+	if [ "$gs101" = 1 ]; then
 	chk "gpuprobe_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/gpuprobe_host_test gpuprobe_host_test.c
 	chk "gpuprobe_host_test" $O/gpuprobe_host_test
 	chk "gpuprobe_dump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpuprobe_dump_host_test gpuprobe_dump_host_test.c
 	chk "gpuprobe_dump_host_test" $O/gpuprobe_dump_host_test
+	chk "gpuprobe_gs201_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpuprobe_gs201_host_test gpuprobe_gs201_host_test.c
+	chk "gpuprobe_gs201_host_test" $O/gpuprobe_gs201_host_test
+	chk "gpul2_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpul2_host_test gpul2_host_test.c
+	chk "gpul2_host_test" $O/gpul2_host_test
+	chk "gpufw_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpufw_host_test gpufw_host_test.c
+	chk "gpufw_host_test" $O/gpufw_host_test
+	chk "gpufw_host_test_cs (compile)" gcc -O1 -Wall -Wextra -Werror -DGPU_CS -I. -I$O/gs201 -include $O/gs201/board_config.h -o $O/gpufw_host_test_cs gpufw_host_test.c
+	chk "gpufw_host_test_cs" $O/gpufw_host_test_cs
 	chk "gpus2mpu_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/gpus2mpu_host_test gpus2mpu_host_test.c
 	chk "gpus2mpu_host_test" $O/gpus2mpu_host_test
 	chk "wlanh1_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -I$O -include $O/board_config.h -o $O/wlanh1_host_test wlanh1_host_test.c
@@ -731,6 +917,7 @@ else
 	chk "a MIF_CLK_LEVEL_KHZ that is not a MIF table row does not compile" sh -c '! gcc -O1 -w -DMIF_CLK -DMIF_CLK_LEVEL_KHZ=1716001 -I. -I$O -include $O/board_config.h -c -o /dev/null acpm.c 2>/dev/null'
 	chk "MIF_CLK_LEVEL_KHZ without MIF_CLK does not compile" sh -c '! gcc -O1 -w -DMIF_CLK_LEVEL_KHZ=1716000 -I. -I$O -include $O/board_config.h -c -o /dev/null acpm.c 2>/dev/null'
 	chk "acpm objects built without --mif-clk have no acpm_dvfs_mif_top" sh -c 'test -s $O/acpm_ro.o && test -s $O/acpm_dvfs_ro.o && test -s $O/acpm_dvfs_rw.o && test -s $O/acpm_gpuclk.o && ! nm $O/acpm_ro.o $O/acpm_dvfs_ro.o $O/acpm_dvfs_rw.o $O/acpm_gpuclk.o | grep -q acpm_dvfs_mif_top'
+	fi
 	chk "udump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/udump_host_test udump.c udump_host_test.c
 	chk "udump_host_test" $O/udump_host_test
 	# the debounce under test is the header shipped in xnu patch 0087 (new-file hunk: drop the leading "+")
@@ -746,6 +933,12 @@ else
 	cp $O/ftp/bsd/dev/sweet_ftm5.h $O/sweet_ftm5.h
 	chk "ftm5_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I$O -o $O/ftm5_host_test ftm5_host_test.c
 	chk "ftm5_host_test" $O/ftm5_host_test
+	# gs201 (cheetah): the polled HSI2C master of the MAX77759 reads (shim BATT_READ, shared with xnu's battery driver) and the
+	# USI-v2 UART + H4/HCI helpers of the BCM4389 Bluetooth link (UART18, shim BT_HCI), each against a simulated controller
+	chk "hsi2c_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/hsi2c_host_test hsi2c_host_test.c
+	chk "hsi2c_host_test" $O/hsi2c_host_test
+	chk "btuart_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/btuart_host_test btuart_host_test.c
+	chk "btuart_host_test" $O/btuart_host_test
 	# stage-1 BCM4389 chip layer of xnu patch 0124 (new-file hunk of bsd/dev/sweet_wlan_chip.h): replayed against the values observed on hardware
 	awk '$0=="+++ b/bsd/dev/sweet_wlan_chip.h"{on=1;next} on&&/^--- /{exit} on&&/^diff /{exit} on&&/^@@/{next} on&&/^\+/{print substr($0,2)}' ../xnu/patches/0124-sweet-wlan-bwfm-core.patch > $O/sweet_wlan_chip.h
 	# patch 0174 (run G2) changes it: swl_pre_ep() takes the expected EP Command (R107 #4); apply its hunk for the file the same way as the wr.h chain below
@@ -991,6 +1184,19 @@ else
 	chk "shipped acpm.o of a --mif-clk image has acpm_dvfs_mif_top" sh -c 'nm $O/acpm.o | grep -q acpm_dvfs_mif_top'
 	chk "shipped mifclk.o has no MMIO accessor" sh -c 'test -s $O/mifclk.o && ! nm $O/mifclk.o | grep -q "try_write32\|try_read32"'
 	chk "shipped mifclk.o reaches only the console, the timer and the acpm client" sh -c 'test -s $O/mifclk.o && ! nm -u $O/mifclk.o | awk "{print \$2}" | grep -v "^\(con_str\|counter_freq\|wait_ticks\|acpm_cfg_init\|acpm_describe\|acpm_dvfs_get\|acpm_dvfs_mif_top\|acpm_why\)$" | grep .'
+fi
+if [ -n "$gpu_fw" ]; then
+	fw_undef=$("$NM" -u $O/gpufw.o | awk '{print $2}' | grep -vx 'try_read32\|try_write32\|con_str\|touch_ticks\|counter_freq\|gpu_fw_scratch\|gpu_fw_blob\|gpu_fw_cache_clean' || true)
+	chk "gpufw.o undefined symbols ($fw_undef)" test -z "$fw_undef"
+	fw_wr=$("${prefix}objdump" -dr $O/gpufw.o | grep -c 'R_AARCH64_\(CALL\|JUMP\)26[[:space:]]*try_write32' || true)
+	chk "gpufw.o has exactly one try_write32 call site ($fw_wr)" test "$fw_wr" = 1
+fi
+if [ "$gpu_l2" = 1 ]; then
+	# the gs201 L2 writer: undefined symbols only the accessors/console/timer/gate helpers; exactly one try_write32 call, inside w32
+	l2_undef=$("$NM" -u $O/gpul2.o | awk '{print $2}' | grep -vx 'try_read32\|try_write32\|con_str\|touch_ticks\|counter_freq' || true)
+	chk "gpul2.o undefined symbols ($l2_undef)" test -z "$l2_undef"
+	l2_wr=$("${prefix}objdump" -dr $O/gpul2.o | grep -c 'R_AARCH64_\(CALL\|JUMP\)26[[:space:]]*try_write32' || true)
+	chk "gpul2.o has exactly one try_write32 call site ($l2_wr)" test "$l2_wr" = 1
 fi
 if [ "$gpu_clk" = 0 ]; then
 	chk "shipped acpm.o has no acpm_dvfs_reassert (no --gpu-clk)" sh -c '! nm $O/acpm.o | grep -q acpm_dvfs_reassert'

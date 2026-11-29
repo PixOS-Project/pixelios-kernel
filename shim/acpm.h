@@ -145,6 +145,8 @@ int acpm_describe(const struct acpm_cfg *c, struct acpm_chan *h);	/* reads only 
 int acpm_chan_id(const struct acpm_cfg *c, const struct acpm_chan *h, uint32_t idx, uint32_t *id);	/* after why == ACPM_W_NOCH: table[idx].id */
 int acpm_qword(const struct acpm_cfg *c, const struct acpm_chan *h, int rsp, uint32_t i, uint32_t *v);
 int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t);
+/* gs201: S2MPG12 PM STATUS1 (soc.json acpm.pwrkey) only, FUNC_READ; refuses without ACPM_PWRKEY_REG */
+int acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t);
 /* S2MPG11 register read (soc.json acpm.s2mpg11 only; refuses a register not listed there or an unknown config), for --gpu-rails */
 int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t);
 /* S2MPG10 register read of the four PCIe-PHY LDO control registers of soc.json wlan (s10_l16m..l19m_ctrl only), for --wlan-rails (docs/research/29); no PMIC write is expressible */
@@ -191,7 +193,13 @@ int acpm_dvfs_mif_top(const struct acpm_cfg *c, struct acpm_trace *t);
 int acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h);
 int acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace *t);
 #endif
-/* Images that contain code able to build a FREQ_REQ (acpm.c dvfs_set): the CPU, GPU or MIF client. */
-#if defined(TOUCH_DVFS_WRITE) || defined(GPU_CLK) || defined(MIF_CLK)
+/* Images that contain code able to build a FREQ_REQ (acpm.c dvfs_set): the CPU, GPU or MIF client, or the gs201 client (dvfs201.c). */
+#if defined(TOUCH_DVFS_WRITE) || defined(GPU_CLK) || defined(MIF_CLK) || defined(DVFS201_WRITE)
 #define ACPM_DVFS_WRITER 1
+#endif
+#ifdef DVFS201_WRITE
+/* build.sh DVFS201_REQ (gs201 only, shim/dvfs201.c): FREQ_REQ of ONE CPU-cluster or GPU (G3D / G3DL2) domain at an observed fvmap row at or below the soc.json
+ * ceiling, or MIF at its table top row only; INT and every other rate are refused before anything is sent (acpm_gpudom.h class 3, acpm.c dvfs_rate_ok). Pre-read first; a domain already at
+ * khz is ACPM_E_ON (nothing asked). */
+int acpm_dvfs_set201(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t);
 #endif

@@ -79,10 +79,11 @@ static uint64_t ticks(void)
 	return t;
 }
 
-static void zero(void *p, unsigned n)
+static void zero(void *p, uint32_t n)
 {
+	/* style-allow: assert small helper over a caller buffer */
 	volatile uint8_t *b = p;
-	for (unsigned i = 0; i < n; i++)
+	for (uint32_t i = 0; i < n; i++)
 		b[i] = 0;
 }
 
@@ -138,13 +139,16 @@ struct ufs_dma {
  * byte-granular Exynos layout (UFSHCD_QUIRK_PRDT_BYTE_GRAN).
  */
 static uint32_t upiu_submit(const struct ufs_dma *dma, enum upiu_type type, uint8_t lun,
-    const uint8_t *cdb, unsigned cdb_len, enum scsi_dir dir,
-    void *buf, uint32_t len, int dword_gran,
+    const uint8_t *cdb, uint32_t cdb_len, enum scsi_dir dir,
+    void *buf, uint32_t len, int32_t dword_gran,
     uint32_t *ocs_out, uint32_t *status_out, uint32_t *resp_type_out)
 {
+	/* style-allow: func-len one linear doorbell protocol, every write checked in order */
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
+	/* style-allow: func-len one linear doorbell protocol, every write checked in order */
 	/* Nexus type per slot (HCI_UTRL_NEXUS_TYPE=0xFFFFFFFE, as ABL left it): slot 0 carries
 	 * device-management UPIUs (NOP), slot 1 carries SCSI commands. Tag == slot. */
-	unsigned slot = type == UPIU_COMMAND ? 1 : 0;
+	uint32_t slot = type == UPIU_COMMAND ? 1 : 0;
 	uint32_t bit = 1u << slot;
 	struct utrd *utrd = &dma->utrl[slot];
 	struct ucd *u = dma->ucd;
@@ -162,10 +166,10 @@ static uint32_t upiu_submit(const struct ufs_dma *dma, enum upiu_type type, uint
 	u->cmd[13] = len >> 16;
 	u->cmd[14] = len >> 8;
 	u->cmd[15] = len;
-	for (unsigned i = 0; i < cdb_len; i++)
+	for (uint32_t i = 0; i < cdb_len; i++)
 		u->cmd[16 + i] = cdb[i];
 
-	unsigned nprd = (len + BLOCK - 1) / BLOCK;
+	uint32_t nprd = (len + BLOCK - 1) / BLOCK;
 	uintptr_t ucd_pa = (uintptr_t)u;
 	/* dw0: CT=1 (UFS storage), DD from dir (2 = device-to-host, 0 = no
 	 * data), I=1; NOP OUT and TEST UNIT READY are no-data commands. */
@@ -183,9 +187,9 @@ static uint32_t upiu_submit(const struct ufs_dma *dma, enum upiu_type type, uint
 			utrd->prdt = 1024u << 16 | 16 * nprd;
 	}
 	if (len) {
-		zero(buf, len);		/* a short DMA must not leave the previous block looking valid */
+		zero(buf, len);		/* a int16_t DMA must not leave the previous block looking valid */
 		/* HCI_*PRDT_ENTRY_SIZE=12: each PRD entry moves at most 4 KiB. */
-		for (unsigned i = 0, off = 0; off < len; i++, off += BLOCK) {
+		for (uint32_t i = 0, off = 0; off < len; i++, off += BLOCK) {
 			uintptr_t buf_pa = (uintptr_t)buf + off;
 			u->prdt[i].addr_lo = (uint32_t)buf_pa;
 			u->prdt[i].addr_hi = (uint32_t)(buf_pa >> 32);
@@ -199,8 +203,8 @@ static uint32_t upiu_submit(const struct ufs_dma *dma, enum upiu_type type, uint
 		uint8_t op = u->cmd[16];
 		uint8_t fl = u->cmd[1];
 		uint8_t ty = u->cmd[0];
-		int op_ok = op == 0x00 || op == 0x25 || op == 0x28;
-		int ok = (fl & 0x20) == 0 && ((utrd->dw0 >> 25) & 3u) != 1u &&
+		int32_t op_ok = op == 0x00 || op == 0x25 || op == 0x28;
+		int32_t ok = (fl & 0x20) == 0 && ((utrd->dw0 >> 25) & 3u) != 1u &&
 		    (ty == UPIU_NOP_OUT || (ty == UPIU_COMMAND && op_ok));
 		if (!ok)
 			return 5;		/* refused: never reaches the doorbell */
@@ -233,7 +237,7 @@ static uint32_t upiu_submit(const struct ufs_dma *dma, enum upiu_type type, uint
 	if (*ocs_out) {
 		con_hex2("UFS ocs err", "is=", ufs_rd(REG_IS), "hcs=", ufs_rd(REG_HCS));
 		con_hex2("UFS ocs err", "slot=", slot, "dbr=", ufs_rd(REG_UTRLDBR));
-		for (unsigned o = 0; o < 32; o += 8)
+		for (uint32_t o = 0; o < 32; o += 8)
 			con_hex2("UFS ocs resp", "", be32(u->resp + o), "", be32(u->resp + o + 4));
 		con_hex2("UFS ocs utrd", "dw0=", utrd->dw0, "dw2=", utrd->dw2);
 		return 2;
@@ -241,7 +245,7 @@ static uint32_t upiu_submit(const struct ufs_dma *dma, enum upiu_type type, uint
 	if (*resp_type_out != (type == UPIU_NOP_OUT ? UPIU_RESP_NOP_IN : UPIU_RESP_RESPONSE))
 		return 3;
 	if (type == UPIU_COMMAND && !*status_out && be32(u->resp + 12))
-		return 3;			/* short transfer: residual != 0 */
+		return 3;			/* int16_t transfer: residual != 0 */
 	return type == UPIU_COMMAND && *status_out ? 4 : 0;
 }
 
@@ -250,9 +254,10 @@ static uint32_t upiu_submit(const struct ufs_dma *dma, enum upiu_type type, uint
  * shim's own static buffers, with the build-time PRDT granularity.
  * Returns 0 on success, otherwise a code describing the failure stage.
  */
-static uint32_t scsi(uint8_t lun, const uint8_t *cdb, unsigned cdb_len, enum scsi_dir dir,
+static uint32_t scsi(uint8_t lun, const uint8_t *cdb, uint32_t cdb_len, enum scsi_dir dir,
     void *buf, uint32_t len, uint32_t *ocs_out, uint32_t *status_out)
 {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
 	static struct ufs_dma dma;
 	if (!dma.utrl)
 		dma = (struct ufs_dma){ utrl, &ucd, data, 0 };
@@ -268,9 +273,10 @@ static uint32_t read_blocks(uint32_t lba, uint32_t count, void *buf)
 	return scsi(0, cdb, sizeof(cdb), SCSI_DIR_READ, buf, count * BLOCK, &ocs, &st);
 }
 
-static uint32_t read_blocks_dma(const struct ufs_dma *dma, int dword_gran, uint8_t lun,
+static uint32_t read_blocks_dma(const struct ufs_dma *dma, int32_t dword_gran, uint8_t lun,
     uint32_t lba, uint32_t count, void *buf)
 {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
 	uint8_t cdb[10] = { 0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, count >> 8, count, 0 };
 	uint32_t ocs, st, rt;
 	return upiu_submit(dma, UPIU_COMMAND, lun, cdb, sizeof(cdb), SCSI_DIR_READ,
@@ -279,8 +285,9 @@ static uint32_t read_blocks_dma(const struct ufs_dma *dma, int dword_gran, uint8
 
 static uint64_t le64(const uint8_t *p)
 {
+	/* style-allow: assert reads a little-endian word from the caller's buffer */
 	uint64_t v = 0;
-	for (int i = 7; i >= 0; i--)
+	for (int32_t i = 7; i >= 0; i--)
 		v = v << 8 | p[i];
 	return v;
 }
@@ -301,6 +308,7 @@ static const char *fs_type(uint32_t lba)
 /* One line per GPT entry of at least 64 MiB: name, first LBA, size in MiB (4K blocks). */
 static void list_partitions(uint32_t entry_lba, uint32_t nent)
 {
+	/* style-allow: assert report only: prints the GPT entries it read */
 	static uint8_t ents[128 * 128] __attribute__((aligned(4096)));
 	uint32_t blocks = (nent * 128 + BLOCK - 1) / BLOCK;
 	for (uint32_t b = 0; b < blocks; b++) {
@@ -315,7 +323,7 @@ static void list_partitions(uint32_t entry_lba, uint32_t nent)
 		if (!first)
 			continue;
 		char name[17];
-		for (int c = 0; c < 16; c++) {
+		for (int32_t c = 0; c < 16; c++) {
 			uint8_t ch = e[56 + 2 * c];
 			name[c] = (ch >= 32 && ch < 127) ? ch : (ch ? '?' : 0);
 		}
@@ -331,6 +339,9 @@ static void list_partitions(uint32_t entry_lba, uint32_t nent)
 
 void test_ufs(void)
 {
+	/* style-allow: func-len one linear UFS test sequence */
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
+	/* style-allow: func-len one linear UFS test sequence */
 	con_str("UFS", "milestone 5 probe (read-only)");
 	uint32_t cap = ufs_rd(REG_CAP), hcs = ufs_rd(REG_HCS), hce = ufs_rd(REG_HCE);
 	con_hex2("UFS", "ver=", ufs_rd(REG_VER), "cap=", cap);
@@ -368,7 +379,7 @@ void test_ufs(void)
 	uint32_t ocs = 0, st = 0, rc;
 	static const uint8_t tur[6] = { 0x00 };
 	/* A first command may report a unit attention; retry a few times. */
-	for (int i = 0; i < 3; i++) {
+	for (int32_t i = 0; i < 3; i++) {
 		rc = scsi(0, tur, sizeof(tur), SCSI_DIR_NONE, 0, 0, &ocs, &st);
 		con_hex2("UFS TUR", "rc=", rc, "ocs/st=", ocs << 8 | st);
 		if (!rc)
@@ -390,7 +401,7 @@ void test_ufs(void)
 	con_hex2("UFS MBR", "sig=", data[510] | data[511] << 8, "type=", data[450]);
 	const uint8_t *gpt = data + BLOCK;
 	char sig[9];
-	for (int i = 0; i < 8; i++)
+	for (int32_t i = 0; i < 8; i++)
 		sig[i] = (gpt[i] >= 32 && gpt[i] < 127) ? gpt[i] : '.';
 	sig[8] = 0;
 	con_str("UFS GPT", sig);
@@ -426,18 +437,20 @@ struct ufs_attempt {
 	char label[10];		/* "UFS A1", composed at run time */
 };
 
-static unsigned uput_str(char *dst, unsigned cap, unsigned pos, const char *s)
+static uint32_t uput_str(char *dst, uint32_t cap, uint32_t pos, const char *s)
 {
+	/* style-allow: assert small text helper over a caller buffer */
 	while (*s && pos + 1 < cap)
 		dst[pos++] = *s++;
 	dst[pos] = 0;
 	return pos;
 }
 
-static unsigned uput_dec(char *dst, unsigned cap, unsigned pos, unsigned v)
+static uint32_t uput_dec(char *dst, uint32_t cap, uint32_t pos, uint32_t v)
 {
+	/* style-allow: assert small text helper over a caller buffer */
 	char tmp[10];
-	int n = 0;
+	int32_t n = 0;
 	do {
 		tmp[n++] = (char)('0' + v % 10);
 		v /= 10;
@@ -451,13 +464,15 @@ static unsigned uput_dec(char *dst, unsigned cap, unsigned pos, unsigned v)
 
 static void ufs_attempt_label(struct ufs_attempt *a)
 {
-	unsigned pos = uput_str(a->label, sizeof a->label, 0, "UFS ");
+	/* style-allow: assert report only: builds the attempt's label line */
+	uint32_t pos = uput_str(a->label, sizeof a->label, 0, "UFS ");
 	uput_str(a->label, sizeof a->label, pos, a->tag);
 }
 
 static void ufs_attempt_init(struct ufs_attempt *a, const char *tag, const char *desc,
-			     const struct ufs_dma *dma, int dword_gran)
+			     const struct ufs_dma *dma, int32_t dword_gran)
 {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
 	a->tag = tag;
 	a->desc = desc;
 	a->dma = *dma;
@@ -470,6 +485,7 @@ static void ufs_attempt_init(struct ufs_attempt *a, const char *tag, const char 
  * of the response UPIU, and the buffer addresses of this attempt. */
 static void ufs_dump_state(const char *label, const struct ufs_dma *dma)
 {
+	/* style-allow: assert report only: prints the doorbell/DMA state */
 	con_hex2(label, "is=", ufs_rd(REG_IS), "ie=", ufs_rd(REG_IE));
 	con_hex2(label, "hcs=", ufs_rd(REG_HCS), "dbr=", ufs_rd(REG_UTRLDBR));
 	con_hex2(label, "rsr=", ufs_rd(REG_UTRLRSR), "utrlba=", ufs_rd(REG_UTRLBA));
@@ -482,7 +498,7 @@ static void ufs_dump_state(const char *label, const struct ufs_dma *dma)
 	con_hex2(label, "dw4=", t->ucdba, "dw5=", t->ucdbau);
 	con_hex2(label, "dw6=", t->resp, "dw7=", t->prdt);
 	con_hex2(label, "ocs=", t->dw2 & 0xff, "respt=", dma->ucd->resp[0]);
-	for (unsigned off = 0; off < 32; off += 8)
+	for (uint32_t off = 0; off < 32; off += 8)
 		con_hex2(label, "", be32(dma->ucd->resp + off), "", be32(dma->ucd->resp + off + 4));
 	con_hex2(label, "utrl lo=", (uint32_t)(uintptr_t)dma->utrl, "hi=",
 		 (uint32_t)((uintptr_t)dma->utrl >> 32));
@@ -493,8 +509,9 @@ static void ufs_dump_state(const char *label, const struct ufs_dma *dma)
 }
 
 /* Clear slots 0 and 1 (UTRLCLR, write 1 on gs101) and verify UTRLDBR==0. */
-static int ufs_slot_clear(const char *label)
+static int32_t ufs_slot_clear(const char *label)
 {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
 	ufs_wr(REG_UTRLCLR, 3);
 	uint64_t start = ticks();
 	/* bounded: ticks() - start > counter_freq() (1 s) returns 0 below */
@@ -510,8 +527,9 @@ static int ufs_slot_clear(const char *label)
 /* Stop the list, point it at this attempt's UTRL, restart, verify the
  * base was accepted, clear any doorbell bits that appeared, and clear
  * pending IS bits. Never ring a doorbell onto a list that is not ours. */
-static int ufs_takeover_list(const struct ufs_dma *dma, const char *label)
+static int32_t ufs_takeover_list(const struct ufs_dma *dma, const char *label)
 {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
 	ufs_wr(REG_UTRLRSR, 0);
 	uintptr_t list = (uintptr_t)dma->utrl;
 	ufs_wr(REG_UTRLBA, (uint32_t)list);
@@ -546,8 +564,9 @@ static int ufs_takeover_list(const struct ufs_dma *dma, const char *label)
 /* One labeled attempt: NOP OUT, then TEST UNIT READY (unit-attention
  * retries), then READ CAPACITY(10) on LUN 0. Returns 1 only if a command
  * completed (device path alive); every timeout dumps the host state. */
-static int ufs_run_attempt(struct ufs_attempt *a)
+static int32_t ufs_run_attempt(struct ufs_attempt *a)
 {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
 	ufs_attempt_label(a);
 	con_str("UFS TRY", a->desc);
 	if (!ufs_takeover_list(&a->dma, a->label))
@@ -562,7 +581,7 @@ static int ufs_run_attempt(struct ufs_attempt *a)
 		return 0;
 	}
 	static const uint8_t tur[6] = { 0x00 };	/* TEST UNIT READY */
-	for (int i = 0; i < 3; i++) {
+	for (int32_t i = 0; i < 3; i++) {
 		rc = upiu_submit(&a->dma, UPIU_COMMAND, 0, tur, sizeof tur, SCSI_DIR_NONE, 0, 0,
 				 a->dword_gran, &ocs, &st, &rt);
 		con_hex2(a->label, "tur rc=", rc, "ocs/st=", ocs << 8 | st);
@@ -608,8 +627,9 @@ static int udump_win_gran;
 static uint64_t udump_gpt_first, udump_gpt_last;
 static int udump_gpt_found;
 
-int ufs_userdata_found(uint64_t *first, uint64_t *last)
+int32_t ufs_userdata_found(uint64_t *first, uint64_t *last)
 {
+	/* style-allow: assert reports the GPT result through its out pointers */
 	if (!udump_gpt_found || !first || !last)
 		return 0;
 	*first = udump_gpt_first;
@@ -635,6 +655,7 @@ uint32_t ufs_read_userdata(uint64_t lba, uint32_t nblocks, void *buf)
 #endif
 static void userdata_crc(struct ufs_attempt *a, uint64_t first, uint64_t last)
 {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
 	if (first + UDUMP_BLOCKS - 1 > last) {
 		con_str("UDUMP", "range too small");
 		return;
@@ -647,9 +668,9 @@ static void userdata_crc(struct ufs_attempt *a, uint64_t first, uint64_t last)
 				con_hex("UDUMP read failed at blk", b);
 				return;
 			}
-			for (unsigned i = 0; i < 2 * BLOCK; i++) {
+			for (uint32_t i = 0; i < 2 * BLOCK; i++) {
 				crc ^= a->dma.data[i];
-				for (int k = 0; k < 8; k++)
+				for (int32_t k = 0; k < 8; k++)
 					crc = crc >> 1 ^ (0xEDB88320u & -(crc & 1));
 			}
 		}
@@ -659,6 +680,9 @@ static void userdata_crc(struct ufs_attempt *a, uint64_t first, uint64_t last)
 
 static void ufs_full_sequence(struct ufs_attempt *a)
 {
+	/* style-allow: func-len one linear attempt sequence */
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
+	/* style-allow: func-len one linear attempt sequence */
 	con_str("UFS WIN", a->desc);
 	con_hex2("WIN bufs", "utrl lo=", (uint32_t)(uintptr_t)a->dma.utrl, "hi=",
 		 (uint32_t)((uintptr_t)a->dma.utrl >> 32));
@@ -668,7 +692,8 @@ static void ufs_full_sequence(struct ufs_attempt *a)
 	static const uint8_t cap10[10] = { 0x25 };
 	for (uint8_t lun = 0; lun < 4; lun++) {
 		uint32_t rc = 4;
-		for (int try = 0; try < 3 && rc == 4; try++)	/* first command per LU: UNIT ATTENTION */
+		/* first command per LU: UNIT ATTENTION */
+		for (int32_t try = 0; try < 3 && rc == 4; try++)
 			rc = upiu_submit(&a->dma, UPIU_COMMAND, lun, cap10, sizeof cap10,
 					 SCSI_DIR_READ, a->dma.data, 8, a->dword_gran, &ocs, &st, &rt);
 		con_hex2("UFS LUN", "id=", lun, "rc=", rc);
@@ -697,7 +722,7 @@ static void ufs_full_sequence(struct ufs_attempt *a)
 	con_hex2("UFS blk0+512", "w0=", be32(d + 512), "w1=", be32(d + 516));
 	con_hex2("UFS blk0+446", "w0=", be32(d + 446), "w1=", be32(d + 450));
 	char sig[9];
-	for (int i = 0; i < 8; i++)
+	for (int32_t i = 0; i < 8; i++)
 		sig[i] = (gpt[i] >= 32 && gpt[i] < 127) ? gpt[i] : '.';
 	sig[8] = 0;
 	con_str("UFS GPT", sig);
@@ -708,7 +733,8 @@ static void ufs_full_sequence(struct ufs_attempt *a)
 		return;
 	uint32_t blocks = (nent * 128 + BLOCK - 1) / BLOCK;
 	for (uint32_t b = 0; b < blocks; b++) {
-		if (read_blocks_dma(&a->dma, a->dword_gran, 0, elba + b, 1, a->dma.entries + (uintptr_t)b * BLOCK) == 1) {
+		if (read_blocks_dma(&a->dma, a->dword_gran, 0, elba + b, 1, a->dma.entries + (
+			uintptr_t)b * BLOCK) == 1) {
 			ufs_dump_state(a->label, &a->dma);
 			ufs_slot_clear(a->label);
 			return;
@@ -721,7 +747,7 @@ static void ufs_full_sequence(struct ufs_attempt *a)
 		if (!first)
 			continue;
 		char name[17];
-		for (int c = 0; c < 16; c++) {
+		for (int32_t c = 0; c < 16; c++) {
 			uint8_t ch = e[56 + 2 * c];
 			name[c] = ch >= 32 && ch < 127 ? ch : (ch ? '?' : 0);
 		}
@@ -731,7 +757,7 @@ static void ufs_full_sequence(struct ufs_attempt *a)
 			ud_first = first;
 			ud_last = last;
 		}
-		unsigned nl = 0;
+		uint32_t nl = 0;
 		while (nl < 16 && name[nl])
 			nl++;
 		/* Long names get their own line so the LBA pair stays on one
@@ -760,9 +786,11 @@ static void ufs_full_sequence(struct ufs_attempt *a)
 
 /* ---- placement analysis against the live FDT memory map ---- */
 
-static int range_in_bank(uint64_t addr, uint64_t size, const struct fdt_memmap *mm, unsigned *bank_out)
+static int32_t range_in_bank(uint64_t addr, uint64_t size, const struct fdt_memmap *mm,
+	uint32_t *bank_out)
 {
-	for (unsigned i = 0; i < mm->n_banks; i++) {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
+	for (uint32_t i = 0; i < mm->n_banks; i++) {
 		uint64_t b = mm->banks[i].base, e = b + mm->banks[i].size;
 		if (e >= b && addr >= b && addr + size <= e && addr + size >= addr) {
 			if (bank_out)
@@ -773,9 +801,11 @@ static int range_in_bank(uint64_t addr, uint64_t size, const struct fdt_memmap *
 	return 0;
 }
 
-static int reserved_hit(uint64_t addr, uint64_t size, const struct fdt_memmap *mm, unsigned *idx_out)
+static int32_t reserved_hit(uint64_t addr, uint64_t size, const struct fdt_memmap *mm,
+	uint32_t *idx_out)
 {
-	for (unsigned i = 0; i < mm->n_reserved; i++) {
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
+	for (uint32_t i = 0; i < mm->n_reserved; i++) {
 		uint64_t b = mm->reserved[i].base, e = b + mm->reserved[i].size;
 		if (e > b && addr < e && b < addr + size) {
 			if (idx_out)
@@ -789,8 +819,9 @@ static int reserved_hit(uint64_t addr, uint64_t size, const struct fdt_memmap *m
 static void report_placement(const char *what, uint64_t addr, uint64_t size,
 			     const struct fdt_memmap *mm)
 {
+	/* style-allow: assert report only: prints a range decision */
 	char flg[48];
-	unsigned pos = 0, bank = 0, ridx = 0;
+	uint32_t pos = 0, bank = 0, ridx = 0;
 	pos = uput_str(flg, sizeof flg, pos, "bank ");
 	if (range_in_bank(addr, size, mm, &bank))
 		pos = uput_dec(flg, sizeof flg, pos, bank);
@@ -813,6 +844,9 @@ static void report_placement(const char *what, uint64_t addr, uint64_t size,
 
 void test_ufs_bluejay(uintptr_t dtb)
 {
+	/* style-allow: func-len one linear bluejay sequence */
+	/* style-allow: assert read-only UFS path: a bad reply is reported, never retried */
+	/* style-allow: func-len one linear bluejay sequence */
 	con_str("UFS", "GS101 read-only probe v2");
 	con_str("UFS note", "timeout dumps IS/UTRD/UPIU");
 	uint32_t cap = ufs_rd(REG_CAP), hcs = ufs_rd(REG_HCS), hce = ufs_rd(REG_HCE);
@@ -844,13 +878,14 @@ void test_ufs_bluejay(uintptr_t dtb)
 	}
 
 		struct fdt_memmap mm;
-	int have_map = fdt_collect_memmap(dtb, &mm);
+	int32_t have_map = fdt_collect_memmap(dtb, &mm);
 	if (!have_map)
 		con_str("UFS MAP", "malformed: no placement checks");
 	else
 		con_hex2("UFS MAP", "banks=", mm.n_banks, "rsv=", mm.n_reserved);
 
-	/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _stack_top = shim.ld:15, _end = shim.ld:19; names fixed by start.S/shim.ld/build.sh. */
+	/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _stack_top =
+	 * shim.ld:15, _end = shim.ld:19; names fixed by start.S/shim.ld/build.sh. */
 	extern char _head[], _end[], _stack_top[]; // NOLINT(bugprone-reserved-identifier)
 	uintptr_t sp = (uintptr_t)&cap;	/* somewhere inside the primary stack */
 	report_placement("IMG", (uintptr_t)_head, (uintptr_t)_end - (uintptr_t)_head, &mm);
@@ -874,10 +909,10 @@ void test_ufs_bluejay(uintptr_t dtb)
 	own_dma.entries = (uint8_t *)(uintptr_t)(UFS_DMA_HI_BASE + 0x10000);
 #endif
 	struct ufs_attempt attempts[1];
-	unsigned n = 0;
+	uint32_t n = 0;
 	/* The only layout that works on hardware: our own buffers, byte-granular PRDT. */
 	ufs_attempt_init(&attempts[n++], "A1", "A1 byte-gran own/v1", &own_dma, 0);
-	for (unsigned i = 0; i < n; i++) {
+	for (uint32_t i = 0; i < n; i++) {
 		if (ufs_run_attempt(&attempts[i])) {
 			ufs_full_sequence(&attempts[i]);
 			return;

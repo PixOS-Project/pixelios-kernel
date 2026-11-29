@@ -1,8 +1,10 @@
 /*
  * wlanlink.c - the table-driven BCM4389 + PCIe1 power-up interpreter (W3a), see wlanlink.h. Freestanding, no static state (the table is const).
  *
- * Every value it uses comes from out/wlan_seq.h = soc/google/gs101/wlan_seq.json (tools/gen_wlan_seq.py, cites per row in the JSON). This file adds an INDEPENDENT allowlist (w32_allowed: blocks, offsets,
- * pin masks), so a corrupted table or index cannot write anywhere else, and the runtime rules:
+ * Every value it uses comes from out/wlan_seq.h = soc/<vendor>/<soc>/wlan_seq.json (gs101; gs201 =
+ * cheetah, S00 to S27 only) (tools/gen_wlan_seq.py [--soc gs201], cites per row in the JSON).
+ * This file adds an INDEPENDENT allowlist (w32_allowed: blocks, offsets, pin masks), so a corrupted
+ * table or index cannot write anywhere else, and the runtime rules:
  *  - a block (PMA, PCS, ELBI, IA, DBI, ATU, CFG) is touched only after its probe row (a fault-guarded READ) succeeded in this run (docs/research/29 section 14: first unreadable => stop);
  *  - rows are executed in table order, the run stops at the first failing row, the teardown always runs for the steps that were started;
  *  - delays are bounded (<= 250 ms), polls are bounded by count AND by the counter.
@@ -15,8 +17,22 @@
 #include "wlansmc.h"
 #include "wlanlink.h"
 
-#if SOC_GS101 && defined(WLAN_LINK_RUN) && defined(WLAN_GPP14) && defined(WLAN_GPH2) && defined(WLAN_PMA) && defined(WLAN_PCS) && defined(WLAN_ELBI) && defined(WLAN_IA) && defined(WLAN_DBI) && defined(WLAN_ATU) && defined(WLAN_CFG) && defined(WLAN_MEM) && \
-	defined(WLAN_PMU_ALIVE) && defined(WLAN_GPP14_EN_PIN) && defined(WLAN_GPH2_PERST_PIN)
+/* Where WLAN_EN lives (generated board_config.h, soc.json "wlan"): gs101 has its own bank gpp14
+ * (WLAN_GPP14 / WLAN_GPP14_EN_PIN); gs201 has WLAN_EN in the PERST bank gph2 (WLAN_GPH2_EN_PIN = 4:
+ * pcie,wlan-gpio = <&gph2 4 0x1>, gs201-common.dtsi:375), so its WLAN_EN rows are GPH2 rows and the
+ * GPH2 pin set of the allowlist grows by that one pin. */
+#if defined(WLAN_GPP14) && defined(WLAN_GPP14_EN_PIN) && !defined(WLAN_GPH2_EN_PIN)
+#define WLAN_EN_OWN_BANK	1
+#define WLAN_GPH2_EN_PINS	0u
+#elif !defined(WLAN_GPP14) && !defined(WLAN_GPP14_EN_PIN) && defined(WLAN_GPH2_EN_PIN)
+#define WLAN_EN_OWN_BANK	0
+#define WLAN_GPH2_EN_PINS	(1u << (unsigned)WLAN_GPH2_EN_PIN)
+#endif
+
+#if (SOC_GS101 || SOC_GS201) && defined(WLAN_LINK_RUN) && defined(WLAN_EN_OWN_BANK) && \
+	defined(WLAN_GPH2) && defined(WLAN_PMA) && defined(WLAN_PCS) && defined(WLAN_ELBI) && \
+	defined(WLAN_IA) && defined(WLAN_DBI) && defined(WLAN_ATU) && defined(WLAN_CFG) && \
+	defined(WLAN_MEM) && defined(WLAN_PMU_ALIVE) && defined(WLAN_GPH2_PERST_PIN)
 
 #include "wlan_seq.h"
 
@@ -36,8 +52,15 @@ _Static_assert(WLAN_LINK_N <= WLAN_SEQ_LAST, "--wlan-link=N: N beyond the last s
 #define ST_TIMEOUT	1
 #define ST_FAULT	2
 #define ST_REFUSED	3
-#define SRP_UP		(1u << 30)	/* kept in `probed` too: set by the S34 powerctl log row (a & 16) when ExtPwrStatus bit 17 and PowerOnRequest bit 9 are both set (observed run w3a-n34: 0x00030300); the SRPWR request row (a & 32) is then skipped, no write */
-#define BANK_ROM	(1u << 29)	/* kept in `probed` too: set by the S35 coreinfo log row (a & 64) when it is not a dead read and shows ROM banks (DHD rev < 12 mask 0x3E0; observed run w3a-n35: 0x00000115); the bankidx write and its read-back wait (MEM 0x10) are then skipped, no write: memw_ok refuses bankidx with nrb != 0 anyway and S36 does not need a bank */
+/* kept in `probed` too: set by the S34 powerctl log row (a & 16) when ExtPwrStatus bit 17 and
+ * PowerOnRequest bit 9 are both set (observed run w3a-n34: 0x00030300); the SRPWR request row (a
+ * & 32) is then skipped, no write */
+#define SRP_UP		(1u << 30)
+/* kept in `probed` too: set by the S35 coreinfo log row (a & 64) when it is not a dead read and
+ * shows ROM banks (DHD rev < 12 mask 0x3E0; observed run w3a-n35: 0x00000115); the bankidx write
+ * and its read-back wait (MEM 0x10) are then skipped, no write: memw_ok refuses bankidx with nrb
+ * != 0 anyway and S36 does not need a bank */
+#define BANK_ROM	(1u << 29)
 #define EOT_SEEN	(1u << 31)	/* kept in the run's `probed` word (bits 0..7 are block probes): set when an EROM dump row read the EOT dword 0xF */
 
 __attribute__((noipa)) static unsigned put_txt(char *dst, unsigned cap, unsigned pos, const char *s)
@@ -73,19 +96,26 @@ __attribute__((noipa)) static unsigned put_hex(char *dst, unsigned cap, unsigned
 	return pos;
 }
 
-static void emit(char *buf, unsigned pos)
+static void emit(char *buf, uint32_t pos)
 {
+	/* style-allow: assert body pinned by the boot-safety audit */
 	if (pos >= RAMLOG_LINE_MAX)
 		pos = RAMLOG_LINE_MAX - 1;
 	buf[pos] = 0;
 	con_str("WLAN", buf);
+#ifdef WLAN_LINK_SLOWLOG
+	/* diagnostic: let the USB console drain before the next bus access */
+	wait_ticks(counter_freq() / 5);
+#endif
 }
 
 /* "LINK <pfx><nn> <what>" with an optional "row=<i>" and "rd=0x.." tail */
-static void step_line(char pfx, unsigned n, const char *what, int have_row, unsigned row, int have_rd, uint32_t rd, int have_rows, unsigned rows)
+static void step_line(char pfx, uint32_t n, const char *what, int32_t have_row, uint32_t row,
+	int32_t have_rd, uint32_t rd, int32_t have_rows, uint32_t rows)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p = put_txt(line, sizeof(line), 0, "LINK ");
+	uint32_t p = put_txt(line, sizeof(line), 0, "LINK ");
 
 	line[p++] = pfx;
 	p = put_dec(line, sizeof(line), p, n / 10u);
@@ -109,8 +139,9 @@ static void step_line(char pfx, unsigned n, const char *what, int have_row, unsi
 	emit(line, p);
 }
 
-static const char *st_name(int st)
+static const char *st_name(int32_t st)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	if (st == ST_OK)
 		return "ok";
 	if (st == ST_TIMEOUT)
@@ -121,8 +152,9 @@ static const char *st_name(int st)
 }
 
 /* ---- the table ---- */
-static int get_row(unsigned idx, int tear, struct wlan_row *o)
+static int32_t get_row(uint32_t idx, int32_t tear, struct wlan_row *o)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	if (tear ? idx >= WLAN_SEQ_NTEAR : idx >= WLAN_SEQ_NROWS)
 		return 0;
 	o->step = tear ? wlan_tear[idx].step : wlan_rows[idx].step;
@@ -137,10 +169,13 @@ static int get_row(unsigned idx, int tear, struct wlan_row *o)
 }
 
 /* ---- blocks ---- */
-static uintptr_t base_of(unsigned blk)
+static uintptr_t base_of(uint32_t blk)
 {
+	/* style-allow: assert body pinned by the boot-safety audit */
+#if WLAN_EN_OWN_BANK
 	if (blk == WLB_GPP14)
 		return WLAN_GPP14;
+#endif
 	if (blk == WLB_GPH2)
 		return WLAN_GPH2;
 	if (blk == WLB_PMA)
@@ -164,8 +199,9 @@ static uintptr_t base_of(unsigned blk)
 	return 0;
 }
 
-static uint32_t size_of(unsigned blk)
+static uint32_t size_of(uint32_t blk)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	if (blk == WLB_GPP14 || blk == WLB_GPH2)
 		return 0x18u;
 	if (blk == WLB_PMA || blk == WLB_ELBI || blk == WLB_CFG)
@@ -178,13 +214,15 @@ static uint32_t size_of(unsigned blk)
 }
 
 /* the blocks that may only be touched after their probe read worked */
-static unsigned need_probe(unsigned blk)
+static uint32_t need_probe(uint32_t blk)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	return (blk == WLB_PMA || blk == WLB_PCS || blk == WLB_ELBI || blk == WLB_IA || blk == WLB_DBI || blk == WLB_ATU || blk == WLB_CFG || blk == WLB_MEM) ? 1u << blk : 0u;
 }
 
-static uintptr_t pa_of(unsigned blk, uint32_t off)
+static uintptr_t pa_of(uint32_t blk, uint32_t off)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	uintptr_t b = base_of(blk);
 
 	if (!b || (off & 3u) || off >= size_of(blk))
@@ -271,8 +309,9 @@ __attribute__((noipa)) static int r32(unsigned blk, uint32_t off, uint32_t *v)
 }
 
 /* review 10 M1: config space is 4 KiB; w32 refuses an offset above it BEFORE its old-value read. BAR0 (MEM) is written only from S34 (research 40) and only through memw_ok: w32 never reads a MEM old value with try_read32 (r32 guards it) */
-static int w32_blk_ok(unsigned blk, uint32_t off)
+static int32_t w32_blk_ok(uint32_t blk, uint32_t off)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	return !(blk == WLB_CFG && off >= 0x1000u);
 }
 
@@ -295,8 +334,9 @@ static uint32_t gpio_field_mask(uint32_t off, unsigned pins)
 	return m;
 }
 
-static int elbi_ok(uint32_t off)
+static int32_t elbi_ok(uint32_t off)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	return off == 0x054u || off == 0x080u || off == 0x388u || off == 0x3a0u || off == 0x3a4u || off == 0x3a8u || off == 0x3bcu || off == 0x474u || off == 0x1078u ||
 	       off == 0x1400u || off == 0x1404u || off == 0x1408u;
 }
@@ -312,8 +352,9 @@ struct w32_ctx {
 
 /* ATU outbound regions (rc.h:286-300): region 0 = the seven registers of S26 (research 31 s.2.2; reset values observed in run w3a-n25), region 1 (S29, research 36 s.2) = exactly 0x204/0x208/0x210/0x214
  * with the S29 values or the reset values; the region 1 ENABLE only once base, limit and target hold the S29 values; never 0x200/0x20C/0x218, never above 0x218; a full-word write only */
-static int atu_ok(uint32_t off, uint32_t v, int r1ok)
+static int32_t atu_ok(uint32_t off, uint32_t v, int32_t r1ok)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	return (off == 0x000u && (v == 0x4u || v == 0u)) || (off == 0x004u && (v == 0x80000000u || v == 0u)) || (off == 0x008u && (v == (uint32_t)WLAN_CFG || v == 0u)) ||
 	       (off == 0x00cu && v == 0u) || (off == 0x010u && (v == (uint32_t)WLAN_CFG + 0x1fffu || v == 0xfffu)) || (off == 0x014u && (v == 0x01000000u || v == 0u)) || (off == 0x018u && v == 0u) ||
 	       (off == 0x204u && (v == 0u || (v == 0x80000000u && r1ok))) || (off == 0x208u && (v == 0x60000000u || v == 0u)) || (off == 0x210u && (v == 0x6000FFFFu || v == 0xfffu)) || (off == 0x214u && (v == 0x60000000u || v == 0u));
@@ -352,14 +393,22 @@ static int cfg_ok(uint32_t off, uint32_t old, uint32_t v, const struct w32_ctx *
 }
 
 /* v may differ from old only inside mask; pa must be inside one of the writable windows, with the per-block rules. c = the live state (ctx_read). */
-static int w32_allowed(uintptr_t pa, uint32_t mask, uint32_t old, uint32_t v, const struct w32_ctx *c)
+static int32_t w32_allowed(uintptr_t pa, uint32_t mask, uint32_t old, uint32_t v,
+	const struct w32_ctx *c)
 {
+	/* style-allow: assert body pinned by the boot-safety audit */
 	if (((old ^ v) & ~mask) != 0u)
 		return 0;
+#if WLAN_EN_OWN_BANK
 	if (pa >= WLAN_GPP14 && pa < WLAN_GPP14 + 0x18u)
-		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPP14), 1u << (unsigned)WLAN_GPP14_EN_PIN)) == 0u && mask != 0u;
+		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPP14),
+			1u << (uint32_t)WLAN_GPP14_EN_PIN)) == 0u && mask != 0u;
+#endif
+	/* PERST, CLKREQ (pin 1) and, on gs201 only, WLAN_EN (WLAN_GPH2_EN_PINS; 0 on gs101) */
 	if (pa >= WLAN_GPH2 && pa < WLAN_GPH2 + 0x18u)
-		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPH2), (1u << (unsigned)WLAN_GPH2_PERST_PIN) | 2u)) == 0u && mask != 0u;
+		return (mask & ~gpio_field_mask((uint32_t)(pa - WLAN_GPH2),
+			(1u << (uint32_t)WLAN_GPH2_PERST_PIN) | 2u | WLAN_GPH2_EN_PINS)) == 0u &&
+			mask != 0u;
 	if (pa >= WLAN_PMA && pa < WLAN_PMA + 0x2000u)
 		return !(pa & 3u);
 	if (pa >= WLAN_PCS && pa < WLAN_PCS + 0x1000u)
@@ -474,6 +523,9 @@ static int poll_row(const struct wlan_row *r, uint32_t *rd)
 /* one row; *probed is the set of blocks whose probe worked */
 static int run_row(unsigned idx, int tear, unsigned *probed, uint32_t *rd)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	struct wlan_row r;
 	uint32_t v = 0;
 	int e, st;
@@ -502,7 +554,8 @@ static int run_row(unsigned idx, int tear, unsigned *probed, uint32_t *rd)
 			else if (r.a & 8u)
 				return ST_REFUSED;
 		}
-		if ((r.a & 16u) && v != 0xFFFFFFFFu && (v & 0x20200u) == 0x20200u)	/* SRPWR domain 1 already requested and up: not a dead read (all ones) */
+		/* SRPWR domain 1 already requested and up: not a dead read (all ones) */
+		if ((r.a & 16u) && v != 0xFFFFFFFFu && (v & 0x20200u) == 0x20200u)
 			*probed |= SRP_UP;
 		if ((r.a & 64u) && v != 0xFFFFFFFFu && (v & 0x3E0u) != 0u)
 			*probed |= BANK_ROM;
@@ -533,12 +586,22 @@ static int run_row(unsigned idx, int tear, unsigned *probed, uint32_t *rd)
 	return ST_OK;
 }
 
-/* wlan_link_hold(): the hand-over flavor (--wlan-hold). Same chain, same interpreter; ONLY when it ran every step 0..N ok AND N is the S30 step ("the first BAR0 read" in the table's steps: link up, ATU regions 0/1, BAR0/BAR2, Command MEM, cfg 0x80 = 0x18000000) the teardown is skipped and the link is left up for XNU. WLAN_HOLD_STEP is the only typed step number: wlan_seq.json has no named-step constant (checked: out/wlan_seq.h carries only SHA256/NROWS/NTEAR/LAST/DEFAULT_N); the audit pins the step text of 30. Any failure runs the normal teardown. */
+/* wlan_link_hold(): the hand-over flavor (--wlan-hold). Same chain, same interpreter; ONLY when
+ * it ran every step 0..N ok AND N is the S30 step ("the first BAR0 read" in the table's steps:
+ * link up, ATU regions 0/1, BAR0/BAR2, Command MEM, cfg 0x80 = 0x18000000) the teardown is
+ * skipped and the link is left up for XNU. WLAN_HOLD_STEP is the only typed step number:
+ * wlan_seq.json has no named-step constant (checked: out/wlan_seq.h carries only
+ * SHA256/NROWS/NTEAR/LAST/DEFAULT_N); the audit pins the step text of 30. Any failure runs the
+ * normal teardown. */
 #define WLAN_HOLD_STEP	30u
 
-/* the teardown rows of the steps 0..hi, in the table order; returns the number of failed rows. Shared by link_run and wlan_link_release: no row is written that the table does not carry. */
+/* the teardown rows of the steps 0..hi, in the table order; returns the number of failed rows.
+ * Shared by link_run and wlan_link_release: no row is written that the table does not carry. */
 static int link_teardown(unsigned hi, unsigned *probed, uint32_t *rd)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	struct wlan_row r;
 	unsigned i;
 	int st, tear_bad = 0;
@@ -547,7 +610,9 @@ static int link_teardown(unsigned hi, unsigned *probed, uint32_t *rd)
 		if (!get_row(i, 1, &r) || r.step > hi)
 			continue;
 		if (need_probe(r.blk) & ~*probed)
-			continue;		/* a block that was never probed was never written (writes need the probe): nothing to undo there */
+			/* a block that was never probed was never written (writes need the probe): nothing
+			 * to undo there */
+			continue;
 		st = run_row(i, 1, probed, rd);
 		if (st != ST_OK) {
 			tear_bad++;
@@ -559,6 +624,10 @@ static int link_teardown(unsigned hi, unsigned *probed, uint32_t *rd)
 
 static int link_run(int hold, struct wlan_hold *h)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
+	/* style-allow: func-len one linear step loop, the hold/teardown order is audited */
 	char line[RAMLOG_LINE_MAX];
 	unsigned probed = 0, hi = 0, started = 0, bad_row = 0, fail_step = 0, nrows = 0, s, i, p;
 	uint32_t rd = 0;
@@ -600,11 +669,14 @@ static int link_run(int hold, struct wlan_hold *h)
 			if ((probed & EOT_SEEN) && r.kind == WLK_READ_ONLY && (r.a & 4u))
 				continue;		/* after the EOT no further EROM dword is read (reads past it hanging the phone is a GUESS and unlikely: run w3a-n32 was most likely the host --timeout 600 expiring, last usb line at fboot+596 s; review 14 H1) */
 			if ((probed & SRP_UP) && r.kind == WLK_MMIO_RMW && (r.a & 32u)) {
-				step_line('S', s, "skip: SRPWR request, domain 1 already up (no write)", 1, i, 1, rd, 0, 0);
+				step_line('S', s, "skip: SRPWR request, domain 1 already up (no write)", 1, i, 1,
+					rd, 0, 0);
 				continue;
 			}
-			if ((probed & BANK_ROM) && r.blk == WLB_MEM && r.off == 0x10u && (r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)) {
-				step_line('S', s, "skip: bankidx select, SYS_MEM has ROM banks (no write)", 1, i, 1, rd, 0, 0);
+			if ((probed & BANK_ROM) && r.blk == WLB_MEM && r.off == 0x10u && (
+				r.kind == WLK_MMIO_WRITE || r.kind == WLK_WAIT_EQ)) {
+				step_line('S', s, "skip: bankidx select, SYS_MEM has ROM banks (no write)", 1, i,
+					1, rd, 0, 0);
 				continue;
 			}
 			st = run_row(i, 0, &probed, &rd);
@@ -622,13 +694,18 @@ static int link_run(int hold, struct wlan_hold *h)
 			step_line('S', s, st_name(stopped), 1, bad_row, 1, rd, 0, 0);
 		pstore_save();
 	}
-	/* the teardown, always, for the steps that were started; best effort, loud. Only a hold run that completed S30 skips it (held). */
+	/* the teardown, always, for the steps that were started; best effort, loud. Only a hold run
+	 * that completed S30 skips it (held). */
 	held = hold && WLAN_LINK_N == WLAN_HOLD_STEP && stopped == ST_OK && hi == WLAN_HOLD_STEP;
 	if (held)
-		started = 0;		/* the ONLY way the loop below does nothing: every step 0..S30 ran ok and the caller is wlan_link_hold */
+		/* the ONLY way the loop below does nothing: every step 0..S30 ran ok and the caller is
+		 * wlan_link_hold */
+		started = 0;
 	if (started)
 		tear_bad = link_teardown(hi, &probed, &rd);
-	if (h) {		/* only a hold run that skipped the teardown leaves something to release; every hold run supersedes the previous state */
+	/* only a hold run that skipped the teardown leaves something to release; every hold run
+	 * supersedes the previous state */
+	if (h) {
 		h->on = held;
 		h->hi = hi;
 		h->probed = probed;
@@ -645,7 +722,8 @@ static int link_run(int hold, struct wlan_hold *h)
 		p = put_txt(line, sizeof(line), p, " row=");
 		p = put_dec(line, sizeof(line), p, bad_row);
 	}
-	p = put_txt(line, sizeof(line), p, held ? " restore=held" : tear_bad ? " restore=FAILED" : " restore=ok");
+	p = put_txt(line, sizeof(line), p,
+		held ? " restore=held" : tear_bad ? " restore=FAILED" : " restore=ok");
 	emit(line, p);
 	if (tear_bad)
 		con_str("WLAN", "LINK !!! RESTORE FAILED: module/PHY may be LEFT on; see the T lines, reset the phone");
@@ -653,13 +731,17 @@ static int link_run(int hold, struct wlan_hold *h)
 	return (stopped == ST_OK && !tear_bad) ? 0 : 1;
 }
 
-int wlan_link_run(void)
+int32_t wlan_link_run(void)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	return link_run(0, 0);
 }
 
 int wlan_link_hold(struct wlan_hold *h)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	if (WLAN_LINK_N != WLAN_HOLD_STEP) {
 		con_str("WLAN", "LINK hold refused: N is not the S30 step, nothing written");
 		return 2;
@@ -667,9 +749,14 @@ int wlan_link_hold(struct wlan_hold *h)
 	return link_run(1, h);
 }
 
-/* wlan_link_release(): the teardown of a held link (XNU is not coming). Nothing held: returns 2, writes nothing. Else the same T rows as a failed run, then `LINK release restore=ok|FAILED`; returns 0 / 1. */
+/* wlan_link_release(): the teardown of a held link (XNU is not coming). Nothing held: returns 2,
+ * writes nothing. Else the same T rows as a failed run, then `LINK release restore=ok|FAILED`;
+ * returns 0 / 1. */
 int wlan_link_release(struct wlan_hold *h)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	char line[RAMLOG_LINE_MAX];
 	unsigned p, probed = h->probed;
 	uint32_t rd = 0;
@@ -686,16 +773,22 @@ int wlan_link_release(struct wlan_hold *h)
 	return bad ? 1 : 0;
 }
 
-#else	/* not gs101 / --wlan-link not built: refuse, nothing written */
+#else
+/* not gs101/gs201 / --wlan-link not built: refuse, nothing written (the strings stay the gs101
+ * ones: bluejay objects are byte-identical) */
 
-int wlan_link_run(void)
+int32_t wlan_link_run(void)
 {
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	con_str("WLAN", "LINK refused: --wlan-link not built or not gs101, nothing written");
 	return 2;
 }
 
 int wlan_link_hold(struct wlan_hold *h)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	(void)h;
 	con_str("WLAN", "LINK hold refused: --wlan-link not built or not gs101, nothing written");
 	return 2;
@@ -703,6 +796,9 @@ int wlan_link_hold(struct wlan_hold *h)
 
 int wlan_link_release(struct wlan_hold *h)
 {
+	/* style-allow: sized-types audited text (boot-safety pin): a change needs a new review and a
+	 * new pin */
+	/* style-allow: assert audited table interpreter, body pinned by the boot-safety audit */
 	(void)h;
 	return 2;
 }

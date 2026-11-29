@@ -39,7 +39,8 @@
 
 /* Linked image bounds (shim.ld); the event-buffer overlap flag compares
  * against the same range pstore_init uses. */
-/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _end = shim.ld:19; names fixed by start.S/shim.ld/build.sh, so no rename. */
+/* Linker-script symbols: _head = start.S:4 label (ENTRY, shim.ld:1), _end = shim.ld:19; names
+ * fixed by start.S/shim.ld/build.sh, so no rename. */
 extern char _head[], _end[]; // NOLINT(bugprone-reserved-identifier)
 
 /* Result of one fault-guarded register read. */
@@ -145,9 +146,11 @@ static int range_covers(uint64_t inner_b, uint64_t inner_s, uint64_t outer_b, ui
  * jump table, whose entries are ABS64 relocations the build rejects. */
 static const char *connect_speed_name(uint32_t s)
 {
+	/* style-allow: assert probe object audited like usbprobe.o */
 	if (s == 0)
 		return "(HS)";
-	else if (s == 1 || s == 3)	/* 1 and 3 are both full speed (header comment); the raw value is printed by the caller */
+	/* 1 and 3 are both full speed (header comment); the raw value is printed by the caller */
+	else if (s == 1 || s == 3)
 		return "(FS)";
 	else if (s == 2)
 		return "(LS)";
@@ -174,8 +177,11 @@ static const char *gsnpsid_family(uint32_t gsnpsid)
 
 void usbprobe_report(uintptr_t fdt)
 {
+	/* style-allow: assert report only, no state to check */
+	/* style-allow: func-len a long list of descriptor/report prints (the "long register table" case
+	 * of docs/STYLE-C.md); the sequence is the report itself, nothing to split for readability */
 	char line[RAMLOG_LINE_MAX];
-	unsigned p;
+	uint32_t p;
 
 	/* Core identity: unreadable GSNPSID means the core's register
 	 * block does not answer (clock/power gated), so skip everything. */
@@ -303,7 +309,7 @@ void usbprobe_report(uintptr_t fdt)
 	/* ep0 out/in endpoint command state: DEPCMD is read only (issuing
 	 * a command would be a register write); DEPCMDPAR0 holds the TRB
 	 * pointer of a started transfer - the address stage 2 wants. */
-	for (unsigned ep = 0; ep < 2; ep++) {
+	for (uint32_t ep = 0; ep < 2; ep++) {
 		const char *tag = ep == 0 ? "EP0OUT " : "EP0IN ";
 		struct usb_reg cmd = usb_read_off(USBPROBE_DEPCMD_OFF(ep));
 		struct usb_reg par0 = usb_read_off(USBPROBE_DEPCMDPAR0_OFF(ep));
@@ -324,13 +330,13 @@ void usbprobe_report(uintptr_t fdt)
 	}
 
 	/* USB2 PHY common register bank: first 0x40 bytes as words. */
-	for (unsigned row = 0; row < USBPROBE_PHY_DUMP_WORDS / 4; row++) {
+	for (uint32_t row = 0; row < USBPROBE_PHY_DUMP_WORDS / 4; row++) {
 		p = 0;
 		p = put_txt(line, sizeof(line), p, "PHY+");
 		p = put_hex(line, sizeof(line), p, (uint64_t)row * 16u, 2);
 		p = put_txt(line, sizeof(line), p, " ");
 
-		for (unsigned col = 0; col < 4; col++) {
+		for (uint32_t col = 0; col < 4; col++) {
 			struct usb_reg w = usb_read(USBPROBE_PHY_BASE +
 						    (uintptr_t)(row * 4 + col) * 4u);
 			if (col)
@@ -343,6 +349,10 @@ void usbprobe_report(uintptr_t fdt)
 		emit("USB", line, p);
 	}
 
+#if !SOC_GS201
+	/* gs101 PMU words (0x1746_xxxx). gs201's PMU block is different and no
+	 * equivalent word for the USB PHY has been read from its source, so a
+	 * gs201 build neither reads nor guesses them: the read would fault. */
 	struct usb_reg pmu20 = usb_read(USBPROBE_PMU_PHY_USB20);
 	struct usb_reg pmudp = usb_read(USBPROBE_PMU_PHY_USBDP);
 	p = 0;
@@ -350,6 +360,7 @@ void usbprobe_report(uintptr_t fdt)
 	p = put_reg(line, sizeof(line), p, "usb20", &pmu20);
 	p = put_reg(line, sizeof(line), p, " usbdp", &pmudp);
 	emit("USB", line, p);
+#endif
 
 	/* Event-buffer range flags: where does GEVNTADR point, and is that
 	 * inside an FDT reserved range or inside the shim image? */
@@ -392,11 +403,11 @@ void usbprobe_report(uintptr_t fdt)
 			p = put_txt(line, sizeof(line), p, "; flag unreliable");
 			emit("USB", line, p);
 		}
-		int containing = -1;
-		for (unsigned i = 0; i < mm.n_reserved; i++) {
+		int32_t containing = -1;
+		for (uint32_t i = 0; i < mm.n_reserved; i++) {
 			if (range_covers(evaddr, evbytes, mm.reserved[i].base,
 					 mm.reserved[i].size)) {
-				containing = (int)i;
+				containing = (int32_t)i;
 				break;
 			}
 		}

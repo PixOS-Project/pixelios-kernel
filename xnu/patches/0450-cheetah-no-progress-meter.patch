@@ -1,0 +1,60 @@
+Cheetah (2026-11-28): boot-arg sweetnoprogress=1 keeps the kernel progress meter off. The user asked that the bootloader's splash (Google
+logo) stay on the panel until iOS draws its own boot logo: the shim draws nothing (PANEL_QUIET build), the framebuffer no longer clears
+the panel (0449) and ignores backboardd's boot-time display off (0448); the last thing drawing in between was the kernel's progress meter,
+switched on by launchd through kern.progressmeterenable and by the kernel itself when it acquires the screen (vc_progress_set). With the
+boot-arg both are ignored (the sysctl request is logged once). Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -1247,6 +1247,27 @@
+ 
+ 	error = sysctl_io_number(req, vc_progressmeter_enable, sizeof(int), &new_value, &changed);
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/*
++	 * patch 0450 (cheetah boot screen, user 2026-11-28: the bootloader's Google logo should stay until iOS draws its boot logo): boot-arg
++	 * sweetnoprogress=1 keeps launchd's request from switching the kernel's progress meter on, so nothing draws between the bootloader
++	 * splash and backboardd's first frame (that bar also kept drawing under iOS: white stripe after the power button, patch 0448).
++	 */
++	{
++		static int noprog = -1;
++		if (noprog < 0) {
++			int v = 0;
++			noprog = (PE_parse_boot_argn("sweetnoprogress", &v, sizeof(v)) && v != 0) ? 1 : 0;
++		}
++		if (noprog && changed && new_value) {
++			static int said;
++			if (!said++) {
++				printf("SWEET FB: kernel progress meter enable %d ignored (sweetnoprogress, patch 0450)\n", new_value);
++			}
++			changed = 0;
++		}
++	}
++#endif
+ 	if (changed) {
+ 		vc_enable_progressmeter(new_value);
+ 	}
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -2481,6 +2481,20 @@
+ 	if (!vc_progress) {
+ 		return;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* patch 0450: sweetnoprogress=1 also stops the progress animation / meter the kernel starts itself when it acquires the screen
++	 * (photo 2026-11-28: the bar under the bootloader's Google logo appeared although launchd's sysctl request was ignored) */
++	{
++		static int noprog = -1;
++		if (noprog < 0) {
++			int v = 0;
++			noprog = (PE_parse_boot_argn("sweetnoprogress", &v, sizeof(v)) && v != 0) ? 1 : 0;
++		}
++		if (noprog && enable) {
++			return;
++		}
++	}
++#endif
+ 
+ #if defined(CONFIG_VC_PROGRESS_METER_SUPPORT)
+ 

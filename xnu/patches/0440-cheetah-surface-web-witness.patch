@@ -1,0 +1,79 @@
+Cheetah (2026-11-28): Safari black-page witness, boot-arg sweetsurfweb=1 (opt-in). With Wi-Fi the page loads (progress bar, app banner
+shown) but the page content stays black; the large format-0 surface of run w32 did not appear, and com.apple.WebKit.GPU sends IOSurface
+selector 44, which this driver accepts and answers with zeros. The witness logs every surface create of the WebKit processes and
+MobileSafari (first 400, past the global first-64 cap) and every ignored selector they send (first 64: scalar inputs, struct sizes).
+Also: every WebKit write-unlock (first 48) samples the kernel view of the buffer (nonzero words of 4096). Log only. Publication review 2026-11-29: docs/reviews/cheetah-pub-witness-misc-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -945,6 +945,21 @@
+  */
+ #define SWEET_SURF_TOT_NAMES    8
+ #define SWEET_SURF_PREF_LOG_MAX 400
++/* patch 0440 (cheetah Safari black page, 2026-11-28): boot-arg sweetsurfweb=1 logs every surface create of the WebKit processes and MobileSafari
++ * (first SWEET_SURF_WEB_LOG_MAX) and every selector they send that this driver accepts and ignores (first 64, with scalar and struct sizes).
++ * Log only: nothing else changes. */
++#define SWEET_SURF_WEB_LOG_MAX 400
++static int32_t sweet_surf_web_creates, sweet_surf_web_sels;
++static bool
++sweet_surf_web_name(const char *name)
++{
++	static int on = -1;
++	if (on < 0) {
++		uint32_t v = 0;
++		on = (PE_parse_boot_argn("sweetsurfweb", &v, sizeof(v)) && v != 0) ? 1 : 0;
++	}
++	return on == 1 && (strncmp(name, "com.apple.WebKi", 15) == 0 || strncmp(name, "MobileSafari", 12) == 0);
++}
+ #define SWEET_SURF_TOT_EVERY    100
+ struct sweet_surf_tot_slot {
+ 	uint32_t state;         /* 0 free, 1 being named, 2 named (name valid) */
+@@ -1086,6 +1101,9 @@
+ 		pref_log = (uint32_t)OSAddAtomic(1, (volatile SInt32 *)&sweet_surf_pref_creates) < SWEET_SURF_PREF_LOG_MAX;
+ 	}
+ 	sweet_surf_tot_note(name, ret == kIOReturnSuccess ? s->allocSize : 0);   /* patch 0261: log only */
++	if (!first_log && sweet_surf_web_name(name)) {   /* patch 0440 */
++		pref_log = (uint32_t)OSAddAtomic(1, (volatile SInt32 *)&sweet_surf_web_creates) < SWEET_SURF_WEB_LOG_MAX;
++	}
+ 	if (first_log || pref_log) {
+ 		if (first_log) {
+ 			sweet_surface_creates_logged++;
+@@ -1474,6 +1492,16 @@
+ 		}
+ 		sweet_surf_log_once("sel", selector);
+ 		sweet_note_ignored("sel", "accepted and ignored, reply zeroed", selector);
++		{   /* patch 0440: what the WebKit processes ask of the ignored selectors */
++			char wn[32];
++			proc_selfname(wn, sizeof(wn));
++			if (sweet_surf_web_name(wn) && (uint32_t)OSAddAtomic(1, (volatile SInt32 *)&sweet_surf_web_sels) < 64) {
++				IOLog("SWEET SURF WEB: %s sel %u scalars in %u [%llx %llx %llx] out %u struct in %u out %u\n", wn, selector,
++				    args->scalarInputCount, args->scalarInputCount > 0 ? args->scalarInput[0] : 0ull,
++				    args->scalarInputCount > 1 ? args->scalarInput[1] : 0ull, args->scalarInputCount > 2 ? args->scalarInput[2] : 0ull,
++				    args->scalarOutputCount, args->structureInputSize, args->structureOutputSize);
++			}
++		}
+ 		if (selector == 9 && args->structureInput != NULL && args->structureInputSize > 8) {   /* patch 0163: which values do clients set? (research 76 s.1.1: struct in = u32 id, 4 pad, binary CFArray [value, key]) */
+ 			OSString *perr = NULL;
+ 			OSObject *o = OSUnserializeBinary((const char *)args->structureInput + 8, args->structureInputSize - 8, &perr);
+@@ -1625,6 +1653,21 @@
+ 	if (uid < SWEET_SURFACE_MAX_ID && !((uintptr_t)options & kIOSurfaceLockReadOnly)) {
+ 		sweet_surf_wunlocks[uid]++;
+ 	}
++	if (!((uintptr_t)options & kIOSurfaceLockReadOnly) && s->memory != NULL) {   /* patch 0440: what a WebKit writer left in the KERNEL's view of the buffer */
++		static int32_t web_unlocks;
++		char wn[32];
++		proc_selfname(wn, sizeof(wn));
++		if (sweet_surf_web_name(wn) && (uint32_t)OSAddAtomic(1, (volatile SInt32 *)&web_unlocks) < 48) {
++			IOBufferMemoryDescriptor *bm = OSDynamicCast(IOBufferMemoryDescriptor, s->memory);
++			const uint32_t *w = bm != NULL ? (const uint32_t *)bm->getBytesNoCopy() : NULL;
++			uint64_t nw = s->allocSize / 4u, step = nw > 4096u ? nw / 4096u : 1u, nz = 0, n = 0;
++			for (uint64_t i = 0; w != NULL && i < nw; i += step, n++) {
++				nz += w[i] != 0u;
++			}
++			IOLog("SWEET SURF WEB: %s write-unlock id %u %ux%u fmt 0x%x: kernel view nonzero %llu/%llu\n", wn, uid, s->width, s->height, s->pixelFormat,
++			    (unsigned long long)nz, (unsigned long long)n);
++		}
++	}
+ 	IOReturn ret = sweet_surface_seed_out(s, seedOut,
+ 	    !((uintptr_t)options & kIOSurfaceLockReadOnly));
+ 	s->release();

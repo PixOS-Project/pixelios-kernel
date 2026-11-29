@@ -19,6 +19,14 @@ class AboutIdentity(unittest.TestCase):
                     if dict((k, v) for k, _f, v in c.props).get("name") == b"product\0")
         self.assertEqual(prod["product-description"], b"Pixel 6a\0")
 
+    def test_identity_follows_the_board(self):
+        root = adt.parse(adt.serialize(mkadt.build(seed=b"\0" * 64, board="cheetah")))[0]
+        rp = dict((k, v) for k, _f, v in root.props)
+        self.assertEqual(rp["model-number"], b"cheetah\0")
+        prod = next(dict((k, v) for k, _f, v in c.props) for c in root.children
+                    if dict((k, v) for k, _f, v in c.props).get("name") == b"product\0")
+        self.assertEqual(prod["product-description"], b"Pixel 7 Pro\0")
+
 
 if __name__ == "__main__":
     unittest.main()

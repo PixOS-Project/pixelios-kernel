@@ -1,0 +1,22 @@
+cheetah: room for twelve probe lines
+
+Observed on hardware 2026-11-10: the probe prints ten lines (start, four dlopen results, the
+Metal device, the EAGLContext class, the ES3 attempt, the CoreGraphics display state and
+"done") but the block kept only eight, so exactly the two newest - the CG line and "done" -
+were dropped. Twelve slots fit (40 ring + 12 selector + 7 status + 15 crash + 12 probe = 86 of
+97 rows on cheetah).
+
+Ported onto main as 0401 (2026-11-20) from wip/cheetah-usb-wdt 0168: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1019,7 +1019,7 @@ static const struct {
+  * scrolled past them long before anyone looks. Keep the first FBCON_PROBE_MAX of them:
+  * append-only, so the whole output survives, not just the last line. (fbcon_probe is the
+  * console's own probe routine, hence the _lines suffix.) */
+-#define FBCON_PROBE_MAX 8
++#define FBCON_PROBE_MAX 12
+ static char fbcon_probe_lines[FBCON_PROBE_MAX][FBCON_LINE];
+ static unsigned int fbcon_probe_lines_n;
+ 

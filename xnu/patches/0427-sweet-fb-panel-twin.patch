@@ -1,0 +1,211 @@
+Cheetah stage e3 (2026-11-27): GPU-scaled panel twins. With CoreAnimation on the GPU (libsweetgl, glFlush < 5 ms per frame) the panel copy
+became the frame-rate ceiling: it scales the 1125x2436 logical surface to the 1440x3119 panel area pixel by pixel with the CPU, 28-30 ms
+per present, max 65 ms (boot-arg sweetfb_copytime=1, run logs/cycle-20261127T092529Z.log) at the ABL's ~1.2 GHz CPU clock.
+Two PixOS-private IOMFB user-client selectors (gs201 only): 120 GetPanelScale (panel / logical / scaled size and pan origin) and
+121 SetPanelTwin (display surface id -> twin surface id). libsweetgl renders each CA display surface a second time, GPU-scaled
+(bilinear), into a twin of exactly the scaled size; present() then copies a full-screen layer's twin row by row, 1:1. Anything that
+does not fit (no twin, wrong size, partial rect, other boards) takes the scaling copy as before. Framebuffer RAM only, no register write.
+Direct mode (stage e5, same day): selector 120 also returns the panel surface id, and a display surface whose registered twin IS the panel
+surface needs no copy at all: libsweetgl GPU-scales the frame straight into the panel memory (SweetMaliCSF 0426 selector 11 maps exactly
+that physical surface, without cache operations). sweet_fb_panel_surface_id() tells SweetMaliCSF which surface that is (gs201 only).
+Twin copy reads the twin through its cached kernel VA after a clean+invalidate (the write-combined read ran at ~1 GB/s, 17-24 ms per
+present, runs e4d-e4h). Direct mode was tried in run e5 (20261127T112833Z): the GPU blits ran without a fault but nothing reached the
+display [guess: the G3D S2MPU does not admit the ABL framebuffer carve-out]; libsweetgl keeps it off unless SWEETGL_PANELTWIN=2.
+Unreviewed: local wip only.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -85,12 +85,16 @@
+ 	kSweetFBGetColorRemapMode       = 57,
+ 	kSweetFBNotifications           = 72,
+ 	kSweetFBSupportedFrameInfo      = 74,
++	kSweetFBGetPanelScale           = 120,  /* patch 0427 (gs201 only, PixOS-private): out panel w, h, logical w, h, scaled w, h, pan x, y, panel surface id */
++	kSweetFBSetPanelTwin            = 121,  /* patch 0427 (gs201 only, PixOS-private): in display surface id, twin surface id (0 = drop) */
+ 	kSweetFBSetBlock                = 78,
+ 	kSweetFBGetBlock                = 79,
+ };
+ 
+ #define SWEET_FB_SWAP_REC_SIZE          0x46c
+ #define SWEET_FB_LAYERS                 4
++extern "C" void flush_dcache64(addr64_t, unsigned, int);   /* patch 0427: the twin copy invalidates its cached source range (declared again below for 0270) */
++static uint32_t sweet_fb_panel_id;   /* patch 0427: id of the panel surface (fSurface), gs201 only; see sweet_fb_panel_surface_id */
+ #define SWEET_FB_NOTIFY_TYPES           8
+ #define SWEET_FB_NOTIFY_VSYNC           5
+ #define SWEET_FB_VSYNC_US               16667
+@@ -486,6 +490,7 @@
+ 	void takeQueue(SweetSurface **surf, bool by_kick);   /* patch 0368: fLock held */
+ 	void promoteHold(SweetSurface **old_surf);   /* patch 0368: fLock held */
+ 	SweetSurface *surfFor(uint32_t id);   /* patch 0368 */
++	bool presentTwin(uint32_t id);   /* patch 0427 */
+ 	int panelReadback(void *req);   /* patch 0276 */
+ 	void panelSnapshot(const char *label);   /* patch 0276 */
+ };
+@@ -708,6 +713,9 @@
+ 	sweet_panel_register(this);   /* patch 0276 */
+ 	fClients = OSArray::withCapacity(4);
+ 	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
++	if (fSurface != NULL && sweet_gs201) {
++		sweet_fb_panel_id = fSurface->id;   /* patch 0427: the one physical surface SweetMaliCSF may map for the GPU (direct mode) */
++	}
+ 	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
+ 	fForceCopy = false;   /* patch 0361 */
+ 	memset(&fLast, 0, sizeof(fLast));
+@@ -1184,6 +1192,106 @@
+ }
+ 
+ /* patch 0368: the surface present() copies from: the reference swap() took when the record was queued, else the table (today's lookup) */
++/*
++ * patch 0427 (cheetah stage e3, 2026-11-27): GPU-scaled panel twins. The panel copy scales CoreAnimation's 1125x2436 logical surface to the
++ * 1440x3119 panel area pixel by pixel with the CPU: 28-30 ms per present, max 65 ms (sweetfb_copytime, run 20261127T092529Z) at the
++ * ABL's ~1.2 GHz - the frame-rate ceiling once CA renders on the GPU (libsweetgl, glFlush < 5 ms). libsweetgl renders each display surface
++ * a second time, GPU-scaled (bilinear), into a twin surface of exactly the scaled panel size and registers the pair with selector 121;
++ * a full-screen layer whose surface has a valid twin is then shown by copying the twin row by row, 1:1. Lock-free table (64-bit slots:
++ * display id << 32 | twin id); anything that does not fit (no twin, wrong size, partial rect) takes the scaling copy as before.
++ * Framebuffer RAM only; no register, gs201 only.
++ */
++#define SWEET_FB_TWINS  8
++static volatile uint64_t sweet_fb_twin[SWEET_FB_TWINS];
++static uint32_t sweet_fb_twin_presents, sweet_fb_twin_logged;
++/*
++ * Direct mode (stage e5): the twin of a display surface may be the panel surface itself (the ABL framebuffer published as an IOSurface, fSurface).
++ * libsweetgl then GPU-scales CA's frame straight into the panel memory (SweetMaliCSF selector 11 maps exactly this surface, without cache
++ * operations) and present() has nothing left to copy. sweet_fb_panel_id: that surface's id, gs201 only, 0 = none.
++ */
++static uint32_t sweet_fb_direct_presents;
++
++extern "C" uint32_t sweet_fb_panel_surface_id(void);
++extern "C" uint32_t
++sweet_fb_panel_surface_id(void)
++{
++	return sweet_gs201 ? sweet_fb_panel_id : 0;
++}
++
++static void
++sweet_fb_twin_set(uint32_t disp, uint32_t twin)
++{
++	int free_slot = -1;
++
++	for (int i = 0; i < SWEET_FB_TWINS; i++) {
++		uint64_t v = __atomic_load_n(&sweet_fb_twin[i], __ATOMIC_ACQUIRE);
++
++		if ((uint32_t)(v >> 32) == disp) {
++			__atomic_store_n(&sweet_fb_twin[i], twin != 0 ? ((uint64_t)disp << 32 | twin) : 0, __ATOMIC_RELEASE);
++			return;
++		}
++		if (v == 0 && free_slot < 0) {
++			free_slot = i;
++		}
++	}
++	if (twin != 0) {
++		/* full table: replace slot 0 (CA keeps two or three display surfaces; an old pair is the cheapest loss) */
++		__atomic_store_n(&sweet_fb_twin[free_slot >= 0 ? free_slot : 0], (uint64_t)disp << 32 | twin, __ATOMIC_RELEASE);
++	}
++}
++
++bool
++AppleCLCD::presentTwin(uint32_t id)
++{
++	uint32_t tid = 0;
++
++	for (int i = 0; i < SWEET_FB_TWINS && tid == 0; i++) {
++		uint64_t v = __atomic_load_n(&sweet_fb_twin[i], __ATOMIC_ACQUIRE);
++
++		if (v != 0 && (uint32_t)(v >> 32) == id) {
++			tid = (uint32_t)v;
++		}
++	}
++	if (tid == 0) {
++		return false;
++	}
++	if (sweet_fb_panel_id != 0 && tid == sweet_fb_panel_id) {
++		/* direct mode: the GPU already wrote this frame into the panel */
++		if (sweet_fb_direct_presents++ == 0) {
++			IOLog("SWEET FB: panel twin DIRECT: surface %u is GPU-scaled straight into the panel surface %u, no CPU copy\n", id, tid);
++		}
++		return true;
++	}
++	SweetSurface *t = sweet_surface_copy(tid);
++	/*
++	 * Read the twin through its cached kernel mapping (an IOBufferMemoryDescriptor's own VA) after invalidating that range, not through the
++	 * write-combined kernelAddress(): the WC read ran at ~1 GB/s, 17-24 ms per present (runs e4d-e4h, sweetfb_copytime). The GPU finished the
++	 * twin before CA's swap (glFlush is glFinish), and the CPU never writes it, so clean+invalidate only drops stale lines.
++	 */
++	IOBufferMemoryDescriptor *tb = t != NULL ? OSDynamicCast(IOBufferMemoryDescriptor, t->memory) : NULL;
++	uintptr_t src = tb != NULL ? (uintptr_t)tb->getBytesNoCopy() : (t != NULL ? t->kernelAddress() : 0);
++	bool ok = src != 0 && t->width == fScale.sw && t->height == fScale.sh && t->bytesPerElement == 4 && t->elementWidth == 1 &&
++	    t->elementHeight == 1 && t->memory != NULL && t->bytesPerRow >= fScale.sw * 4 &&
++	    (uint64_t)t->offset + (uint64_t)(fScale.sh - 1) * t->bytesPerRow + (uint64_t)fScale.sw * 4 <= t->memory->getLength();
++	if (ok) {
++		if (tb != NULL) {
++			flush_dcache64((addr64_t)(src + t->offset), (unsigned)((uint64_t)(fScale.sh - 1) * t->bytesPerRow + (uint64_t)fScale.sw * 4), FALSE);
++		}
++		for (uint32_t Y = 0; Y < fScale.sh; Y++) {
++			memcpy((void *)(fPixels + (uint64_t)(fScale.pany + (int32_t)Y) * fRowBytes + (uint64_t)fScale.panx * 4),
++			    (const void *)(src + t->offset + (uint64_t)Y * t->bytesPerRow), (size_t)fScale.sw * 4);
++		}
++		sweet_fb_twin_presents++;
++	}
++	if (sweet_fb_twin_logged < 8 && (!ok || sweet_fb_twin_presents == 1)) {
++		sweet_fb_twin_logged++;
++		IOLog("SWEET FB: panel twin %s: surface %u -> twin %u (%ux%u bpr %u, want %ux%u)\n", ok ? "ON" : "REFUSED", id, tid,
++		    t != NULL ? t->width : 0, t != NULL ? t->height : 0, t != NULL ? t->bytesPerRow : 0, fScale.sw, fScale.sh);
++	}
++	OSSafeReleaseNULL(t);
++	return ok;
++}
++
+ SweetSurface *
+ AppleCLCD::surfFor(uint32_t id)
+ {
+@@ -2201,7 +2309,10 @@
+ 				int v = sweet_gs201 ? 1 : 0;
+ 				alpha = PE_parse_boot_argn("sweetfb_alpha", &v, sizeof(v)) ? (v != 0) : (sweet_gs201 ? 1 : 0);
+ 			}
+-			if (fScaled) {
++			/* patch 0427: a full-screen layer with a GPU-scaled twin is copied 1:1 from the twin */
++			bool twin_done = fScaled && sweet_gs201 && sx == 0 && sy == 0 && dx == 0 && dy == 0 && w == (int32_t)fLogicalW &&
++			    h == (int32_t)fLogicalH && presentTwin(id);
++			if (fScaled && !twin_done) {
+ 				/*
+ 				 * 0181: logical rect [dx, dx+w) x [dy, dy+h) covers panel pixels [to_panel(dx), to_panel(dx+w)) from
+ 				 * the pan origin (sweet_display_scale.h); each shows source pixel sx + map[X] - dx (map[X] lies in
+@@ -2423,11 +2534,37 @@
+     __unused void *reference)
+ {
+ 	IOReturn ret = kIOReturnSuccess;
+-	uint64_t out[2] = { 0, 0 };
++	uint64_t out[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };   /* patch 0427: 9 for kSweetFBGetPanelScale */
+ 	uint32_t outCount = 0;
+ 	bool gap = false, structDone = false;
+ 
+ 	switch (selector) {
++	case kSweetFBGetPanelScale:     /* patch 0427 */
++		if (!sweet_gs201) {
++			printf("SWEET FB GAP: selector %u is gs201-only\n", selector);
++			ret = kIOReturnUnsupported;
++			break;
++		}
++		out[0] = fFB->fWidth;
++		out[1] = fFB->fHeight;
++		out[2] = fFB->fLogicalW;
++		out[3] = fFB->fLogicalH;
++		out[4] = fFB->fScaled ? fFB->fScale.sw : 0;
++		out[5] = fFB->fScaled ? fFB->fScale.sh : 0;
++		out[6] = fFB->fScaled ? (uint64_t)(int64_t)fFB->fScale.panx : 0;
++		out[7] = fFB->fScaled ? (uint64_t)(int64_t)fFB->fScale.pany : 0;
++		out[8] = sweet_fb_panel_id;
++		outCount = 9;
++		break;
++	case kSweetFBSetPanelTwin:      /* patch 0427 */
++		if (!sweet_gs201 || args->scalarInputCount < 2 || args->scalarInput[0] == 0 || args->scalarInput[0] > UINT32_MAX ||
++		    args->scalarInput[1] > UINT32_MAX) {
++			printf("SWEET FB GAP: selector %u refused (%s)\n", selector, sweet_gs201 ? "bad arguments" : "gs201-only");
++			ret = sweet_gs201 ? kIOReturnBadArgument : kIOReturnUnsupported;
++			break;
++		}
++		sweet_fb_twin_set((uint32_t)args->scalarInput[0], (uint32_t)args->scalarInput[1]);
++		break;
+ 	case kSweetFBGetLayerDefaultSurface:
+ 		out[0] = sweet_surface_port_in_task(fFB->fSurface, fTask);
+ 		outCount = 1;

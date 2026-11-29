@@ -1,0 +1,81 @@
+Cheetah (2026-11-28): status-bar Wi-Fi bars test, boot-arg sweetwlanrssi=1|2 (opt-in). The user saw full bars in the Settings list (scan RSSI)
+but one bar in the status bar, while the keep thread read -39 dBm from the firmware. wifid asked Get 16 only twice per boot and never got an
+RSSI-changed event. Our Get 16 puts the value at +8 (RE-A L7); itlwm's apple80211_rssi_data (include/Airport/apple80211_ioctl.h) has
+version +0, num_radios +4, rssi_unit +8 (0 = dBm), rssi[4] +12, aggregate_rssi +28, so +8 is the unit; Get 17 (noise) answered 0 dBm.
+Mode 1 = itlwm layout with a -92 dBm noise floor [guess], mode 2 = RE-A layout with that noise floor. Both post APPLE80211_M_RSSI_CHANGED (39,
+itlwm apple80211_var.h, empty payload [guess]) when the keep thread's RSSI refresh moves 3 dB or more, and after 10 refreshes without a post. Answer data and events only: no firmware
+command, no register access. Unreviewed: local wip only.
+diff --git a/bsd/dev/sweet_wlan_sta.h b/bsd/dev/sweet_wlan_sta.h
+--- a/bsd/dev/sweet_wlan_sta.h
++++ b/bsd/dev/sweet_wlan_sta.h
+@@ -264,6 +264,15 @@
+ 	}
+ }
+ 
++/* patch 0439 (cheetah status-bar RSSI test): the includer may map SWSTA_RSSI_MODE() to a boot-arg; 0 = Get 16/17 as before (value at +8, noise 0).
++ * 1 = itlwm apple80211_rssi_data / apple80211_noise_data (include/Airport/apple80211_ioctl.h): version +0, num_radios +4, unit +8 (0 = dBm,
++ *     apple80211_var.h enum apple80211_unit), value[4] +12, aggregate +28, value_ext[4] +32, aggregate_ext +48 (ext left 0: 20 MHz control channel only).
++ * 2 = the RE-A L7 layout (value at +8) but with a noise floor instead of 0.
++ * Noise: SWSTA_NOISE_DBM, a typical floor [guess: no WLC_GET_PHY_NOISE is sent; a noise of 0 dBm makes every SNR negative]. */
++#ifndef SWSTA_RSSI_MODE
++#define SWSTA_RSSI_MODE() 0
++#endif
++#define SWSTA_NOISE_DBM (-92)
+ /* patch 0433 (cheetah Settings-join test): the includer may map SWSTA_CAPS_MODE() to a boot-arg; 0 = caps all zero (as before) */
+ #ifndef SWSTA_CAPS_MODE
+ #define SWSTA_CAPS_MODE() 0
+@@ -302,6 +311,11 @@
+ 	case SWSTA_T_PROTMODE: return 0;				/* 12 B (+4,+8) [RE-A L4]; values open */
+ 	case SWSTA_T_RSSI: case SWSTA_T_NOISE:				/* 52 B, success needs word +4 == 1, value at +8 [RE-A L7] */
+ 		swsta_p32(b, 0, 1); swsta_p32(b, 4, 1);			/* word0 = 1: version [guess] */
++		if (SWSTA_RSSI_MODE() == 1) {				/* patch 0439 mode 1: itlwm layout, unit 0 (dBm) at +8 */
++			uint32_t val = type == SWSTA_T_RSSI ? (uint32_t)v->st.rssi : (uint32_t)SWSTA_NOISE_DBM;
++			swsta_p32(b, 8, 0); swsta_p32(b, 12, val); swsta_p32(b, 28, val); return 0;
++		}
++		if (SWSTA_RSSI_MODE() == 2) { swsta_p32(b, 8, type == SWSTA_T_RSSI ? (uint32_t)v->st.rssi : (uint32_t)SWSTA_NOISE_DBM); return 0; }
+ 		swsta_p32(b, 8, type == SWSTA_T_RSSI ? (uint32_t)v->st.rssi : 0u); return 0;
+ 	case SWSTA_T_SCAN_RESULT:
+ 		if (!v->bss) return SWSTA_EINVAL;
+diff --git a/bsd/dev/sweet_wlan_a80211.c b/bsd/dev/sweet_wlan_a80211.c
+--- a/bsd/dev/sweet_wlan_a80211.c
++++ b/bsd/dev/sweet_wlan_a80211.c
+@@ -35,6 +35,18 @@
+ 	return mode;
+ }
+ #define SWSTA_CAPS_MODE() sweet_a80211_caps_mode()
++/* patch 0439: boot-arg sweetwlanrssi=1|2 picks the Get 16/17 layout (see sweet_wlan_sta.h) and posts APPLE80211_M_RSSI_CHANGED on RSSI refreshes */
++static int sweet_a80211_rssi_mode(void)
++{
++	static int mode = -1;
++	if (mode < 0) {
++		uint32_t v = 0;
++		mode = (PE_parse_boot_argn("sweetwlanrssi", &v, sizeof v) && (v == 1u || v == 2u)) ? (int)v : 0;
++		if (mode) printf("SWEET WLAN: Get 16/17 layout mode %d (patch 0439, sweetwlanrssi), RSSI_CHANGED events on\n", mode);
++	}
++	return mode;
++}
++#define SWSTA_RSSI_MODE() sweet_a80211_rssi_mode()
+ #include "sweet_wlan_sta.h"
+ #include "sweet_wlan_a80211.h"
+ #include "sweet_wlan_radio.h"
+@@ -333,6 +345,20 @@
+ 	}
+ 	lck_mtx_lock(sw_a80211_mtx);
+ 	ok = swr_kept_rssi(&sw_radio, rssi);
++	if (ok && sweet_a80211_rssi_mode()) {
++		/* patch 0439: APPLE80211_M_RSSI_CHANGED = 39 (itlwm include/Airport/apple80211_var.h), empty payload [guess, as the other posts here]; wifid then
++		 * asks Get 16 again. Posted on the first refresh, on every change of 3 dB or more against the last posted value, and again after 10 refreshes
++		 * without a post (the first post can come before wifid listens). */
++		static int32_t posted_rssi;
++		static uint32_t posted_n, since_post;
++		int32_t d = rssi - posted_rssi;
++		if (posted_n == 0 || d >= 3 || d <= -3 || ++since_post >= 10) {
++			swsta_post(&sw_a80211.sta, 39u);
++			posted_rssi = rssi;
++			since_post = 0;
++			if (posted_n++ < 8) printf("SWEET WLAN: RSSI_CHANGED posted (rssi %d dBm, post %u, patch 0439)\n", (int)rssi, posted_n);
++		}
++	}
+ 	lck_mtx_unlock(sw_a80211_mtx);
+ 	return ok ? 0 : EINVAL;
+ }

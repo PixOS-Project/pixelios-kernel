@@ -57,6 +57,11 @@ _DEVICES = load_devices()
 BOARDS = {name: v[3] for name, v in _DEVICES.items()}
 
 
+def device_name(board):
+    """Marketing name from board.json "name" (e.g. "Pixel 7 Pro"): the About page's Model Name (tools/mkadt.py)."""
+    return _DEVICES[board][2]["name"]
+
+
 def device_dir(board):
     return os.path.relpath(_DEVICES[board][0], ROOT)
 
@@ -110,6 +115,20 @@ _ACPM_PINS = {
     "desc_stride": 0x48,                                                     # framework.h:97-133 (guess until layout_verified)
 }
 _ACPM_RAIL_REGS = (0x5C, 0x5D)  # S2MPG10_PM_L25M_CTRL / L26M_CTRL, enable = bit 7 (gk_s2mpg10-register.h:108-109, regulator.c:275-278)
+# gs201 (Pixel 7 / 7 Pro): addresses from the captured cheetah DT (device/google/cheetah/hardware/kernel-devicetree.dts acpm_ipc
+# l. 6180-6195; s2mpg12mfd acpm-ipc-channel = 2 l. 11510); speedy/i2c channel 0 and PMIC address 1 = google-modules/soc/gs 057ab18a
+# drivers/mfd/s2mpg12-core.c:30,63 (I2C_ADDR_PMIC, u8 channel = 0); mailbox offsets acpm_ipc.h:105-117 (same as gs101); stride
+# 0x48 OBSERVED on cheetah 2026-11-19 (device/google/cheetah/docs/TOUCH-RESEARCH-2026-11-18.md, ACPM_PROBE).
+_ACPM_PINS_GS201 = {
+    "mbox_base": 0x18210000, "sram_base": 0x18500000, "sram_size": 0x48000, "initdata_off": 0xA000,
+    "ch_id": 2, "speedy_ch": 0, "pmic_addr": 1,
+    "intgr1": 0x40, "intcr0": 0x24, "intsr0": 0x2c,
+    "desc_stride": 0x48,
+}
+# S2MPG12_PM_L25M_CTRL / L26M_CTRL (s2mpg12-register.h:112-113). NOTE: LDO26M's enable is bits 7:6 (s2mpg12-regulator.c:284-285),
+# so the bit-7 UPDATE of acpm_pmic_update is wrong for it: gs201 images are read-only (shim/acpm.c refuses TOUCH_RAILS_WRITE on gs201).
+_ACPM_RAIL_REGS_GS201 = (0x44, 0x45)
+_ACPM_BY_SOC = {"GS101": (_ACPM_PINS, _ACPM_RAIL_REGS), "GS201": (_ACPM_PINS_GS201, _ACPM_RAIL_REGS_GS201)}
 
 
 _GPU_PINS = {"mali": 0x1C500000, "id_expect": 0x92020010, "shader_present": 0x779FFF, "tiler_present": 0x1, "l2_present": 0x1, "stack_present": 0x7F,
@@ -141,26 +160,41 @@ def _gpu_job_values():
             "MAGIC_LO": 0x4C494F53, "MAGIC_HI": 0x50495845}   # 0x504958454C494F53 = "PIXELIOS" read as 8 ASCII bytes big-endian
 
 
-def _gpu_check(g):
-    """Fail the build if the gpu block moved a value shim/gpupower.c is allowed to write (it writes the PRESENT masks)."""
+# gs201 (cheetah): the READ-ONLY --gpu-probe and the L2-only --gpu-l2 (shim/gpul2.c) use the gpu block (build.sh refuses every other --gpu-* flag on gs201). Exactly these keys, each pinned to its
+# source (soc/google/gs201/soc.json notes.gpu: captured DT pd-g3d@18061E00 / pd-embedded_g3d@18062000 / mali@28000000, flexpmu_cal_local_gs201.h:421-441).
+_GPU_PINS_GS201 = {"pmu_g3d_cfg": 0x18061E00, "pmu_g3d_stat": 0x18061E04, "pmu_emb_cfg": 0x18062000, "pmu_emb_stat": 0x18062004,
+                   "cmu_g3d": 0x27F00000, "mali": 0x28000000,
+                   "id_expect": 0xA8620004, "l2_present": 0x1, "s2mpu_g3d0": 0x20080000}   # observed GPU_ID / L2_PRESENT (logs/cycle-20261121T110110Z.log); --gpu-l2 refuses otherwise
+
+
+def _gpu_check(g, soc="GS101"):
+    """Fail the build if the gpu block moved a value shim/gpupower.c is allowed to write (it writes the PRESENT masks).
+    On gs201 the block must be exactly the read-only probe's pinned addresses (no job/power/clock keys)."""
+    if soc == "GS201":
+        if set(g) != set(_GPU_PINS_GS201) or any(_num(g[k]) != v for k, v in _GPU_PINS_GS201.items()):
+            raise ValueError(f"gs201 gpu block {sorted(g)} != the pinned read-only probe keys (tools/boards.py _GPU_PINS_GS201); change the pin and its citation together")
+        return
     for k, want in _GPU_PINS.items():
         if k not in g or _num(g[k]) != want:
             raise ValueError(f"gpu.{k} = {g.get(k)!r}: pinned to {want:#x} (tools/boards.py _GPU_PINS, observed in docs/research/27); change the pin and its citation together")
 
 
-def _acpm_check(a):
+def _acpm_check(a, soc="GS101"):
     """Fail the build if the acpm block moved a pinned constant, or if a rail's voltage-code window is unknown or wrong while
     layout_verified / elem_unit_verified is 1. The window must equal what the regulator group (min + step * code) and the device-tree
     limits give: code = (uV - group_min_uv) / step_uv, 0..63 (vsel_mask 63)."""
-    for k, want in _ACPM_PINS.items():
+    if soc not in _ACPM_BY_SOC:
+        raise ValueError(f"acpm: no pinned ACPM constants for SoC {soc} (tools/boards.py _ACPM_BY_SOC)")
+    pins, rail_regs = _ACPM_BY_SOC[soc]
+    for k, want in pins.items():
         if _num(a[k]) != want:
             raise ValueError(f"acpm.{k} = {a[k]!r}: pinned to {want:#x} (tools/boards.py _ACPM_PINS, cited there); change the pin and its citation together")
     if _num(a["elem_unit"]) not in (1, 4) or _num(a["layout_verified"]) not in (0, 1) or _num(a["elem_unit_verified"]) not in (0, 1):
         raise ValueError("acpm.elem_unit must be 1 (bytes) or 4 (words); the verified flags 0 or 1")
-    if len(a["rails"]) != len(_ACPM_RAIL_REGS):
+    if len(a["rails"]) != len(rail_regs):
         raise ValueError("acpm.rails: expected the two touch rails LDO25M and LDO26M")
     armed = _num(a["layout_verified"]) or _num(a["elem_unit_verified"])
-    for r, reg in zip(a["rails"], _ACPM_RAIL_REGS):
+    for r, reg in zip(a["rails"], rail_regs):
         if _num(r["reg"]) != reg:
             raise ValueError(f"acpm.rails {r['name']}: reg {r['reg']!r}, pinned to {reg:#x}")
         lo, hi = r["vsel_min"], r["vsel_max"]
@@ -251,6 +285,13 @@ _ACPM_S11_REGS = {"STATUS1": 0x0C, "B2S_CTRL": 0x15, "B2S_OUT1": 0x16, "B2S_OUT2
                   "L1S_CTRL1": 0x41, "L1S_CTRL2": 0x42, "LDO_CTRL1": 0x52}
 
 
+# gs201: the sub PMIC is S2MPG13, READ-ONLY (--gpu-rails only; cites in soc/google/gs201/soc.json notes.s2mpg13). Same IPC transaction as S2MPG11 (speedy 1, addr 1),
+# its own register map (no STATUS1 in the PM block: COMMON_CTRL1 takes slot 0; LDO1S vsel L1S_CTRL, enable LDO_CTRL1 bits 1:0). Emitted as the same ACPM_S11_* macros.
+_ACPM_S13_REGS = {"COMMON_CTRL1": 0x0C, "B2S_CTRL": 0x11, "B2S_OUT1": 0x12, "B2S_OUT2": 0xBB, "B8S_CTRL": 0x1D, "B8S_OUT1": 0x1E, "B8S_OUT2": 0xBD,
+                  "L1S_CTRL": 0x2C, "L1S_CTRL2": 0xBF, "LDO_CTRL1": 0x48}
+_ACPM_SUB_PMIC = {"GS101": ("s2mpg11", _ACPM_S11_REGS), "GS201": ("s2mpg13", _ACPM_S13_REGS)}
+
+
 # the one S2MPG11 register --gpu-rail-on may write (pins; cites in soc.json acpm.s2mpg11 note): BUCK2S_CTRL mode field, two values; the window is derived
 _ACPM_S11_ON_PINS = {"reg": 0x15, "mask": 0xC0, "val_on": 0x40, "val_off": 0x00, "out1_reg": 0x16, "min_uv": 550000, "max_uv": 700000, "soft_start_us": 130}
 
@@ -283,24 +324,98 @@ def _acpm_s11_on_check(s11):
     return True
 
 
-def _acpm_s11_check(a):
-    """Returns True when every value is known (non-null); fails the build if a known value moved a pin. Null = unknown: --gpu-rails then refuses."""
-    s11 = a["s2mpg11"]
+def _acpm_s11_check(a, soc="GS101"):
+    """Returns True when every value is known (non-null); fails the build if a known value moved a pin. Null = unknown: --gpu-rails then refuses.
+    gs201 checks its S2MPG13 block (key s2mpg13) against _ACPM_S13_REGS with the same scalar pins."""
+    key, pinned_regs = _ACPM_SUB_PMIC[soc]
+    s11 = a[key]
     known = True
     for k, want in _ACPM_S11_PINS.items():
         if s11.get(k) is None:
             known = False
         elif _num(s11[k]) != want:
-            raise ValueError(f"acpm.s2mpg11.{k} = {s11[k]!r}: pinned to {want:#x} (tools/boards.py _ACPM_S11_PINS, cited there); change the pin and its citation together")
+            raise ValueError(f"acpm.{key}.{k} = {s11[k]!r}: pinned to {want:#x} (tools/boards.py _ACPM_S11_PINS, cited there); change the pin and its citation together")
     names = [r["name"] for r in s11["regs"]]
-    if names != list(_ACPM_S11_REGS):
-        raise ValueError(f"acpm.s2mpg11.regs: expected exactly {list(_ACPM_S11_REGS)} in that order, got {names}")
+    if names != list(pinned_regs):
+        raise ValueError(f"acpm.{key}.regs: expected exactly {list(pinned_regs)} in that order, got {names}")
     for r in s11["regs"]:
         if r["reg"] is None:
             known = False
-        elif _num(r["reg"]) != _ACPM_S11_REGS[r["name"]]:
-            raise ValueError(f"acpm.s2mpg11 {r['name']}: reg {r['reg']!r}, pinned to {_ACPM_S11_REGS[r['name']]:#x}")
+        elif _num(r["reg"]) != pinned_regs[r["name"]]:
+            raise ValueError(f"acpm.{key} {r['name']}: reg {r['reg']!r}, pinned to {pinned_regs[r['name']]:#x}")
     return known
+
+
+# gs201 (cheetah) DVFS pins, read from the captured cheetah DT (device/google/cheetah/hardware/kernel-devicetree.dts): exynos-dm acpm-ipc-channel = <0x01>
+# (l. 5078-5082); domain idx = cal_id & 0xFFFF: MIF 0xb040000 (l. 5094), INT 0xb040001 (l. 5165), CPUCL0/1/2 0xb040002/3/4 (l. 5102/5116/5130), G3D 0xb040005
+# (l. 8718), G3DL2 0xb040006 (l. 8738); OBSERVED fvmap type == index for dom 0..6 (logs/cycle-20261127T122000Z.log). The ceilings are the upper bound of what a
+# DVFS201_REQ image may ask, at or below the DT maxima: exynos-acme CL0 1803000 (l. 2494-2503), CL1 2348000 (l. 2474-2483), CL2 2850000 (l. 2514-2523), GPU
+# gpu_dvfs_max_freq 900000 (l. 8735). They are the first trial the user agreed to on 2026-11-27 (G3D 400000 / G3DL2 470000, CPUCL1 1836000, CPUCL2 2048000;
+# CPUCL0 kept at its init row 1197000); raising one means changing this pin, its citation and the soc.json ceiling together. MIF may be asked for its table
+# TOP row only (_ACPM_DVFS201_MIF_TOP, the gs101 --mif-clk rule; user OK 2026-11-27 after FREQ_GET showed MIF at its lowest row 421000, run 20261127T123303Z);
+# INT is never requested (acpm_gpudom.h class 3).
+_ACPM_DVFS201_CH = 1
+_ACPM_DVFS201_CEIL = {"CPUCL0": 1197000, "CPUCL1": 1836000, "CPUCL2": 2048000, "G3D": 400000, "G3DL2": 470000}
+_ACPM_DVFS201_DT_MAX = {"CPUCL0": 1803000, "CPUCL1": 2348000, "CPUCL2": 2850000, "G3D": 900000, "G3DL2": 900000}
+_ACPM_DVFS201_MIF_TOP = 3172000   # OBSERVED fvmap dom 0 lv 0 on cheetah (logs/cycle-20261127T122000Z.log), = soc.json MIF ceiling = row 0
+
+
+def _acpm_dvfs201_check(a):
+    """gs201: pinned channel and domain indexes, strictly decreasing observed rows, the reviewed ceilings (each a row, at or below the DT maximum)."""
+    dv = a["dvfs"]
+    if _num(dv["ch_id"]) != _ACPM_DVFS201_CH:
+        raise ValueError(f"acpm.dvfs.ch_id = {dv['ch_id']!r}: pinned to {_ACPM_DVFS201_CH} for gs201 (tools/boards.py _ACPM_DVFS201_CH, cited there)")
+    names = [d["name"] for d in dv["domains"]]
+    if names != list(_ACPM_DVFS_DOMS):
+        raise ValueError(f"acpm.dvfs.domains: expected exactly {list(_ACPM_DVFS_DOMS)} in that order, got {names}")
+    for d in dv["domains"]:
+        if _num(d["idx"]) != _ACPM_DVFS_DOMS[d["name"]]:
+            raise ValueError(f"acpm.dvfs {d['name']}: idx {d['idx']!r}, pinned to {_ACPM_DVFS_DOMS[d['name']]} (gs201 cal_id & 0xFFFF, the same as gs101)")
+        r = d["rates_khz"]
+        if not 2 <= len(r) <= _ACPM_DVFS_MAXLV or any(not isinstance(x, int) or x <= 0 for x in r) or any(x <= y for x, y in zip(r, r[1:])):
+            raise ValueError(f"acpm.dvfs {d['name']}: rates_khz must be 2..{_ACPM_DVFS_MAXLV} strictly decreasing positive integers")
+        if d["ceiling_khz"] not in r:
+            raise ValueError(f"acpm.dvfs {d['name']}: ceiling_khz {d['ceiling_khz']} is not one of the table rows")
+        if d["name"] in _ACPM_DVFS201_CEIL:
+            if d["ceiling_khz"] != _ACPM_DVFS201_CEIL[d["name"]] or d["ceiling_khz"] > _ACPM_DVFS201_DT_MAX[d["name"]]:
+                raise ValueError(f"acpm.dvfs {d['name']}: ceiling_khz {d['ceiling_khz']} != the gs201 pin {_ACPM_DVFS201_CEIL[d['name']]} (tools/boards.py _ACPM_DVFS201_CEIL) "
+                                 f"or above the DT maximum {_ACPM_DVFS201_DT_MAX[d['name']]}")
+        if d["name"] == "INT" and d["ceiling_khz"] != r[-1]:
+            raise ValueError(f"acpm.dvfs INT: ceiling_khz {d['ceiling_khz']} must be the LOWEST row {r[-1]} (never requested)")
+        if d["name"] == "MIF" and (d["ceiling_khz"] != _ACPM_DVFS201_MIF_TOP or r[0] != _ACPM_DVFS201_MIF_TOP):
+            raise ValueError(f"acpm.dvfs MIF: ceiling_khz {d['ceiling_khz']} and row 0 {r[0]} are pinned to {_ACPM_DVFS201_MIF_TOP} (the only MIF rate DVFS201_REQ may ask)")
+
+
+def dvfs201_requests(board, text):
+    """'NAME:KHZ,...' (build.sh DVFS201_REQ, gs201) -> 'IDX:KHZ,...' for the shim. Each NAME a CPU cluster or G3D/G3DL2 (never MIF/INT), at most once, KHZ an observed
+    fvmap row at or below the gs201 ceiling. The shim re-checks the same (acpm.c dvfs_rate_ok + acpm_gpudom.h class 3); refusing here keeps a bad request out of the image."""
+    soc = _DEVICES[board][2]["soc"].split("/")[1].upper()
+    if soc != "GS201":
+        raise ValueError(f"DVFS201_REQ is a gs201 switch (board {board} is {soc})")
+    a = BOARDS[board]["acpm"]
+    _acpm_dvfs201_check(a)
+    doms = {d["name"]: d for d in a["dvfs"]["domains"]}
+    out, seen = [], set()
+    for item in str(text).split(","):
+        if item.count(":") != 1:
+            raise ValueError(f"DVFS201_REQ item {item!r}: want NAME:KHZ")
+        name, khz = item.split(":")
+        if name not in _ACPM_DVFS201_CEIL and name != "MIF":
+            raise ValueError(f"DVFS201_REQ {name!r}: only {list(_ACPM_DVFS201_CEIL) + ['MIF']} may be requested (never INT)")
+        if name in seen:
+            raise ValueError(f"DVFS201_REQ {name}: named twice")
+        seen.add(name)
+        if not khz.isascii() or not khz.isdigit() or str(int(khz)) != khz:
+            raise ValueError(f"DVFS201_REQ {name}:{khz!r}: not a plain decimal kHz number")
+        k, d = int(khz), doms[name]
+        if name == "MIF" and k != _ACPM_DVFS201_MIF_TOP:
+            raise ValueError(f"DVFS201_REQ MIF:{k}: MIF may be asked for its table top row {_ACPM_DVFS201_MIF_TOP} only")
+        if k not in d["rates_khz"] or k > d["ceiling_khz"]:
+            raise ValueError(f"DVFS201_REQ {name}:{k}: not an observed fvmap row at or below the ceiling {d['ceiling_khz']} (rows {d['rates_khz']})")
+        out.append(f"{d['idx']}:{k}")
+    if not out:
+        raise ValueError("DVFS201_REQ: empty")
+    return ",".join(out)
 
 
 def _acpm_dvfs_check(a):
@@ -364,10 +479,10 @@ def dvfs_requests(board, csv):
     return vals
 
 
-def _acpm_macros(v):
+def _acpm_macros(v, soc="GS101"):
     """ACPM_* macros for shim/acpm.c (soc.json "acpm", docs/research/23). null vsel_min/vsel_max = unknown (VSEL_KNOWN 0)."""
     a = v["acpm"]
-    _acpm_check(a)
+    _acpm_check(a, soc)
     out = []
 
     def n(name, value):
@@ -388,15 +503,19 @@ def _acpm_macros(v):
     n("LAYOUT_VERIFIED", a["layout_verified"])
     n("ELEM_UNIT", a["elem_unit"])
     n("ELEM_UNIT_VERIFIED", a["elem_unit_verified"])
+    if "pwrkey" in a:	# gs201: S2MPG12 PM STATUS1 power-key level (READ only, shim PWRKEY_READ / acpm_pwrkey_read)
+        n("PWRKEY_REG", a["pwrkey"]["reg"])
+        n("PWRKEY_BIT", a["pwrkey"]["bit"])
     for i, r in enumerate(a["rails"]):
         n(f"RAIL{i}_REG", r["reg"])
         known = r["vsel_min"] is not None and r["vsel_max"] is not None
         n(f"RAIL{i}_VSEL_KNOWN", 1 if known else 0)
         n(f"RAIL{i}_VSEL_MIN", r["vsel_min"] if known else 0)
         n(f"RAIL{i}_VSEL_MAX", r["vsel_max"] if known else 0)
-    if "s2mpg11" in a:
-        s11 = a["s2mpg11"]
-        known = _acpm_s11_check(a)
+    sub_key = _ACPM_SUB_PMIC.get(soc, ("s2mpg11",))[0]
+    if sub_key in a:
+        s11 = a[sub_key]
+        known = _acpm_s11_check(a, soc)
         n("S11_KNOWN", 1 if known else 0)
         if known:
             n("S11_SPEEDY", s11["speedy_ch"])
@@ -410,7 +529,9 @@ def _acpm_macros(v):
             n("S11_LDO1_MIN_UV", s11["ldo1_min_uv"])
             n("S11_LDO1_STEP_UV", s11["ldo1_step_uv"])
             out.append(f"#define ACPM_S11_LDO1_VSEL_MASK {_num(s11['ldo1_vsel_mask']):#x}")
-            on_known = _acpm_s11_on_check(s11)
+            if soc != "GS101" and "rail_on" in s11:
+                raise ValueError(f"acpm.{sub_key}.rail_on: no sub-PMIC writer is reviewed for {soc} (read-only, shim/acpm.c)")
+            on_known = _acpm_s11_on_check(s11) if soc == "GS101" else False
             n("S11_ON_KNOWN", 1 if on_known else 0)
             if on_known:
                 r = s11["rail_on"]
@@ -433,7 +554,24 @@ def _acpm_macros(v):
         n("SLC_ASYNC_CH", sl["async_ch_id"])
         out.append(f"#define ACPM_SLC_PT_VERSION {_num(sl['pt_version']):#x}")
         n("SLC_KNOWN_MAJOR", sl["known_major"])
-    if "dvfs" in a:
+    if "dvfs" in a and soc == "GS201":
+        # gs201 (shim/dvfs201.c): the tables and indexes only; none of the gs101 MIF / GPU-pair / touch-probe macros, so mifclk.c and gpuclk.c stay stubs here
+        _acpm_dvfs201_check(a)
+        doms = a["dvfs"]["domains"]
+        n("DVFS_CH", a["dvfs"]["ch_id"])
+        n("DVFS_N", len([d for d in doms if d["name"] not in _ACPM_DVFS_GPU + _ACPM_DVFS_MEM]))
+        n("DVFS_NALL", len(doms))
+        out.append("#define ACPM_DVFS_GPU_IDXS " + ", ".join(str(d["idx"]) for d in doms if d["name"] in _ACPM_DVFS_GPU))
+        out.append("#define ACPM_DVFS_MEM_IDXS " + ", ".join(str(d["idx"]) for d in doms if d["name"] in _ACPM_DVFS_MEM))
+        n("DVFS_MAXLV", _ACPM_DVFS_MAXLV)
+        out.append("#define ACPM_DVFS_IDXS " + ", ".join(str(d["idx"]) for d in doms))
+        out.append("#define ACPM_DVFS_NAMES " + ", ".join('"%s"' % d["name"] for d in doms))
+        out.append("#define ACPM_DVFS_CEILS " + ", ".join(str(d["ceiling_khz"]) for d in doms))
+        out.append("#define ACPM_DVFS_NRS " + ", ".join(str(len(d["rates_khz"])) for d in doms))
+        out.append("#define ACPM_DVFS_ROWS " + ", ".join("{ " + ", ".join(str(x) for x in d["rates_khz"]) + " }" for d in doms))
+        n("DVFS201_MIF_IDX", _ACPM_DVFS_DOMS["MIF"])
+        n("DVFS201_MIF_TOP_KHZ", _ACPM_DVFS201_MIF_TOP)
+    elif "dvfs" in a:
         _acpm_dvfs_check(a)
         doms = a["dvfs"]["domains"]
         n("DVFS_CH", a["dvfs"]["ch_id"])
@@ -547,11 +685,18 @@ def c_header(board: str) -> str:
         "FB_BASE": "fb_base", "FB_SIZE": "fb_size", "FB_W": "fb_width",
         "FB_H": "fb_height", "FB_STRIDE": "fb_stride", "UFS_BASE": "ufs_base",
         "UFS_PRDT_BYTE_GRAN": "ufs_prdt_byte_gran", "UART_BASE": "uart_base",
+        "USB_BASE": "usb_base",
         "DECON_BASE": "decon_base", "NR_CPUS": "cpu_count",
         "PSCI_SYSTEM_RESET": "psci_system_reset",
     }
+    # Optional: the board's ramoops window, so the probe can write its first pstore
+    # checkpoint before it parses the FDT (device DT, e.g. ramoops_mem@fd3ff000).
+    names.update({"PSTORE_BASE": "pstore_base", "PSTORE_SIZE": "pstore_size",
+                  "PSTORE_CONSOLE_SIZE": "pstore_console_size"})
     lines = ["/* Generated from tools/boards.py; do not edit. */", "#pragma once"]
     for macro, key in names.items():
+        if key in ("pstore_base", "pstore_size", "pstore_console_size", "usb_base") and key not in values:
+            continue        # optional: sweet (sm7150) has no usb_base; shim/usbprobe.h falls back without it
         value = 8 if key == "cpu_count" else values[key]
         lines.append(f"#define {macro} {value}" if key == "cpu_count" else f"#define {macro} {value:#x}UL")
     for i, mpidr in enumerate(values["cpu_mpidrs"]):
@@ -567,7 +712,9 @@ def c_header(board: str) -> str:
         lines.append(f"#define SOC_{name} {1 if name == this_soc else 0}")
     for key, addr in sorted(values.get("wlan", {}).items()):
         lines.append(f"#define WLAN_{key.upper()} {int(addr, 0):#x}UL")
-    if "gpu" in values:
+    if "gpu" in values and this_soc == "GS201":
+        _gpu_check(values["gpu"], this_soc)
+    elif "gpu" in values:
         _gpu_check(values["gpu"])
         for k, v in _gpu_job_values().items():
             lines.append(f"#define GPU_JOB_{k} {v:#x}u")
@@ -578,7 +725,7 @@ def c_header(board: str) -> str:
     if "touch_chip_id" in values:
         lines += _touch_macros(values)
     if "acpm" in values:
-        lines += _acpm_macros(values)
+        lines += _acpm_macros(values, this_soc)
     lines += _el2_macros(values)
     lines.append(f"#define BOARD_BLUEJAY {1 if this_soc == 'GS101' else 0}")
     lines.append(f"#define BOOT_HEADER_VERSION {values['boot_header_version']}")
@@ -622,7 +769,8 @@ def wlan_seq_render(doc, path="wlan_seq.json") -> str:
         blk = "WLB_NONE" if r["blk"] is None else "WLB_" + r["blk"]
         return f"\t{{ {step}u, WLK_{r['kind'].upper()}, {blk}, {r['off']:#x}u, {r['mask']:#x}u, {r['value']:#x}u, {a}u, {b}u }},"
 
-    out = ["/* Generated from soc/google/gs101/wlan_seq.json by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
+    src = os.path.relpath(path, ROOT) if os.path.isabs(path) else "soc/google/gs101/wlan_seq.json"	# the gs101 header text is unchanged (byte-identical bluejay output)
+    out = [f"/* Generated from {src} by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
            f'#define WLAN_SEQ_SHA256 "{sha}"', f"#define WLAN_SEQ_NROWS {len(rows)}u", f"#define WLAN_SEQ_NTEAR {len(tear)}u", f"#define WLAN_SEQ_LAST {last}u",
            f"#define WLAN_SEQ_DEFAULT_N {int(doc['default_last_step'])}u", "",
            "enum { " + ", ".join(f"WLK_{k.upper()}" for k in _WLAN_SEQ_KINDS) + " };",
@@ -650,6 +798,7 @@ if __name__ == "__main__":
     parser.add_argument("--mif-clk-level-check", metavar="KHZ", help="validate a --mif-clk-level request, print the kHz")
     parser.add_argument("--mif-clk-levels", action="store_true", help="print the rows --mif-clk-level accepts")
     parser.add_argument("--gpu-clk-level-check", metavar="N", help="validate a --gpu-clk-level request, print 'G3DL2_kHz G3D_kHz'")
+    parser.add_argument("--dvfs201-check", metavar="NAME:KHZ,...", help="gs201: validate a DVFS201_REQ list, print 'IDX:KHZ,...'")
     args = parser.parse_args()
     if args.mif_clk_levels:
         print(" ".join(str(m) for m, _ in _MIF_INT_MAP))
@@ -661,6 +810,11 @@ if __name__ == "__main__":
     elif args.gpu_clk_level_check is not None:
         try:
             print(" ".join(str(x) for x in gpu_clk_level(args.board, args.gpu_clk_level_check)))
+        except (ValueError, KeyError) as exc:
+            raise SystemExit(f"error: {exc}")
+    elif args.dvfs201_check is not None:
+        try:
+            print(dvfs201_requests(args.board, args.dvfs201_check))
         except (ValueError, KeyError) as exc:
             raise SystemExit(f"error: {exc}")
     elif args.dvfs_check is not None:

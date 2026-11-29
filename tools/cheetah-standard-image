@@ -1,0 +1,125 @@
+#!/bin/bash
+# cheetah (Pixel 7 Pro) STANDARD boot image in one command (user 2026-11-28: today's working state becomes the default).
+#
+#   tools/cheetah-standard-image --out DIR [--wdt SECONDS] [--extra "TOKENS"] [--no-wifi] [--overlay OVERLAY.bin] [--kernel KERNEL]
+#
+# Command line: device/google/cheetah/standard/boot-args.txt (one token per line, '#' comments).
+#   --wdt N      unattended cycle image: WDT_ARMED=1 and sweetwdt_stop=N (tools/cheetah-cycle needs both); without it the image is for the
+#                human: the watchdog stays petted and the phone stays in iOS.
+#   --extra      more tokens appended last (a knob for one run; a token that is already in the file wins, XNU takes the first).
+#   --sweetenv-add "A=1,B=2"   extra assignments for backboardd's sweetenv entry (e.g. SWEETGL_STALL=1 for the stutter witness).
+#   --no-wifi    no credentials and no Wi-Fi firmware in the payload, the sweetwlan* tokens are dropped.
+#   --overlay    a dev overlay as ramdisk (not needed with the standard root: an overlay carrying launchd.plist REPLACES the root's job list).
+#   --kernel     use this kernel instead of building the local hcd kernel.
+#   --panel-log  the shim writes its log on the panel (default: it draws nothing, the bootloader splash stays until iOS draws).
+# Kernel: by default the local stack with cheetah's own BCM.hcd embedded (tools/bcm-hcd-stack + tools/xnu-local-build --label hcd); the
+#   firmware never enters git. Root: the standard root of pixelios-userland tools/build-cheetah-standard-root.sh (flashed by the human).
+# Inputs outside git (env overrides): BCM_HCD, GPUFW, WLANFW, BOOT_LOGO_PNG (only when set: iOS ProgressUI apple-logo@3x~iphone.png, the shim's
+#   boot logo, skipped when absent), and the repo's .env (PIXOS_WIFI_SSID / _PSK / _SECURITY). The Wi-Fi
+#   credential blob lives only in a 0700 dir under /run/user/$UID and is deleted right after mkpayload; nothing secret is printed.
+# Ends with one RESULT line: PASS (exit 0) or FAIL (exit 1).
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+REPO=$PWD
+A=$HOME/pixelios-artifacts
+BCM_HCD=${BCM_HCD:-$A/cheetah-fw/firmware/brcm/BCM.hcd}
+BCM_SHA=c42039b351c9254a475a9eab8f090a2564901dd0aaca44c7412908ecd6929ff4     # xnu patch 0437 SBU_HCD_CHEETAH_SHA256
+GPUFW=${GPUFW:-$A/cheetah-fw/gpu/mali_csffw-legacy-r56p0.bin}
+WLANFW=${WLANFW:-$A/cheetah-fw/wlanfw-cheetah-s.bin}
+ARGS_FILE=$REPO/device/google/cheetah/standard/boot-args.txt
+DVFS="MIF:3172000,G3DL2:470000,G3D:400000,CPUCL1:1836000,CPUCL2:2048000"   # the DVFS201_REQ every run of 2026-11-27/28 used
+out="" wdt="" extra="" wifi=1 overlay="" kernel="" envadd="" panel_log=0
+fail() { echo "RESULT: FAIL cheetah-standard-image: $*"; exit 1; }
+while [ $# -gt 0 ]; do case "$1" in
+	--out) out=${2:-}; shift ;;
+	--wdt) wdt=${2:-}; shift ;;
+	--extra) extra=${2:-}; shift ;;
+	--no-wifi) wifi=0 ;;
+	--overlay) overlay=${2:-}; shift ;;
+	--kernel) kernel=${2:-}; shift ;;
+	--sweetenv-add) envadd=${2:-}; shift ;;
+	--panel-log) panel_log=1 ;;
+	-h|--help) sed -n '2,/^set -uo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+	*) fail "unknown argument $1" ;;
+esac; shift; done
+[ -n "$out" ] || fail "--out DIR is required"
+[ -z "$wdt" ] || [[ $wdt =~ ^[0-9]+$ && $wdt -ge 120 ]] || fail "--wdt wants seconds >= 120"
+for f in "$ARGS_FILE" "$GPUFW"; do [ -f "$f" ] || fail "missing $f"; done
+[ -z "$overlay" ] || [ -f "$overlay" ] || fail "missing overlay $overlay"
+
+# command line
+cmd=$(grep -v '^[[:space:]]*#' "$ARGS_FILE" | tr -s ' \n' '\n' | grep -v '^$')
+[ "$wifi" = 1 ] || cmd=$(printf '%s\n' "$cmd" | grep -v '^sweetwlan')
+[ -z "$envadd" ] || { [[ $envadd =~ ^[A-Za-z0-9_]+=[^\ \;]*(,[A-Za-z0-9_]+=[^\ \;]*)*$ ]] || fail "--sweetenv-add wants VAR=value[,VAR=value]"; cmd=$(printf '%s\n' "$cmd" | sed "s#^\(sweetenv=backboardd:[^;]*\)#\1,$envadd#"); }
+[ -z "$wdt" ] || cmd=$(printf '%s\nsweetwdt_stop=%s\n' "$cmd" "$wdt")
+[ -z "$extra" ] || cmd=$(printf '%s\n%s\n' "$cmd" "$(printf '%s' "$extra" | tr -s ' ' '\n')")
+cmdline=$(printf '%s\n' "$cmd" | grep -v '^$' | paste -sd' ')
+[ ${#cmdline} -le 2047 ] || fail "command line ${#cmdline} chars > 2047 (BOOT_LINE_LENGTH)"
+
+# kernel
+if [ -z "$kernel" ]; then
+	[ -f "$BCM_HCD" ] || fail "missing $BCM_HCD (cheetah's own BT firmware, kept outside git)"
+	H=$A/scratch/hcd-cheetah-stack
+	r=$(LC_ALL=C LANG=C LANGUAGE=C tools/bcm-hcd-stack --hcd "$BCM_HCD" --sha256 "$BCM_SHA" --out "$H" 2>&1 | tail -1)
+	case "$r" in "RESULT: PASS"*) ;; *) fail "bcm-hcd-stack: $r" ;; esac
+	r=$(tools/xnu-local-build --stack "$H" --label hcd 2>&1 | grep '^RESULT' | tail -1)
+	case "$r" in "RESULT: PASS"*) ;; *) fail "xnu-local-build: $r" ;; esac
+	kernel=$A/localbuild/work/hcd/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/kernel.development.sweet
+fi
+[ -f "$kernel" ] || fail "missing kernel $kernel"
+
+# payload (credentials only in a private tmpfs dir, deleted on every path)
+d=$(mktemp -d "/run/user/$(id -u)/pixos-std.XXXXXX") || fail "no private dir under /run/user"
+chmod 700 "$d"
+blob=""
+blob_rm() {   # the blob's own mkwlancred dir (mkdtemp "wlancred-*" under $XDG_RUNTIME_DIR), nothing else
+	local bd
+	[ -n "$blob" ] || return 0
+	bd=$(dirname "$blob")
+	case "$(basename "$bd")" in wlancred-*) rm -rf "$bd" ;; *) rm -f "$blob" ;; esac
+	blob=""
+}
+trap 'rm -rf "$d"; blob_rm' EXIT
+python3 -I tools/mkadt.py --board cheetah "$d/cheetah.adt" >/dev/null 2>&1 || fail "mkadt --board cheetah"
+mkp=(python3 tools/mkpayload.py "$kernel" "$d/cheetah.adt" "$d/xnu.payload" --board cheetah --gpufw "$GPUFW" --cmdline "$cmdline")
+[ -z "$overlay" ] || mkp+=(--ramdisk "$overlay")
+if [ "$wifi" = 1 ]; then
+	[ -f "$WLANFW" ] || fail "missing $WLANFW"
+	[ -f "$REPO/.env" ] || fail "no .env with the Wi-Fi credentials (or pass --no-wifi)"
+	python3 -I - "$REPO/.env" "$d/env2" <<'PY' || fail "Wi-Fi credentials incomplete in .env"
+import os, sys
+m = {'PIXOS_WIFI_SSID': 'PIXOS_WIFI2_SSID', 'PIXOS_WIFI_PSK': 'PIXOS_WIFI2_PSK', 'PIXOS_WIFI_SECURITY': 'PIXOS_WIFI2_SECURITY'}
+v = {}
+for ln in open(sys.argv[1]):
+    ln = ln.strip()
+    if '=' in ln and ln.split('=', 1)[0] in m:
+        k, x = ln.split('=', 1)
+        v[m[k]] = x
+if set(v) != set(m.values()):
+    sys.exit(1)
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, 'w') as f:
+    for k in m.values():
+        f.write(f'{k}={v[k]}\n')
+PY
+	blob=$(cd "$d" && python3 -I "$REPO/tools/mkwlancred.py" --env "$d/env2" --net 2 2>&1 | sed -n 's/^wlancred: //p' | head -1)
+	rm -f "$d/env2"
+	[ -n "$blob" ] && [ -f "$blob" ] || fail "mkwlancred produced no blob"
+	mkp+=(--wlanfw "$WLANFW" --wlancred "$blob")
+fi
+"${mkp[@]}" > "$d/mkp.log" 2>&1 || { tail -3 "$d/mkp.log"; fail "mkpayload"; }
+blob_rm
+
+# boot image
+envs=(DVFS201_REQ="$DVFS" XNU_UFS=1)
+# boot screen (user 2026-11-28): by default the shim draws nothing (PANEL_QUIET), so the bootloader's Google logo stays until iOS draws its
+# boot logo; --panel-log keeps the shim's text on the panel; BOOT_LOGO_PNG=<ProgressUI apple-logo@3x~iphone.png> draws iOS' logo instead
+if [ "$panel_log" = 1 ]; then :; elif [ -n "${BOOT_LOGO_PNG:-}" ] && [ -f "$BOOT_LOGO_PNG" ]; then envs+=(BOOT_LOGO="$BOOT_LOGO_PNG"); else envs+=(PANEL_QUIET=1); fi
+[ -z "$wdt" ] || envs+=(WDT_ARMED=1)
+pixargs=(build cheetah --avb --usb-gadget --boot-xnu "$d/xnu.payload" --out "$out")
+[ "$wifi" = 0 ] || pixargs=(build cheetah --avb --usb-gadget --wlan-hold --boot-xnu "$d/xnu.payload" --out "$out")
+env "${envs[@]}" tools/pix "${pixargs[@]}" > "$d/pix.log" 2>&1 || { grep -i 'error\|fail' "$d/pix.log" | head -5; fail "tools/pix build"; }
+[ -f "$out/shim-boot-avb.img" ] || fail "no $out/shim-boot-avb.img"
+printf '%s\n' "$cmdline" > "$out/standard-cmdline.txt"
+echo "cheetah-standard-image: wifi=$wifi wdt=${wdt:-off} overlay=${overlay:-none} kernel_sha=$(sha256sum "$kernel" | cut -c1-12) cmdline_chars=${#cmdline}"
+echo "RESULT: PASS cheetah-standard-image $out/shim-boot-avb.img"

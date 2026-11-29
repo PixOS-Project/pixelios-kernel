@@ -19,7 +19,20 @@
 #include "acpm.h"
 #include "gpurails.h"
 
-#if SOC_GS101 && defined(ACPM_S11_NREG) && defined(ACPM_S11_KNOWN) && ACPM_S11_KNOWN
+/*
+ * gs201 (cheetah): the sub PMIC is S2MPG13 (soc/google/gs201/soc.json acpm.s2mpg13 +
+ * notes.s2mpg13), read through the same acpm_s11_read FUNC_READ. Same slot order; slot 0 is
+ * COMMON_CTRL1 (the S2MPG13 PM block has no STATUS1), slot 7 is L1S_CTRL (vsel), and LDO1S's mode
+ * is LDO_CTRL1 bits 1:0 (s2mpg13-regulator.c:217-218, ENABLE_MASK_1_0), not gs101's bits 5:4. BUCK
+ * mode bits 7:6 and the uV formulas are the same (register.h:578-588).
+ */
+#if SOC_GS201
+#define RAIL_LDO1_MODE_SHIFT	0u
+#else
+#define RAIL_LDO1_MODE_SHIFT	4u
+#endif
+
+#if (SOC_GS101 || SOC_GS201) && defined(ACPM_S11_NREG) && defined(ACPM_S11_KNOWN) && ACPM_S11_KNOWN
 
 __attribute__((noipa)) static unsigned put_txt(char *dst, unsigned cap, unsigned pos, const char *s)
 {
@@ -91,31 +104,44 @@ static void say_kv(const char *a, const char *k1, uint32_t v1, const char *k2, u
 	emit(line, p);
 }
 
-static const char *rname(unsigned k)
+static const char *rname(uint32_t k)
 {
+	/* style-allow: assert an out-of-range slot is named REG? by design (host test) */
 	switch (k) {
+#if SOC_GS201
+	case 0: return "COMMON_CTRL1";
+#else
 	case 0: return "STATUS1";
+#endif
 	case 1: return "B2S_CTRL";
 	case 2: return "B2S_OUT1";
 	case 3: return "B2S_OUT2";
 	case 4: return "B8S_CTRL";
 	case 5: return "B8S_OUT1";
 	case 6: return "B8S_OUT2";
+#if SOC_GS201
+	case 7: return "L1S_CTRL";
+#else
 	case 7: return "L1S_CTRL1";
+#endif
 	case 8: return "L1S_CTRL2";
 	case 9: return "LDO_CTRL1";
-	default: return "REG?";	/* ACPM_S11_NREG is 10 (soc.json): a longer list needs a name here, show it instead of mislabelling it */
+	/* ACPM_S11_NREG is 10 (soc.json): a longer list needs a name here, show it instead of
+	 * mislabelling it */
+	default: return "REG?";
 	}
 }
 
 static const char *mname(uint32_t mode)
 {
+	/* style-allow: assert ACPM rail client: ten cited registers, values are soc.json data */
 	switch (mode) {
 	case 0: return "off";
 	case 1: return "SUSPEND,DT default";
 	case 2: return "on-PWREN_MIF";
 	case 3: return "on-normal";
-	default: return "mode?";	/* the callers mask the field to 2 bits (0..3): unreachable, but never mislabel */
+	/* the callers mask the field to 2 bits (0..3): unreachable, but never mislabel */
+	default: return "mode?";
 	}
 }
 
@@ -141,6 +167,7 @@ static void decode(const char *rail, uint32_t mode, uint32_t uv)
  * all ten registers were read (return 0); T-a214 review F1 */
 int gpu_rails_uv(uint32_t *b2s_uv, uint32_t *b8s_uv)
 {
+	/* style-allow: assert either pointer may be 0 by design (host test) */
 	struct acpm_cfg c;
 	struct acpm_trace t;
 	struct acpm_chan h;
@@ -214,7 +241,8 @@ int gpu_rails_uv(uint32_t *b2s_uv, uint32_t *b8s_uv)
 			*b2s_uv = ACPM_S11_BUCK_MIN_UV + ACPM_S11_BUCK_STEP_UV * v[2];
 		if (b8s_uv)
 			*b8s_uv = ACPM_S11_BUCK_MIN_UV + ACPM_S11_BUCK_STEP_UV * v[5];
-		decode("LDO1S(VDD_G3D_M) ", (v[9] >> 4) & 3u, ACPM_S11_LDO1_MIN_UV + ACPM_S11_LDO1_STEP_UV * (v[7] & ACPM_S11_LDO1_VSEL_MASK));
+		decode("LDO1S(VDD_G3D_M) ", (v[9] >> RAIL_LDO1_MODE_SHIFT) & 3u,
+		    ACPM_S11_LDO1_MIN_UV + ACPM_S11_LDO1_STEP_UV * (v[7] & ACPM_S11_LDO1_VSEL_MASK));
 		say("decode note: ", "mode 1 is the DT default of CPU rails too; OUT1 live = guess");
 	}
 	say("result: ", got == ACPM_S11_NREG ? "all registers read" : "FAILED, see above");
@@ -228,7 +256,7 @@ int gpu_rails(void)
 	return gpu_rails_uv(0, 0);
 }
 
-#else	/* not gs101 / config unknown (null value): refuse, zero ACPM traffic */
+#else	/* not gs101/gs201 / config unknown (null value): refuse, zero ACPM traffic */
 
 int gpu_rails_uv(uint32_t *b2s_uv, uint32_t *b8s_uv)
 {

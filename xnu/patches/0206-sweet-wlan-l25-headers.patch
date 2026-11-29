@@ -1432,10 +1432,10 @@ index 00000000..eae652b2
 +#endif /* SWEET_WLAN_L25_H */
 diff --git a/bsd/dev/sweet_wlan_l25_hs.h b/bsd/dev/sweet_wlan_l25_hs.h
 new file mode 100644
-index 00000000..113b3d49
+index 00000000..b4b2ca28
 --- /dev/null
 +++ b/bsd/dev/sweet_wlan_l25_hs.h
-@@ -0,0 +1,2362 @@
+@@ -0,0 +1,2387 @@
 +/*
 + * L25 host 4-way and L26 ping of the W-D4e engine (T-38cc; SPEC-WIFI Part E TRANSPORT block s.2): the poll loop over rings 2/3/4, rx completions -> swdp_net_rx -> swj_rx (H6),
 + * M2/M4 as tx posts (H7), the key installs H8-H10 after M4 has left, then the static-IP ARP + ICMP echo run (DP13). Every bus store goes through swg_dp_exec (DP15) or swg_e_call(_secret).
@@ -1464,6 +1464,7 @@ index 00000000..113b3d49
 +#define SWL25_ARP_MS      1000u         /* wait after each ARP request [decision] */
 +#define SWL25_TAIL_MS     2000u         /* wait for the last echo reply [decision] */
 +#define SWL25_RXD_PER_PASS 8u           /* D2H items handled per ring per poll pass */
++#define SWL25_WLC_GET_BSSID 23u          /* WLC_GET_BSSID (6 B); moved above swl25_go for the L25 AA read (patch 0421) [src refs/wlan-stage5/wlioctl_defs.h.new:703] */
 +
 +/* ---- T-924f witness (W-JOIN L25, score 2: M1 x6, M2 x6, no M3): the dongle's own tx counters around the first M2 tell "frame dropped in the dongle" from "frame sent, AP did not answer".
 + * Request: WLC_GET_VAR "counters" (read-only, no argument; the bytes after the name are zero). Reply: wl_cnt_info_t {u16 version, u16 datalen} then, for version 30 (WL_CNT_VERSION_XTLV), XTLV tuples
@@ -1838,10 +1839,10 @@ index 00000000..113b3d49
 +
 +/* once per boot: station MAC (SPA) and BSSID (AA) used for the PTK, the RSNE sent in M2 (assoc) and the beacon RSNE; all public on the air, no key material [read from source: swl25_cfg, swj_ctx_init] */
 +static void
-+swl25_witness_ctx(const struct swl25_cfg *c, const uint8_t mac[6])
++swl25_witness_ctx(const struct swl25_cfg *c, const uint8_t mac[6], const uint8_t aa[6])
 +{
 +	printf("SWEET WLAN: L25 witness addr spa=%02x:%02x:%02x:%02x:%02x:%02x aa=%02x:%02x:%02x:%02x:%02x:%02x\n",
-+	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], c->bssid[0], c->bssid[1], c->bssid[2], c->bssid[3], c->bssid[4], c->bssid[5]);
++	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], aa[0], aa[1], aa[2], aa[3], aa[4], aa[5]);
 +	printf("SWEET WLAN: L25 witness rsne_assoc %u B\n", (unsigned)c->rsne_assoc_len);
 +	swl25_hexlines("rsne_assoc", c->rsne_assoc, c->rsne_assoc_len);
 +	printf("SWEET WLAN: L25 witness rsne_beacon %u B\n", (unsigned)c->rsne_beacon_len);
@@ -2262,8 +2263,8 @@ index 00000000..113b3d49
 +swl25_go(struct swg_wx *x, unsigned lv, struct swl25h *h)
 +{
 +	const struct swl25_cfg *c = x->l25c;
-+	uint8_t mac[6];
-+	int ex;
++	uint8_t mac[6], aa[6];
++	int ex, aa_fw = 0;
 +
 +	if (c == NULL) {
 +		return swl25_gap(x, "L25 not run: no join context (the glue delivers no station MAC, BSSID, PMK, RSNE or addresses yet)");
@@ -2277,6 +2278,31 @@ index 00000000..113b3d49
 +	if (ex != 0 || x->d4dstop) {
 +		return ex;
 +	}
++	memcpy(aa, c->bssid, 6);
++	/* patch 0421 (cheetah): the PTK's AA must be the BSSID the firmware ASSOCIATED to, not the scan record's. A wildcard
++	 * join can land on a second BSSID of the same SSID: observed 2026-11-20 (log w25-20261120T133532Z), scan record
++	 * <AP BSSID>, the AP's EAPOL source <AP BSSID + 1>, so M1 was dropped (src_ok=0) and no M2 was sent.
++	 * WLC_GET_BSSID is a read-only GET the keep path already uses; on failure the scan record stays with a GAP. */
++	{
++		struct swd4b_ioctl_d2h cm;
++		uint8_t rsp[8];
++
++		memset(rsp, 0, sizeof rsp);
++		memset(&cm, 0, sizeof cm);
++		if (swg_e_call(x, SWL25_WLC_GET_BSSID, "WLC_GET_BSSID", "", NULL, 0u, 6u, 1, 6u, rsp, 1, &cm, NULL) == 0 && !x->d4dstop &&
++		    cm.status == 0 && cm.resp_len >= 6u && !swl25_zero(rsp, 6u)) {
++			if (memcmp(rsp, aa, 6) != 0) {
++				printf("SWEET WLAN: L25 BSSID from the firmware %02x:%02x:%02x:%02x:%02x:%02x (scan said %02x:%02x:%02x:%02x:%02x:%02x)\n",
++				    rsp[0], rsp[1], rsp[2], rsp[3], rsp[4], rsp[5], aa[0], aa[1], aa[2], aa[3], aa[4], aa[5]);
++			}
++			memcpy(aa, rsp, 6);
++			aa_fw = 1;
++		} else {
++			swl_gap("l25", "WLC_GET_BSSID failed; the scan record's BSSID is used (a second AP BSSID would break the PTK)", "high");
++		}
++	}
++	memcpy(x->aa, aa, 6);
++	x->aa_set = (uint8_t)aa_fw;        /* patch 0421: the glue's L25 judge follows this value (the flow create must work with the real AP) */
 +	if ((swl25_probe_arm & 1u) != 0u) {       /* LOWCLK B3 P1 (patch 0363): sweetprobe=1 only, once */
 +		swl25_probe_arm &= ~1u;
 +		ex = swl25_probe_wifi(x, "l25start");
@@ -2285,7 +2311,7 @@ index 00000000..113b3d49
 +		}
 +	}
 +	memcpy(h->l.mac, mac, 6);
-+	memcpy(h->l.gwmac, c->bssid, 6);
++	memcpy(h->l.gwmac, aa, 6);
 +	if (swd_rings[3].isz != SWDP_ISZ_TX_CMPLT || swd_rings[4].isz != SWDP_ISZ_RX_CMPLT) {
 +		return swl25_gap(x, "L25 not run: ring 3/4 item sizes differ from the tx status / rx complete sizes");
 +	}
@@ -2297,13 +2323,13 @@ index 00000000..113b3d49
 +	swdp_ring_init(&h->r4, h->l.env.depth_d2h[2]);
 +	swdp_book_init(&h->txb, SWDP_TX_RID);
 +	/* T-9d71: the AP compares the RSNE in M2 with the one it stored from the association request (`RSN_IE Different in msg 2`); the association request was built by the firmware, so M2 carries what the firmware sent when it was read */
-+	if (swj_ctx_init_ex(&h->sup, c->pmk, mac, c->bssid, h->arsne_len != 0u ? h->arsne : c->rsne_assoc, h->arsne_len != 0u ? h->arsne_len : c->rsne_assoc_len, c->rsne_beacon, c->rsne_beacon_len, h->arsne_len != 0u) != 0) {
++	if (swj_ctx_init_ex(&h->sup, c->pmk, mac, aa, h->arsne_len != 0u ? h->arsne : c->rsne_assoc, h->arsne_len != 0u ? h->arsne_len : c->rsne_assoc_len, c->rsne_beacon, c->rsne_beacon_len, h->arsne_len != 0u) != 0) {
 +		return swl25_gap(x, "L25 not run: RSNE missing or too long");
 +	}
 +	swl25_rsne_report(h);
 +	swdp_net_init(&h->net, mac, c->ip, c->gw);
-+	swl25_witness_ctx(c, mac);
-+	ex = swl25_flow(x, &h->l, c->bssid);
++	swl25_witness_ctx(c, mac, aa);
++	ex = swl25_flow(x, &h->l, aa);
 +	if (ex != 0 || x->d4dstop) {
 +		return ex;
 +	}
@@ -2389,7 +2415,6 @@ index 00000000..113b3d49
 +}
 +
 +/* ---- W-UI (sprint 2026-11-08): the live link from the firmware, for the Apple80211 kept link ---- */
-+#define SWL25_WLC_GET_BSSID 23u      /* [src refs/wlan-stage5/wlioctl_defs.h.new:703] */
 +#define SWL25_WLC_GET_RSSI  127u     /* [src wlioctl_defs.h.new:810] */
 +static void
 +swl25_live_gap(const char *what)

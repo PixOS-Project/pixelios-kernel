@@ -3,12 +3,15 @@ shim/out/
 logs/
 /logs
 .env
+*.swp
 __pycache__/
 *.pyc
 # device dumps: persist/modemst/fsg hold IMEI + calibration; the live device tree holds the serial
 backup/
 dtb/
 recovery/
+# local downloads at the repo root: APKs, patched boot images (never commit firmware or rooted boot images)
+/Download/
 # Apple artifacts and local research
 /research
 *.ipsw

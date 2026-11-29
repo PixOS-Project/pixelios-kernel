@@ -1,0 +1,557 @@
+cheetah: power key from the S2MPG12 PMIC over ACPM (read-only poll)
+
+The Pixel 7 Pro power key is not a SoC GPIO (as on bluejay) but the S2MPG12 PMIC's PWRON input.
+Linux reads its level as PM STATUS1 bit 0 (google-modules/soc/gs 057ab18a
+s2mpg12-regulator.c:184-198). Observed on hardware 2026-11-19 (shim PWRKEY_READ,
+logs/cycle-20261119T135234Z.log): STATUS1 0x12 released / 0x13 pressed over 19 presses.
+
+New bsd/dev/sweet_pwrkey_acpm.c polls that register every 30 ms with one ACPM FUNC_READ and
+feeds edges to SweetHID key 0 (side button). The transaction is the pure header
+bsd/dev/sweet_acpm.h, a port of the shim's acpm.c read path (the one used on cheetah for the
+touch rail reads and the key probe), host-tested against a simulated APM in
+shim/acpm_xnu_host_test.c on the original, unpublished branch wip/cheetah-usb-wdt (not carried onto main yet). Writes: only the ACPM queue words (request slot, request front,
+doorbell bit, reply rear, INTCR0 bit); the PMIC is only read, never its read-to-clear INT
+registers. A busy channel is skipped; a timeout or 8 errors in a row stop the poll.
+ADT /sweet-pwrkey from soc.json gs201 acpm (+ pwrkey, mbox_size); no node, no driver (bluejay,
+sweet unchanged). Boot-args: sweetpwrkey=0 off, sweetpwrkeylog=N (default 16 edges logged).
+Hardware-writing (ACPM SRAM/mailbox), unreviewed: local wip only.
+
+Ported onto main as 0415 (2026-11-20) from wip/cheetah-usb-wdt 0182: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/bsd/conf/files b/bsd/conf/files
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -110,6 +110,7 @@ bsd/dev/sweet_qr.c			standard
+ bsd/dev/sweet_restart.c			standard
+ bsd/dev/sweet_wdt.c			standard
+ bsd/dev/sweet_touch_tcm.c		standard
++bsd/dev/sweet_pwrkey_acpm.c		standard
+ bsd/dev/sweet_wdt_keepalive.c		standard
+ bsd/dev/sweet_stall.c			standard
+ bsd/dev/sweet_chg.c			standard
+diff --git a/bsd/dev/sweet_acpm.h b/bsd/dev/sweet_acpm.h
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_acpm.h
+@@ -0,0 +1,258 @@
++/*
++ * ACPM (APM firmware IPC) PMIC READ, pure part (patch 0182): one FUNC_READ of one PMIC register over a queue channel, the transaction
++ * shim/acpm.c xfer()/acpm_describe() run on gs201 (observed working 2026-11-19: touch rail reads, power-key STATUS1 poll). No kernel
++ * headers: register access goes through the callbacks, so shim/acpm_xnu_host_test.c runs it against a simulated APM.
++ *
++ * Sources (read from source, as cited in shim/acpm.c): google-modules/soc/gs 057ab18a drivers/soc/google/acpm/acpm_ipc.c (queue
++ * protocol: :455-458, :697, :712-772), acpm_mfd.c (command words), fw_header/framework.h (descriptor table). Layout and element size
++ * observed on cheetah (soc.json gs201 acpm, layout_verified / elem_unit_verified).
++ *
++ * The ONLY writes (all through io->wr): the 4 words of the free request slot, the request queue front (+1), the doorbell bit in
++ * mailbox INTGR1, and after a reply the reply queue rear (:= reply front) and this channel's bit in INTCR0. No PMIC write can be
++ * expressed: word 1 is always FUNC_READ.
++ */
++#ifndef SWEET_ACPM_H
++#define SWEET_ACPM_H
++
++#include <stdint.h>
++
++#define SACPM_OK        0
++#define SACPM_E_ARG     1       /* bad config */
++#define SACPM_E_FAULT   2       /* an access callback failed */
++#define SACPM_E_DESC    3       /* the descriptor table / channel does not validate: nothing written */
++#define SACPM_E_BUSY    4       /* queues not empty (or full): nothing written, try again later */
++#define SACPM_E_TIMEOUT 5       /* request published, no reply in time: the channel is left as it is */
++#define SACPM_E_REPLY   6       /* reply malformed (seq / count / indices) */
++#define SACPM_E_RET     7       /* reply carries an error code */
++
++#define SACPM_SRAM      0       /* io->rd/wr address spaces: offset into the APM SRAM window */
++#define SACPM_MBOX      1       /* offset into the mailbox window */
++
++struct sacpm_io {
++	void *ctx;
++	int (*rd)(void *ctx, int space, uint32_t off, uint32_t *v);     /* 1 = ok */
++	int (*wr)(void *ctx, int space, uint32_t off, uint32_t v);      /* 1 = ok */
++	uint64_t (*ticks)(void *ctx);
++	uint64_t tick_hz;
++};
++
++struct sacpm_cfg {
++	uint32_t sram_size, initdata_off, ch_id, speedy, pmic_addr;
++	uint32_t intgr1, intcr0, desc_stride, timeout_us;
++};
++
++/* descriptor words (struct ipc_channel, stride desc_stride; shim/acpm.c D_*) */
++#define SACPM_D_ID        0u
++#define SACPM_D_TYPE      3u
++#define SACPM_D_RX_REAR   4u    /* AP -> APM (request) queue */
++#define SACPM_D_RX_FRONT  5u
++#define SACPM_D_RX_BASE   6u
++#define SACPM_D_TX_REAR   10u   /* APM -> AP (reply) queue */
++#define SACPM_D_TX_FRONT  11u
++#define SACPM_D_TX_BASE   12u
++#define SACPM_D_Q_LEN     13u
++#define SACPM_D_Q_ELEM    14u
++#define SACPM_DESC_WORDS  18u
++#define SACPM_INIT_CH_TAB 0x08u
++#define SACPM_INIT_AP_MAX 0x18u
++#define SACPM_ELEM_BYTES  16u
++#define SACPM_MAX_POLLS   1000000u
++
++struct sacpm_chan {
++	uint32_t qlen;
++	uint32_t req_rear, req_front, req_base;         /* SRAM offsets */
++	uint32_t rsp_rear, rsp_front, rsp_base;
++	uint32_t rr, rf, sr, sf;
++};
++
++static inline int
++sacpm_rd(const struct sacpm_io *io, int sp, uint32_t off, uint32_t *v)
++{
++	return io->rd(io->ctx, sp, off, v);
++}
++
++/* Reads only. Validates the channel the way shim/acpm.c acpm_describe does. */
++static inline int
++sacpm_describe(const struct sacpm_cfg *c, const struct sacpm_io *io, struct sacpm_chan *h)
++{
++	uint32_t n, tab, idx, id = 0, d[SACPM_DESC_WORDS], off[6], len[6], i, j;
++
++	if (c->desc_stride < 4u * SACPM_DESC_WORDS || (c->desc_stride & 3u) || c->ch_id >= 32u || c->sram_size < 64u ||
++	    c->initdata_off > c->sram_size - 32u) {
++		return SACPM_E_ARG;
++	}
++	if (!sacpm_rd(io, SACPM_SRAM, c->initdata_off + SACPM_INIT_AP_MAX, &n) ||
++	    !sacpm_rd(io, SACPM_SRAM, c->initdata_off + SACPM_INIT_CH_TAB, &tab)) {
++		return SACPM_E_FAULT;
++	}
++	if (n < 1u || n > 32u || (tab & 3u) || (uint64_t)tab + (uint64_t)n * c->desc_stride > c->sram_size) {
++		return SACPM_E_DESC;
++	}
++	for (idx = 0; idx < n; idx++) {
++		if (!sacpm_rd(io, SACPM_SRAM, tab + idx * c->desc_stride + 4u * SACPM_D_ID, &id)) {
++			return SACPM_E_FAULT;
++		}
++		if (id == c->ch_id) {
++			break;
++		}
++	}
++	if (idx == n || idx != c->ch_id) {     /* Linux indexes channel[id]: a firmware where that differs is not what Linux runs */
++		return SACPM_E_DESC;
++	}
++	for (i = 0; i < SACPM_DESC_WORDS; i++) {
++		if (!sacpm_rd(io, SACPM_SRAM, tab + idx * c->desc_stride + 4u * i, &d[i])) {
++			return SACPM_E_FAULT;
++		}
++	}
++	h->qlen = d[SACPM_D_Q_LEN];
++	if (d[SACPM_D_TYPE] != 1u || h->qlen < 3u || h->qlen > 256u || d[SACPM_D_Q_ELEM] != SACPM_ELEM_BYTES) {
++		return SACPM_E_DESC;
++	}
++	off[0] = d[SACPM_D_RX_REAR];
++	off[1] = d[SACPM_D_RX_FRONT];
++	off[2] = d[SACPM_D_TX_REAR];
++	off[3] = d[SACPM_D_TX_FRONT];
++	off[4] = d[SACPM_D_RX_BASE];
++	off[5] = d[SACPM_D_TX_BASE];
++	for (i = 0; i < 6; i++) {
++		len[i] = i < 4 ? 4u : h->qlen * SACPM_ELEM_BYTES;
++		if ((off[i] & 3u) || (uint64_t)off[i] + len[i] > c->sram_size) {
++			return SACPM_E_DESC;
++		}
++	}
++	for (i = 0; i < 6; i++) {
++		for (j = i + 1; j < 6; j++) {
++			if (off[i] < off[j] + len[j] && off[j] < off[i] + len[i]) {
++				return SACPM_E_DESC;
++			}
++		}
++	}
++	h->req_rear = off[0];
++	h->req_front = off[1];
++	h->rsp_rear = off[2];
++	h->rsp_front = off[3];
++	h->req_base = off[4];
++	h->rsp_base = off[5];
++	if (!sacpm_rd(io, SACPM_SRAM, h->req_rear, &h->rr) || !sacpm_rd(io, SACPM_SRAM, h->req_front, &h->rf) ||
++	    !sacpm_rd(io, SACPM_SRAM, h->rsp_rear, &h->sr) || !sacpm_rd(io, SACPM_SRAM, h->rsp_front, &h->sf)) {
++		return SACPM_E_FAULT;
++	}
++	if (h->rr >= h->qlen || h->rf >= h->qlen || h->sr >= h->qlen || h->sf >= h->qlen) {
++		return SACPM_E_DESC;
++	}
++	return SACPM_OK;
++}
++
++/*
++ * One FUNC_READ of PMIC register reg (8 bit) on the configured speedy channel / PMIC block. *seq is the 6-bit sequence number
++ * (1..63), advanced per call. *published (may be NULL) = 1 once the request front was written (an error after that left a request
++ * queued for the APM). Returns SACPM_OK and *val = the register byte.
++ */
++static inline int
++sacpm_pmic_read(const struct sacpm_cfg *c, const struct sacpm_io *io, uint32_t *seq, uint32_t reg, uint32_t *val, int *published)
++{
++	struct sacpm_chan h;
++	uint32_t s, nf, slot, w[4], rep[2], sf = 0, sr = 0, cnt, i;
++	uint64_t t0, lim;
++	unsigned polls = 0;
++	int e;
++
++	if (published) {
++		*published = 0;
++	}
++	if (reg > 0xffu || c->speedy > 0xfu || c->pmic_addr > 0xfu || !io->tick_hz) {
++		return SACPM_E_ARG;
++	}
++	e = sacpm_describe(c, io, &h);
++	if (e) {
++		return e;
++	}
++	if (h.rf != h.rr || h.sf != h.sr) {     /* queues must be empty: we never drain what someone else left */
++		return SACPM_E_BUSY;
++	}
++	nf = (h.rf + 1u) % h.qlen;
++	if ((h.rf + 2u) % h.qlen == h.sf || nf == h.rr) {      /* acpm_ipc.c:712, :723 */
++		return SACPM_E_BUSY;
++	}
++	s = *seq % 63u + 1u;
++	*seq = s;
++	w[0] = reg | (c->pmic_addr << 8) | (c->speedy << 12) | (s << 16);
++	w[1] = 0u;      /* FUNC_READ */
++	w[2] = 0u;
++	w[3] = 0u;
++	slot = h.req_base + SACPM_ELEM_BYTES * h.rf;
++	for (i = 0; i < 4; i++) {
++		if (!io->wr(io->ctx, SACPM_SRAM, slot + 4u * i, w[i])) {
++			return SACPM_E_FAULT;   /* unpublished slot: nothing to undo */
++		}
++	}
++	if (!io->wr(io->ctx, SACPM_SRAM, h.req_front, nf)) {
++		return SACPM_E_FAULT;
++	}
++	if (published) {
++		*published = 1;
++	}
++	t0 = io->ticks(io->ctx);
++	if (!io->wr(io->ctx, SACPM_MBOX, c->intgr1, 1u << c->ch_id)) {
++		return SACPM_E_FAULT;
++	}
++	lim = io->tick_hz * c->timeout_us / 1000000u;
++	for (;;) {
++		if (!sacpm_rd(io, SACPM_SRAM, h.rsp_front, &sf) || !sacpm_rd(io, SACPM_SRAM, h.rsp_rear, &sr)) {
++			return SACPM_E_FAULT;
++		}
++		if (sf != sr) {
++			break;
++		}
++		if (++polls > SACPM_MAX_POLLS || io->ticks(io->ctx) - t0 > lim) {
++			return SACPM_E_TIMEOUT;
++		}
++	}
++	if (sf >= h.qlen || sr >= h.qlen) {
++		return SACPM_E_REPLY;
++	}
++	if (!sacpm_rd(io, SACPM_SRAM, h.rsp_base + SACPM_ELEM_BYTES * sr, &rep[0]) ||
++	    !sacpm_rd(io, SACPM_SRAM, h.rsp_base + SACPM_ELEM_BYTES * sr + 4u, &rep[1])) {
++		return SACPM_E_FAULT;
++	}
++	cnt = (sf + h.qlen - sr) % h.qlen;
++	/* drain: rear := front, then clear this channel's status bit (acpm_ipc.c:455-458) */
++	if (!io->wr(io->ctx, SACPM_SRAM, h.rsp_rear, sf) || !io->wr(io->ctx, SACPM_MBOX, c->intcr0, 1u << c->ch_id)) {
++		return SACPM_E_FAULT;
++	}
++	if (((rep[0] >> 16) & 0x3fu) != s || cnt != 1u) {
++		return SACPM_E_REPLY;
++	}
++	if (rep[1] >> 24) {
++		return SACPM_E_RET;
++	}
++	*val = (rep[1] >> 8) & 0xffu;
++	return SACPM_OK;
++}
++
++/*
++ * Power key edge tracking (pure): feed every STATUS1 read; returns -1 no change, 0 released, 1 pressed. The first read only sets
++ * the state (a key held at boot reports nothing until it changes).
++ */
++struct sacpm_key {
++	int known, down;
++};
++
++static inline int
++sacpm_key_update(struct sacpm_key *k, uint32_t status, uint32_t bit)
++{
++	int d = (int)((status >> bit) & 1u);
++
++	if (!k->known) {
++		k->known = 1;
++		k->down = d;
++		return -1;
++	}
++	if (d == k->down) {
++		return -1;
++	}
++	k->down = d;
++	return d;
++}
++
++#endif /* SWEET_ACPM_H */
+diff --git a/bsd/dev/sweet_pwrkey_acpm.c b/bsd/dev/sweet_pwrkey_acpm.c
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_pwrkey_acpm.c
+@@ -0,0 +1,239 @@
++/*
++ * Power key on a PMIC behind the APM (gs201 / Pixel 7 Pro, patch 0182): poll S2MPG12 PM STATUS1 bit 0 over ACPM and feed press /
++ * release to SweetHID as key 0 (the side button). ADT node /sweet-pwrkey (tools/mkadt.py, from soc.json gs201 acpm + acpm.pwrkey):
++ *   acpm-mbox    u64 base, size   mailbox block (doorbell INTGR1, status clear INTCR0)
++ *   acpm-sram    u64 base, size   APM SRAM window holding the IPC descriptor table and queues
++ *   acpm-chan    u64 initdata_off, ch_id, speedy, pmic_addr, intgr1, intcr0, desc_stride
++ *   status       u64 reg, bit     the register polled and its key bit (1 = pressed)
++ * Observed on hardware 2026-11-19 (shim PWRKEY_READ, logs/cycle-20261119T135234Z.log): STATUS1 0x12 released / 0x13 pressed, 19
++ * presses of ~200 ms each. Read from source: google-modules/soc/gs 057ab18a s2mpg12-regulator.c:184-198 (pmic_read_pwrkey_status).
++ *
++ * Writes: only the ACPM queue words of sweet_acpm.h (request slot, request front, doorbell, reply rear, INTCR0) - framebuffer- and
++ * PMIC-neutral; the PMIC itself is only ever READ (FUNC_READ), and never its read-to-clear INT registers. A busy channel is skipped;
++ * a timeout (request left queued) or 8 errors in a row stop the poll for good. Boot-args: sweetpwrkey=0 off, sweetpwrkeylog=N log the
++ * first N edges.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <kern/sched_prim.h>
++#include <kern/clock.h>
++#include <mach/mach_time.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <libkern/libkern.h>
++#include <stdint.h>
++#include "sweet_acpm.h"
++
++extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
++extern void thread_deallocate(thread_t);
++extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
++extern void sweet_hid_key(int key, int down);
++
++void sweet_pwrkey_acpm_start(void);
++
++#define PWRKEY_POLL_MS          30
++#define PWRKEY_MAX_ERRORS       8
++
++static struct {
++	volatile uint32_t *mbox, *sram;
++	uint32_t mbox_size, sram_size;
++	struct sacpm_cfg cfg;
++	struct sacpm_io io;
++	uint32_t reg, bit, seq, log_left;
++	int chan;
++} pk;
++
++static int
++pk_rd(void *ctx, int sp, uint32_t off, uint32_t *v)
++{
++	(void)ctx;
++	if (off & 3u) {
++		return 0;
++	}
++	if (sp == SACPM_SRAM && off <= pk.sram_size - 4u) {
++		*v = pk.sram[off / 4u];
++		return 1;
++	}
++	if (sp == SACPM_MBOX && off <= pk.mbox_size - 4u) {
++		*v = pk.mbox[off / 4u];
++		return 1;
++	}
++	return 0;
++}
++
++static int
++pk_wr(void *ctx, int sp, uint32_t off, uint32_t v)
++{
++	(void)ctx;
++	if (off & 3u) {
++		return 0;
++	}
++	if (sp == SACPM_SRAM && off <= pk.sram_size - 4u) {
++		__builtin_arm_dmb(0xf);
++		pk.sram[off / 4u] = v;
++		__builtin_arm_dmb(0xf);
++		return 1;
++	}
++	/* mailbox: only the doorbell and the status clear, only this channel's bit */
++	if (sp == SACPM_MBOX && (off == pk.cfg.intgr1 || off == pk.cfg.intcr0) && v == (1u << pk.cfg.ch_id) &&
++	    off <= pk.mbox_size - 4u) {
++		__builtin_arm_dmb(0xf);
++		pk.mbox[off / 4u] = v;
++		__builtin_arm_dmb(0xf);
++		return 1;
++	}
++	return 0;
++}
++
++static uint64_t
++pk_ticks(void *ctx)
++{
++	(void)ctx;
++	return mach_absolute_time();
++}
++
++static void
++pk_sleep_ms(uint32_t ms)
++{
++	assert_wait_timeout((event_t)&pk.chan, THREAD_UNINT, ms, 1000 * NSEC_PER_USEC);
++	(void)thread_block(THREAD_CONTINUE_NULL);
++}
++
++static void
++sweet_pwrkey_thread(void *arg, wait_result_t wr)
++{
++	struct sacpm_key key = { 0, 0 };
++	uint32_t errs = 0, busy = 0, reads = 0;
++
++	(void)arg;
++	(void)wr;
++	for (;;) {
++		uint32_t v = 0;
++		int published = 0;
++		int e = sacpm_pmic_read(&pk.cfg, &pk.io, &pk.seq, pk.reg, &v, &published);
++
++		if (e == SACPM_OK) {
++			int ev = sacpm_key_update(&key, v, pk.bit);
++
++			errs = 0;
++			if (reads++ == 0) {
++				printf("SWEET PWRKEY: first read status 0x%02x (key %s)\n", v, key.down ? "down" : "up");
++			}
++			if (ev >= 0) {
++				if (pk.log_left) {
++					pk.log_left--;
++					printf("SWEET PWRKEY: %s (status 0x%02x)\n", ev ? "press" : "release", v);
++				}
++				sweet_hid_key(0, ev);
++			}
++		} else if (e == SACPM_E_BUSY) {
++			if ((++busy % 1000u) == 1u) {
++				printf("SWEET PWRKEY: ACPM channel busy, skipped (%u so far)\n", busy);
++			}
++		} else {
++			printf("SWEET PWRKEY: ACPM read failed (%d, published %d, after %u reads)\n", e, published, reads);
++			if (e == SACPM_E_TIMEOUT || ++errs >= PWRKEY_MAX_ERRORS) {
++				printf("SWEET PWRKEY: stopped, power key off\n");
++				if (key.known && key.down) {
++					sweet_hid_key(0, 0);    /* never leave the key held */
++				}
++				return;
++			}
++		}
++		pk_sleep_ms(PWRKEY_POLL_MS);
++	}
++}
++
++static int
++prop(DTEntry node, const char *name, uint64_t *v, unsigned n)
++{
++	uint64_t const *p = NULL;
++	unsigned int size = 0;
++
++	if (SecureDTGetProperty(node, name, (void const **)&p, &size) != kSuccess || size < n * 8u) {
++		printf("SWEET PWRKEY: /sweet-pwrkey has no usable \"%s\"\n", name);
++		return 0;
++	}
++	for (unsigned i = 0; i < n; i++) {
++		v[i] = p[i];
++	}
++	return 1;
++}
++
++static volatile uint32_t *
++map(uint64_t pa, uint64_t size)
++{
++	if ((pa & PAGE_MASK) || size == 0 || size > 0x100000u) {
++		return NULL;
++	}
++	vm_offset_t va = ml_io_map((vm_offset_t)pa, (vm_size_t)round_page(size));
++	return va ? (volatile uint32_t *)va : NULL;
++}
++
++void
++sweet_pwrkey_acpm_start(void)
++{
++	static int started;
++	DTEntry node;
++	uint64_t mbox[2], sram[2], ch[7], st[2];
++	uint32_t on = 1;
++	thread_t thread;
++
++	if (started) {
++		return;
++	}
++	started = 1;
++	if (SecureDTLookupEntry(NULL, "/sweet-pwrkey", &node) != kSuccess) {
++		return;
++	}
++	(void)PE_parse_boot_argn("sweetpwrkey", &on, sizeof(on));
++	if (!on) {
++		printf("SWEET PWRKEY: sweetpwrkey=0, driver off\n");
++		return;
++	}
++	pk.log_left = 16;
++	(void)PE_parse_boot_argn("sweetpwrkeylog", &pk.log_left, sizeof(pk.log_left));
++	if (!prop(node, "acpm-mbox", mbox, 2) || !prop(node, "acpm-sram", sram, 2) || !prop(node, "acpm-chan", ch, 7) ||
++	    !prop(node, "status", st, 2) || st[0] > 0xff || st[1] > 7 || ch[1] >= 32 || ch[2] > 0xf || ch[3] > 0xf ||
++	    mbox[1] < 0x100 || sram[1] < 0x100 || ch[4] > mbox[1] - 4 || ch[5] > mbox[1] - 4) {
++		printf("SWEET PWRKEY: /sweet-pwrkey is incomplete, driver not started\n");
++		return;
++	}
++	pk.mbox = map(mbox[0], mbox[1]);
++	pk.sram = map(sram[0], sram[1]);
++	if (!pk.mbox || !pk.sram) {
++		printf("SWEET PWRKEY: ml_io_map failed\n");
++		return;
++	}
++	pk.mbox_size = (uint32_t)mbox[1];
++	pk.sram_size = (uint32_t)sram[1];
++	pk.cfg.sram_size = (uint32_t)sram[1];
++	pk.cfg.initdata_off = (uint32_t)ch[0];
++	pk.cfg.ch_id = (uint32_t)ch[1];
++	pk.cfg.speedy = (uint32_t)ch[2];
++	pk.cfg.pmic_addr = (uint32_t)ch[3];
++	pk.cfg.intgr1 = (uint32_t)ch[4];
++	pk.cfg.intcr0 = (uint32_t)ch[5];
++	pk.cfg.desc_stride = (uint32_t)ch[6];
++	pk.cfg.timeout_us = 50000;      /* shim/acpm.h ACPM_TIMEOUT_US */
++	pk.reg = (uint32_t)st[0];
++	pk.bit = (uint32_t)st[1];
++	pk.io.ctx = NULL;
++	pk.io.rd = pk_rd;
++	pk.io.wr = pk_wr;
++	pk.io.ticks = pk_ticks;
++	{
++		mach_timebase_info_data_t tb;
++		clock_timebase_info(&tb);
++		/* mach_absolute_time ticks per second */
++		pk.io.tick_hz = tb.numer ? (uint64_t)NSEC_PER_SEC * tb.denom / tb.numer : 0;
++	}
++	if (kernel_thread_start(sweet_pwrkey_thread, NULL, &thread) != KERN_SUCCESS) {
++		printf("SWEET PWRKEY: no thread\n");
++		return;
++	}
++	thread_deallocate(thread);
++	printf("SWEET PWRKEY: polling PMIC reg 0x%02x bit %u over ACPM channel %u every %u ms\n",
++	    pk.reg, pk.bit, pk.cfg.ch_id, PWRKEY_POLL_MS);
++}
+diff --git a/iokit/Kernel/arm/SweetPlatformExpert.cpp b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -13,6 +13,7 @@
+ #include <libkern/OSAtomic.h>
+ 
+ extern "C" void sweet_touch_tcm_start(void); /* bsd/dev/sweet_touch_tcm.c, no-op without ADT /sweet-tcm */
++extern "C" void sweet_pwrkey_acpm_start(void); /* bsd/dev/sweet_pwrkey_acpm.c, no-op without ADT /sweet-pwrkey */
+ extern "C" void sweet_restart_start(void);   /* bsd/dev/sweet_restart.c */
+ extern "C" void sweet_wdt_keepalive_start(void);   /* bsd/dev/sweet_wdt_keepalive.c (gs201: only with ADT /sweet-wdt-keepalive) */
+ extern "C" void sweet_wlan_registry_publish(void);   /* iokit/Kernel/arm/SweetWlanRegistry.cpp (patch 0200) */
+@@ -147,6 +148,7 @@ SweetPlatformExpert::start(IOService *provider)
+ 	sweet_restart_start();
+ 	sweet_wdt_keepalive_start();
+ 	sweet_touch_tcm_start();
++	sweet_pwrkey_acpm_start();
+ 	registerService();
+ 	{
+ 		/*

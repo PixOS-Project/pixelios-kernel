@@ -1,0 +1,40 @@
+Ported onto main as 0376 (2026-11-20) from wip/cheetah-usb-wdt 0141: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1136,6 +1136,34 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ #if defined(SWEET)
+ 	/* No CPU/thread/debugger state is required for this first panic copy. */
+ 	sweet_early_panic(panic_format_str, panic_args);
++
++	/* BRING-UP (cheetah): kprintf() does not get through here (the panicking CPU
++	 * may hold its lock), so emit through PE_kputc like the panic message itself.
++	 * Scan the stack for kernel-text return addresses; resolve with
++	 * llvm-addr2line on the unstripped kernel. gs201 only. */
++	if (sweet_is_gs201()) {
++		uint64_t *sweet_sp = (uint64_t *)(uintptr_t)__builtin_frame_address(0);
++		int sweet_hits = 0;
++
++		for (const char *sweet_s = "\nSWEET PANIC STACK:"; *sweet_s; sweet_s++) {
++			PE_kputc(*sweet_s);
++		}
++		for (int sweet_i = 0; sweet_i < 512 && sweet_hits < 16; sweet_i++) {
++			uint64_t sweet_w = sweet_sp[sweet_i];
++
++			if (sweet_w >= 0xfffffe0007000000ULL && sweet_w < 0xfffffe0009000000ULL) {
++				PE_kputc(' ');
++				PE_kputc('0');
++				PE_kputc('x');
++				for (int sweet_b = 60; sweet_b >= 0; sweet_b -= 4) {
++					int sweet_d = (int)((sweet_w >> sweet_b) & 0xf);
++					PE_kputc((char)(sweet_d < 10 ? '0' + sweet_d : 'a' + sweet_d - 10));
++				}
++				sweet_hits++;
++			}
++		}
++		PE_kputc('\n');
++	}
+ #endif
+ 
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)

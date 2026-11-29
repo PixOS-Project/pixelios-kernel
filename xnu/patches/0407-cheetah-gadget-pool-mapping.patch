@@ -1,0 +1,102 @@
+cheetah: the gadget console touches its DMA pool through a kernel mapping
+
+Read from source (2026-11-18): the CPU wrote TRBs and log data at the pool's
+*physical* address (GEVNTADR). That only resolves while TTBR0 still holds the
+boot V=P table; pmap_switch() and pmap_clear_user_ttb_internal()
+(osfmk/arm/pmap/pmap.c) replace TTBR0 on every core, so a later kprintf faults
+in the console path with the printf lock held. That matches the observed
+"boot always stops right after a log line" that sweetnogadget=1 avoided
+(device/google/cheetah/docs/USERLAND-2026-11-01.md, 2026-11-02). Was a guess when
+written; since then every cheetah boot runs without sweetnogadget=1 (the standard
+command line device/google/cheetah/standard/boot-args.txt has no such token) and logs
+over the gadget through SpringBoard, e.g. the boot-screen runs of 2026-11-29
+(device/google/cheetah/docs/WIFI-BT-PLAN-2026-11-27.md; still open there: the log
+sometimes stops for good during the Wi-Fi bring-up burst while the system runs on).
+
+- map the pool once with ml_io_map(GEVNTADR, SG_POOL_MIN) and use only that VA
+  on the CPU side; the physical address stays what the controller is given;
+- give each of the 4 TRB slots its own 512-byte buffer (pool+0x1500 + slot*512)
+  and copy the line only after the previous transfer retired (the old code
+  overwrote the buffer the controller might still be reading);
+- dsb before the START TRANSFER command.
+
+Runs on cheetah only: sweet_gadget_probe() returns early unless sweet_gs201
+(0369); bluejay keeps its own USB log path (bsd/dev/sweet_usb.c).
+
+Ported onto main as 0407 (2026-11-20) from wip/cheetah-usb-wdt 0174: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. For the gadget console that gate is the early return of sweet_gadget_probe() (0369, `if (!sweet_gs201)`): this patch's hunks carry no gate of their own and only run after it.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1321,7 +1321,8 @@ fbcon_probe(void)
+ #define SG_POOL_MIN     0x8000u
+ 
+ static volatile uint32_t *sg_regs;
+-static uintptr_t sg_pool;
++static uintptr_t sg_pool;               /* physical: what the controller's DMA uses (TRB pointers, DEPCMDPAR) */
++static volatile uint8_t *sg_pool_va;    /* the same pool through ml_io_map: what the CPU uses */
+ static unsigned int sg_trb;
+ static char sg_line[SG_BULK_MAX];
+ static unsigned int sg_len;
+@@ -1368,7 +1369,7 @@ static unsigned int sg_stuck;
+ static int
+ sg_retire(void)
+ {
+-	volatile uint32_t *t = (volatile uint32_t *)(sg_pool + SG_TRB_OFF + sg_inflight_trb * 16u);
++	volatile uint32_t *t = (volatile uint32_t *)(sg_pool_va + SG_TRB_OFF + sg_inflight_trb * 16u);
+ 	uint32_t ev;
+ 
+ 	if (!sg_inflight) {
+@@ -1415,14 +1416,24 @@ sg_flush(void)
+ 		return;
+ 	}
+ 	sg_ack_events();
+-	dp = sg_pool + SG_DATA_OFF;
++	/* Each TRB slot owns its own 512-byte data buffer (4 x 512 = 0x800 inside the
++	 * 4 KiB at pool+0x1500), and the line is copied only now, after the previous
++	 * transfer retired - never into a buffer the controller may still be reading. */
++	{
++		volatile uint8_t *d = sg_pool_va + SG_DATA_OFF + sg_trb * SG_BULK_MAX;
++		for (unsigned int i = 0; i < sg_len; i++) {
++			d[i] = (uint8_t)sg_line[i];
++		}
++	}
++	dp = sg_pool + SG_DATA_OFF + sg_trb * SG_BULK_MAX;
+ 	tp = sg_pool + SG_TRB_OFF + sg_trb * 16u;
+ 	sg_inflight_trb = sg_trb;
+-	t = (volatile uint32_t *)tp;
++	t = (volatile uint32_t *)(sg_pool_va + SG_TRB_OFF + sg_trb * 16u);
+ 	t[0] = (uint32_t)dp;
+ 	t[1] = (uint32_t)(dp >> 32);
+ 	t[2] = sg_len;
+ 	t[3] = (1u << 4) | 1u | (1u << 1) | (1u << 10) | (1u << 11);
++	__builtin_arm_dsb(0xf);         /* data and TRB visible before the controller is told to fetch them */
+ 	sg_wr(SG_DEPCMDPAR0(SG_EP1IN), (uint32_t)(tp >> 32));
+ 	sg_wr(SG_DEPCMDPAR1(SG_EP1IN), (uint32_t)tp);
+ 	sg_wr(SG_DEPCMDPAR2(SG_EP1IN), 0);
+@@ -1446,9 +1457,6 @@ sweet_gadget_transmit_data(uint8_t c)
+ 	}
+ 	sg_line[sg_len++] = (char)c;
+ 	if (c == '\n' || sg_len == sizeof(sg_line)) {
+-		for (unsigned int i = 0; i < sg_len; i++) {
+-			((volatile uint8_t *)(sg_pool + SG_DATA_OFF))[i] = (uint8_t)sg_line[i];
+-		}
+ 		sg_flush();
+ 	}
+ }
+@@ -1515,6 +1523,15 @@ sweet_gadget_probe(void)
+ 	if (sg_pool == 0 || (sg_pool & 0xfffu) != 0) {
+ 		return;
+ 	}
++	/* The CPU must not touch the pool through its physical address: that only
++	 * resolves while TTBR0 still holds the boot V=P table, and pmap_switch() /
++	 * pmap_clear_user_ttb_internal() replace TTBR0 on every core (osfmk/arm/pmap/pmap.c).
++	 * A kprintf after that faulted inside the console path with the printf lock
++	 * held - the suspected cause of the hangs that sweetnogadget=1 avoided. */
++	sg_pool_va = (volatile uint8_t *)ml_io_map(sg_pool, SG_POOL_MIN);
++	if (sg_pool_va == NULL) {
++		return;
++	}
+ 	sg_ok = 1;
+ 	register_serial_functions(&sweet_gadget_serial_functions);
+ }

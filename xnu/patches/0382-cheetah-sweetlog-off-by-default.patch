@@ -1,0 +1,28 @@
+Ported onto main as 0382 (2026-11-20) from wip/cheetah-usb-wdt 0147: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. sweetlog defaults to off on gs201 only; other boards keep the old default (on).
+
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1562,7 +1562,8 @@ sweet_ufs_init(void)
+  *   "SWEETLOG" | u32 version 1 | u32 ring size | u64 total bytes written
+  *   | u64 flush sequence
+  * ring offset of byte n = n % ring size. Read it from a recovery with
+- * tools/sweet-log-pull.sh. Disabled with boot-arg sweetlog=0.
++ * tools/sweet-log-pull.sh. Disabled with boot-arg sweetlog=0; on gs201 (cheetah) off unless
++ * sweetlog=1: there the region is inside the HFS volume that holds the iOS root.
+  */
+ #define SWEET_LOG_SIZE          (4u << 20)
+ #define SWEET_LOG_BLOCKS        (1 + SWEET_LOG_SIZE / UFS_BLOCK)
+@@ -1821,7 +1822,11 @@ sweet_log_thread(__unused void *arg, __unused wait_result_t wr)
+ static void
+ sweet_log_start(void)
+ {
+-	uint32_t on = 1;
++	/* OFF unless asked for: the log lives in the last 4 MiB of the partition, which
++	 * on cheetah is *inside* the 16 GiB HFS volume that holds the iOS root, so writing
++	 * it silently destroys the filesystem (measured: hfs_mountfs then fails with EIO
++	 * opening the catalog B-tree). Other boards keep the old default (on). */
++	uint32_t on = sweet_is_gs201() ? 0 : 1;
+ 	thread_t thread;
+ 
+ 	PE_parse_boot_argn("sweetlog", &on, sizeof(on));

@@ -1,0 +1,278 @@
+Cheetah (2026-11-27): tear-free panel twin copy (boot-arg sweetfb_tesync, opt-in). The panel runs in command mode: at every panel TE
+the DECON reads the whole ABL framebuffer and pushes it over DSI, while present() copied the GPU-scaled twin into that buffer at any
+time; a copy that overlapped a transfer showed a horizontal tear (user report after the DVFS runs). sweetfb_tesync=0 measures,
+sweetfb_tesync=1 starts each twin copy right after a frame transfer ends (GLOBAL_CON IDLE_STATUS busy -> idle edge, 20 ms bound per
+edge, three timeouts turn the wait off). The first copy is preceded by a 60 ms poll that logs every change of FRAME_COUNT and
+GLOBAL_CON, so the frame timing is observed. Reads two DECON0 registers (0x1C240000 + 0x004 / + 0x020; regs-decon.h of
+kernel/google-modules/display android-gs-pantah-5.10-android15, samsung/cal_9845), writes none. gs201 twin path only.
+Phase model (run f14, 20261127T145246Z: period 16.67 ms, transfer ~6.9 ms, copy ~3.3 ms): an idle DECON whose predicted next transfer
+start (last seen start + whole periods, at most 1 s old) leaves room for the copy + 1.5 ms copies at once; otherwise the wait above.
+Vsync lock (run f15, 20261127T145947Z: the 16.667 ms emulated vsync drifts against the 16.663 ms panel, 153 of 1200 copies without
+a wait): with a phase the vsync timer deadline is put 0.5 ms after the predicted transfer end (probe-measured transfer time, period
+refined on references >= 30 frames apart), so CA and present() follow the panel; a reference older than ~10 s falls back to the
+free-running deadline until a wait refreshes it.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -872,6 +872,7 @@
+  * workloop callback; the boot-arg is read once.
+  */
+ static uint64_t sweet_fb_next_vsync_abs;
++static bool sweet_tes_lock_tick(uint64_t now, uint64_t *next);   /* patch 0428 */
+ static void
+ sweet_fb_rearm(IOTimerEventSource *sender, uint64_t now)
+ {
+@@ -895,6 +896,7 @@
+ 	if (next <= now) {
+ 		next = now + period;
+ 	}
++	(void)sweet_tes_lock_tick(now, &next);   /* patch 0428: locked to the panel's transfer end when sweetfb_tesync=1 has a phase */
+ 	sweet_fb_next_vsync_abs = next;
+ 	sender->wakeAtTime(next);
+ }
+@@ -1211,6 +1213,216 @@
+  */
+ static uint32_t sweet_fb_direct_presents;
+ 
++/*
++ * patch 0428 (cheetah 2026-11-27): tear-free twin copy. The panel runs in command mode (soc/google/gs201/docs/09-gs201-display.md): at every
++ * panel TE the DECON reads the whole framebuffer and pushes it over DSI, and present() copied the twin into that buffer at any time, so a
++ * copy that overlapped a transfer showed half old, half new frame (the user's horizontal tear lines). boot-arg sweetfb_tesync (opt-in;
++ * without it nothing below runs): 0 = measure only, 1 = start the copy right after a frame transfer ends. Both READ two DECON0 registers
++ * and write none: FRAME_COUNT (+0x004) and GLOBAL_CON (+0x020) bit 5 IDLE_STATUS [src kernel/google-modules/display
++ * android-gs-pantah-5.10-android15 samsung/cal_9845/regs-decon.h: FRAME_COUNT 0x0004, GLOBAL_CON_IDLE_STATUS (1 << 5)]; DECON0 base
++ * 0x1C240000 [09-gs201-display.md, measured]. The first copy is preceded by a 60 ms poll that logs every change of both (the frame timing
++ * is observed, not assumed). Waits are bounded (20 ms per edge) and fail open: three timeouts turn the wait off with a GAP line.
++ * Stats (every 120 copies): copies started while a transfer ran, copies during which FRAME_COUNT changed, wait and copy time.
++ */
++static volatile uint32_t *sweet_dpu_map(uint64_t pa, uint64_t len);
++#define SWEET_TES_DECON0_PA     0x1C240000ull
++#define SWEET_TES_FRAME_COUNT   (0x0004u / 4u)
++#define SWEET_TES_GLOBAL_CON    (0x0020u / 4u)
++#define SWEET_TES_IDLE          (1u << 5)
++static int sweet_tes_mode = -2;   /* -2 not parsed, -1 off (no boot-arg), 0 measure, 1 sync */
++static volatile uint32_t *sweet_tes_regs;
++/* phase model (f14 probe, run 20261127T145246Z: FRAME_COUNT steps at the transfer start every 16.67 ms, the transfer runs ~6.9 ms, then
++ * ~9.8 ms idle; a twin copy takes ~3.3 ms): the abs time of a seen transfer start with its FRAME_COUNT, and the period measured by the probe */
++static uint64_t sweet_tes_ref_abs, sweet_tes_period_abs, sweet_tes_now_copies, sweet_tes_xfer_abs, sweet_tes_locked_ticks;
++static uint32_t sweet_tes_ref_fc;
++static uint64_t sweet_tes_n, sweet_tes_busy0, sweet_tes_fcchg, sweet_tes_wait_ns, sweet_tes_wait_max, sweet_tes_copy_ns, sweet_tes_timeouts;
++
++static uint64_t
++sweet_tes_abs_ns(uint64_t a)
++{
++	uint64_t n = 0;
++	absolutetime_to_nanoseconds(a, &n);
++	return n;
++}
++
++static void
++sweet_tes_probe(void)
++{
++	uint64_t lim = 0, t0 = mach_absolute_time(), now = t0;
++	uint32_t ev_us[24], ev_g[24], ev_fc[24], n = 0;
++	uint32_t g = sweet_tes_regs[SWEET_TES_GLOBAL_CON], fc = sweet_tes_regs[SWEET_TES_FRAME_COUNT], fc0 = fc, g0 = g;
++	char line[200];
++	int o;
++
++	nanoseconds_to_absolutetime(60ull * 1000 * 1000, &lim);
++	IOLog("SWEET FB: tesync probe start GLOBAL_CON %#x FRAME_COUNT %u\n", g, fc);
++	while ((now = mach_absolute_time()) - t0 < lim && n < 24) {
++		uint32_t g2 = sweet_tes_regs[SWEET_TES_GLOBAL_CON], fc2 = sweet_tes_regs[SWEET_TES_FRAME_COUNT];
++		if (g2 != g || fc2 != fc) {
++			ev_us[n] = (uint32_t)(sweet_tes_abs_ns(now - t0) / 1000);
++			ev_g[n] = g2;
++			ev_fc[n] = fc2;
++			n++;
++			g = g2;
++			fc = fc2;
++		}
++	}
++	for (uint32_t i = 0; i < n; i += 6) {
++		o = snprintf(line, sizeof(line), "SWEET FB: tesync probe");
++		for (uint32_t k = i; k < n && k < i + 6 && o > 0 && o < (int)sizeof(line); k++) {
++			o += snprintf(line + o, sizeof(line) - (size_t)o, " %uus:g%#x/fc%u", ev_us[k], ev_g[k], ev_fc[k]);
++		}
++		IOLog("%s\n", line);
++	}
++	{
++		uint32_t first = 0, last = 0, nfc = 0;
++		for (uint32_t i = 0; i < n; i++) {
++			if (i == 0 ? ev_fc[0] != fc0 : ev_fc[i] != ev_fc[i - 1]) {
++				if (nfc == 0) {
++					first = ev_us[i];
++				}
++				last = ev_us[i];
++				nfc++;
++			}
++		}
++		uint32_t b0 = 0, xfer_us = 0;
++		for (uint32_t i = 0; i < n && xfer_us == 0; i++) {
++			bool idle = (ev_g[i] & SWEET_TES_IDLE) != 0, pidle = (i == 0 ? (g0 & SWEET_TES_IDLE) : (ev_g[i - 1] & SWEET_TES_IDLE)) != 0;
++			if (!idle && pidle) {
++				b0 = ev_us[i] + 1;   /* +1: 0 = not seen */
++			} else if (idle && !pidle && b0 != 0) {
++				xfer_us = ev_us[i] - (b0 - 1);
++			}
++		}
++		if (xfer_us > 0 && xfer_us < 15000) {
++			nanoseconds_to_absolutetime((uint64_t)xfer_us * 1000, &sweet_tes_xfer_abs);
++		}
++		IOLog("SWEET FB: tesync probe transfer %u us\n", xfer_us);
++		uint64_t per_us = nfc >= 2 ? (uint64_t)(last - first) / (nfc - 1) : 0;
++		if (per_us < 4000 || per_us > 40000) {
++			IOLog("SWEET FB: GAP tesync probe: frame period not measured (%u FRAME_COUNT steps, %llu us): copies wait for a full transfer\n", nfc, per_us);
++		} else {
++			nanoseconds_to_absolutetime(per_us * 1000, &sweet_tes_period_abs);
++		}
++		IOLog("SWEET FB: tesync probe end: %u changes in 60 ms, %u FRAME_COUNT steps, period %llu us\n", n, nfc, per_us);
++	}
++}
++
++/* wait for `want` (true = idle) on GLOBAL_CON bit 5, at most 20 ms; false on timeout */
++static bool
++sweet_tes_until(bool want)
++{
++	uint64_t lim = 0, t0 = mach_absolute_time();
++
++	nanoseconds_to_absolutetime(20ull * 1000 * 1000, &lim);
++	while (((sweet_tes_regs[SWEET_TES_GLOBAL_CON] & SWEET_TES_IDLE) != 0) != want) {
++		if (mach_absolute_time() - t0 > lim) {
++			return false;
++		}
++	}
++	if (!want) {   /* a transfer start just seen: the phase reference; a long baseline (>= 30 frames) refines the period */
++		uint64_t t = mach_absolute_time();
++		uint32_t fc = sweet_tes_regs[SWEET_TES_FRAME_COUNT], d = fc - sweet_tes_ref_fc;
++		if (sweet_tes_ref_abs != 0 && sweet_tes_period_abs != 0 && d >= 30 && d < 100000) {
++			uint64_t per = (t - sweet_tes_ref_abs) / d;
++			if (per > sweet_tes_period_abs - sweet_tes_period_abs / 50 && per < sweet_tes_period_abs + sweet_tes_period_abs / 50) {
++				sweet_tes_period_abs = per;   /* within 2 % of the probe's value: a poll-latency outlier cannot pull it far */
++			}
++		}
++		sweet_tes_ref_abs = t;
++		sweet_tes_ref_fc = fc;
++	}
++	return true;
++}
++
++/*
++ * Vsync lock (sweetfb_tesync=1): the emulated vsync timer (16.667 ms) and the panel (16.663 ms measured, f15) drift through each other
++ * every ~70 s; while the tick sits in or just before a transfer every copy waits up to a period (f15: 153 of 1200 copies without a wait,
++ * average wait 7 ms, felt as phases of stutter). With a phase the next tick is put 0.5 ms after the predicted end of the transfer nearest
++ * to the default deadline, so present() finds the DECON idle with ~9 ms of room and CA's vsync follows the panel. Not locked: unchanged.
++ */
++static bool
++sweet_tes_lock_tick(uint64_t now, uint64_t *next)
++{
++	if (sweet_tes_mode != 1 || sweet_tes_period_abs == 0 || sweet_tes_ref_abs == 0 || sweet_tes_xfer_abs == 0 || now <= sweet_tes_ref_abs) {
++		return false;
++	}
++	uint64_t per = sweet_tes_period_abs, off = 0, cand;
++	nanoseconds_to_absolutetime(500ull * 1000, &off);
++	off += sweet_tes_xfer_abs;
++	/* the transfer end (+ margin) at or after the default deadline minus half a period: nearest lock point to the old rhythm */
++	uint64_t from = *next > per / 2 ? *next - per / 2 : 0;
++	uint64_t k = from > sweet_tes_ref_abs + off ? (from - sweet_tes_ref_abs - off + per - 1) / per : 0;
++	if (k > 600) {   /* reference older than ~10 s: the waits in sweet_tes_begin refresh it, keep the free-running deadline */
++		return false;
++	}
++	cand = sweet_tes_ref_abs + off + k * per;
++	if (cand <= now) {
++		cand += per * ((now - cand) / per + 1);
++	}
++	*next = cand;
++	sweet_tes_locked_ticks++;
++	return true;
++}
++
++/* before a twin copy: true = the stats/sync path is on (regs mapped) */
++static bool
++sweet_tes_begin(void)
++{
++	if (sweet_tes_mode == -2) {
++		int v = 0;
++		sweet_tes_mode = PE_parse_boot_argn("sweetfb_tesync", &v, sizeof(v)) ? (v != 0 ? 1 : 0) : -1;
++		if (sweet_tes_mode >= 0) {
++			sweet_tes_regs = sweet_dpu_map(SWEET_TES_DECON0_PA, 0x100);
++			if (sweet_tes_regs == NULL) {
++				sweet_tes_mode = -1;
++				IOLog("SWEET FB: GAP tesync: DECON0 map failed, off\n");
++			} else {
++				IOLog("SWEET FB: tesync %s (reads DECON0 FRAME_COUNT and GLOBAL_CON only)\n", sweet_tes_mode ? "on: twin copy starts after a frame transfer" : "measure only");
++				sweet_tes_probe();
++			}
++		}
++	}
++	if (sweet_tes_mode < 0) {
++		return false;
++	}
++	if (sweet_tes_mode == 1) {
++		uint64_t t0 = mach_absolute_time();
++		/*
++		 * Idle now and the predicted next transfer start (reference start + whole periods) leaves room for the copy (average copy time
++		 * + 1.5 ms margin): copy at once. Otherwise a running transfer: wait for its end; idle too close to the next start (or no phase
++		 * yet): wait for the next transfer's start, then its end.
++		 */
++		bool ok = true;
++		if ((sweet_tes_regs[SWEET_TES_GLOBAL_CON] & SWEET_TES_IDLE) != 0 && sweet_tes_period_abs != 0 && sweet_tes_ref_abs != 0 && sweet_tes_n >= 8) {
++			uint32_t fc = sweet_tes_regs[SWEET_TES_FRAME_COUNT];
++			uint64_t next = sweet_tes_ref_abs + (uint64_t)(fc - sweet_tes_ref_fc + 1) * sweet_tes_period_abs, need = 0, margin = 0;
++			nanoseconds_to_absolutetime(sweet_tes_copy_ns / sweet_tes_n, &need);
++			nanoseconds_to_absolutetime(1500ull * 1000, &margin);
++			if (fc - sweet_tes_ref_fc < 600 &&   /* <= 10 s since the reference; the refined period keeps the error far below the margin */
++			     next > t0 && next - t0 >= need + margin) {
++				sweet_tes_now_copies++;
++				return true;   /* no wait (counted in wait avg as 0) */
++			}
++		}
++		if ((sweet_tes_regs[SWEET_TES_GLOBAL_CON] & SWEET_TES_IDLE) == 0) {
++			ok = sweet_tes_until(true);
++		} else {
++			ok = sweet_tes_until(false) && sweet_tes_until(true);
++		}
++		uint64_t w = sweet_tes_abs_ns(mach_absolute_time() - t0);
++		sweet_tes_wait_ns += w;
++		if (w > sweet_tes_wait_max) {
++			sweet_tes_wait_max = w;
++		}
++		if (!ok && ++sweet_tes_timeouts >= 3) {
++			sweet_tes_mode = 0;
++			IOLog("SWEET FB: GAP tesync: 3 waits timed out (GLOBAL_CON %#x): sync off, measuring only\n", sweet_tes_regs[SWEET_TES_GLOBAL_CON]);
++		}
++	}
++	return true;
++}
++
+ extern "C" uint32_t sweet_fb_panel_surface_id(void);
+ extern "C" uint32_t
+ sweet_fb_panel_surface_id(void)
+@@ -1277,10 +1489,27 @@
+ 		if (tb != NULL) {
+ 			flush_dcache64((addr64_t)(src + t->offset), (unsigned)((uint64_t)(fScale.sh - 1) * t->bytesPerRow + (uint64_t)fScale.sw * 4), FALSE);
+ 		}
++		bool tes = sweet_tes_begin();   /* patch 0428 */
++		uint32_t tes_fc = 0;
++		uint64_t tes_t0 = 0;
++		if (tes) {
++			tes_fc = sweet_tes_regs[SWEET_TES_FRAME_COUNT];
++			sweet_tes_busy0 += (sweet_tes_regs[SWEET_TES_GLOBAL_CON] & SWEET_TES_IDLE) == 0;
++			tes_t0 = mach_absolute_time();
++		}
+ 		for (uint32_t Y = 0; Y < fScale.sh; Y++) {
+ 			memcpy((void *)(fPixels + (uint64_t)(fScale.pany + (int32_t)Y) * fRowBytes + (uint64_t)fScale.panx * 4),
+ 			    (const void *)(src + t->offset + (uint64_t)Y * t->bytesPerRow), (size_t)fScale.sw * 4);
+ 		}
++		if (tes) {
++			sweet_tes_copy_ns += sweet_tes_abs_ns(mach_absolute_time() - tes_t0);
++			sweet_tes_fcchg += sweet_tes_regs[SWEET_TES_FRAME_COUNT] != tes_fc;
++			if (++sweet_tes_n % 120 == 0) {
++				IOLog("SWEET FB: tesync mode %d copies %llu started-busy %llu frame-during-copy %llu wait avg %llu us max %llu us copy avg %llu us timeouts %llu no-wait %llu locked-ticks %llu\n",
++				    sweet_tes_mode, sweet_tes_n, sweet_tes_busy0, sweet_tes_fcchg, sweet_tes_wait_ns / sweet_tes_n / 1000, sweet_tes_wait_max / 1000,
++				    sweet_tes_copy_ns / sweet_tes_n / 1000, sweet_tes_timeouts, sweet_tes_now_copies, sweet_tes_locked_ticks);
++			}
++		}
+ 		sweet_fb_twin_presents++;
+ 	}
+ 	if (sweet_fb_twin_logged < 8 && (!ok || sweet_fb_twin_presents == 1)) {

@@ -18,7 +18,17 @@
  * the probe touches exactly these addresses and nothing else.
  */
 
+/* The controller base comes from the board (soc.json usb_base: gs101 0x11110000,
+ * gs201 0x11210000 - device/google/cheetah/hardware/kernel-devicetree.dts
+ * /usb@11210000/dwc3). Host tests build without the board header and keep the
+ * bluejay window, which their fake register map is keyed on. */
+#ifndef USBPROBE_DWC3_BASE
+#ifdef USB_BASE
+#define USBPROBE_DWC3_BASE		USB_BASE
+#else
 #define USBPROBE_DWC3_BASE		0x11110000UL
+#endif
+#endif
 #define USBPROBE_GCTL_OFF		0xC110u
 #define USBPROBE_GSNPSID_OFF		0xC120u
 #define USBPROBE_GUSB2PHYCFG0_OFF	0xC200u

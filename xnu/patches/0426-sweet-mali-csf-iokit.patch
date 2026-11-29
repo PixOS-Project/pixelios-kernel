@@ -1,0 +1,748 @@
+Patch 0426 (gs201 / cheetah): IOKit service + user client SweetMaliCSF for the Mali-G710 CSF core of patch 0425 (boot-arg sweetcsf=3 or 4).
+Every client gets its own GPU address space (a core VM, AS 2..7); BOs, binds at user-chosen GPU VAs, groups, submit, wait. The core behind it is a
+Publication review 2026-11-29: docs/reviews/cheetah-pub-gpu-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+index eb25aa9..21f9786 100644
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -17,6 +17,7 @@ iokit/Kernel/arm/SweetSurface.cpp                                optional iokitc
+ iokit/Kernel/arm/SweetFramebuffer.cpp                            optional iokitcpp
+ iokit/Kernel/arm/SweetBattery.cpp                                optional iokitcpp
+ iokit/Kernel/arm/SweetMali.cpp                                   optional iokitcpp
++iokit/Kernel/arm/SweetMaliCSF.cpp                                   optional iokitcpp
+ iokit/Kernel/arm/SweetWlanRegistry.cpp                           optional iokitcpp
+ iokit/Kernel/arm/hid/SweetHID.cpp                                optional iokitcpp
+ iokit/Kernel/arm/hid/IOHIDEvent.cpp                              optional iokitcpp
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index 7655afc..509a7bd 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -92,6 +92,11 @@ const char * gIOKernelConfigTables =
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = SweetMali;"
+     "   },"
++    "   {"
++    "     'IOClass'         = SweetMaliCSF;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = SweetMaliCSF;"
++    "   },"
+ #endif
+     "   {"
+     "     'IOClass'         = IOPanicPlatform;"
+diff --git a/iokit/Kernel/arm/SweetMaliCSF.cpp b/iokit/Kernel/arm/SweetMaliCSF.cpp
+new file mode 100644
+index 0000000..3712e4e
+--- /dev/null
++++ b/iokit/Kernel/arm/SweetMaliCSF.cpp
+@@ -0,0 +1,710 @@
++/*
++ * SweetMaliCSF: IOKit service + user client for the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425; boot-arg sweetcsf=3 or 4).
++ * Patch 0426. HARDWARE WRITER behind it (the core), unreviewed: local wip only (AGENTS.md rule 8). Modeled on SweetMali.cpp (patch 0105): same
++ * privilege rule (root, or backboardd), same BO memory (wired IOBufferMemoryDescriptor, kIOMemoryKernelUserShared, CPU mapping via
++ * IOConnectMapMemory64(handle)), but every client has its OWN GPU address space (a core VM = one AS of 2..7), so several clients may be open.
++ * Selectors (IOConnectCallMethod):
++ *   0 query        out struct sweet_csf_info (sweet_mali_csf.h)
++ *   1 boNew        in: size                          out: handle, allocated size (multiple of the 16 KiB kernel page)
++ *   2 boClose      in: handle                        (unbinds it first; waits for the client's last job)
++ *   3 vmBind       in: handle, bo offset, GPU VA, size, flags (SWEET_CSF_MAP_RD/WR/EX)   (offset/VA/size 4 KiB aligned, VA < SWEET_CSF_VA_LIMIT)
++ *   4 vmUnbind     in: GPU VA, size                  (only whole earlier bindings)
++ *   5 groupCreate  out: group id (1..4)
++ *   6 groupDestroy in: group id
++ *   7 submit       in: group id, stream GPU VA, stream bytes   out: seqno   (the stream must lie inside a binding of this client)
++ *   8 wait         in: group id, seqno, timeout us
++ *   9 boCacheSync  in: handle                        (CPU clean+invalidate; the GPU maps everything non-cacheable, the CPU side is cacheable)
++ *  10 log          struct in: text, 1..255 bytes     (d3 diagnostics: the userland emulation's trace through IOLog; /dev/console writes of
++ *                                                     a launchd job were dropped when its buffer was full, run 2026-11-26)
++ *  11 importSurface in: IOSurface id              out: handle, size, bytesPerRow, width, height, pixelFormat   (stage d6, 2026-11-27)
++ *                  The surface's memory becomes a BO of this client (vmBind, boClose, boCacheSync, CPU map work as for boNew); same rules
++ *                  as SweetMali's selector 5 (patch 0105): kernel-allocated buffers only (a physical descriptor, the panel, would panic
++ *                  flush_dcache64), length a multiple of the 16 KiB page; CPU caches cleaned+invalidated at import.
++ *                  One exception (stage e5, 2026-11-27): the panel surface (SweetFramebuffer's ABL framebuffer, sweet_fb_panel_surface_id(),
++ *                  patch 0427) is mapped as it is, with NO cache operation at import, on boCacheSync or at free, and it can not be CPU-mapped
++ *                  through this client: the GPU writes the scaled frame straight into the panel memory (zero copy).
++ */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/IOKitKeys.h>
++#include <IOKit/IOLib.h>
++#include <kern/clock.h>
++#include <IOKit/IOLocks.h>
++#include <IOKit/IOBufferMemoryDescriptor.h>
++#include <sys/errno.h>
++#include <string.h>
++#include <pexpert/pexpert.h>
++#include "../../../bsd/dev/sweet_mali_csf.h"
++#include "SweetSurface.h"
++
++extern "C" uint32_t sweet_fb_panel_surface_id(void);   /* SweetFramebuffer.cpp, patch 0427: the panel surface id, 0 = none / not gs201 */
++
++extern "C" void proc_selfname(char *buf, int size);
++extern "C" void flush_dcache64(addr64_t, unsigned, int);
++
++#define CSF_MAX_BOS	1024
++#define CSF_MAX_BINDS	1024
++#define CSF_MAX_GROUPS	4
++#define CSF_MAX_BO	(256ull << 20)
++#define CSF_MAX_WIRED	(1024ull << 20)
++
++class SweetMaliCSF : public IOService {
++	OSDeclareDefaultStructors(SweetMaliCSF);
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(SweetMaliCSF, IOService);
++
++/*
++ * Per-call trace of the user client (BO maps, vmBind, boNew timing, real waits): boot-arg sweetcsftrace=1. Off by default: every
++ * line is an IOLog over the USB console and the d3/d4 test loop slowed from 1.9 s to 37.8 s under that back-pressure (2026-11-26).
++ */
++static int gCsfUcTrace;
++#define CSF_UC_TRACE(...) do { if (gCsfUcTrace) { IOLog(__VA_ARGS__); } } while (0)
++
++bool
++SweetMaliCSF::start(IOService *provider)
++{
++	uint32_t mode = 0;
++
++	(void)PE_parse_boot_argn("sweetcsftrace", &gCsfUcTrace, sizeof(gCsfUcTrace));
++	if (!PE_parse_boot_argn("sweetcsf", &mode, sizeof(mode)) || mode < 3) {
++		return false;
++	}
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	setProperty(kIOUserClientClassKey, "SweetMaliCSFUserClient");
++	registerService();
++	IOLog("SWEET CSF: SweetMaliCSF registered (core %s)\n", sweet_csf_ready() ? "up" : "not up yet");
++	return true;
++}
++
++struct csf_uc_bo {
++	IOMemoryDescriptor *md;	/* IOBufferMemoryDescriptor except for the panel import */
++	uint64_t len;
++	SweetSurface *surf;	/* retained, imports (selector 11) only */
++	bool panel;		/* the panel surface (physical): never a cache operation, never a CPU map */
++};
++struct csf_uc_bind {
++	uint64_t va, size;
++	uint32_t bo;	/* handle, 0 = free slot */
++};
++
++class SweetMaliCSFUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(SweetMaliCSFUserClient);
++
++	IOLock *fLock;
++	volatile int fHolder;		/* d3 diagnostics: who holds fLock (selector, 100 + bo = map, 200 close, 201 free; -1 none) */
++	volatile uint64_t fHolderSince;
++	void *fVm;
++	void *fGrp[CSF_MAX_GROUPS];
++	uint64_t fLastSeq[CSF_MAX_GROUPS];
++	uint64_t fWired;
++	struct csf_uc_bo *fBo;
++	struct csf_uc_bind *fBind;
++
++	IOReturn vmBind(uint64_t h, uint64_t off, uint64_t va, uint64_t size, uint32_t flags);
++	IOReturn vmUnbind(uint64_t va, uint64_t size);
++	IOReturn boClose(uint64_t h);
++	IOReturn importSurface(uint32_t id, IOExternalMethodArguments *args);
++	void boFree(unsigned slot);
++	void drain(void);
++	void teardown(void);
++	bool covered(uint64_t va, uint64_t size);
++	void lk(int who);
++	void ulk(void);
++
++public:
++	bool initWithTask(task_t owningTask, void *securityID, UInt32 type) APPLE_KEXT_OVERRIDE;
++	void free() APPLE_KEXT_OVERRIDE;
++	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE;
++	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(SweetMaliCSFUserClient, IOUserClient);
++
++static IOReturn
++csf_ioreturn(int e)
++{
++	switch (e) {
++	case 0: return kIOReturnSuccess;
++	case EIO: return kIOReturnIOError;
++	case ENXIO: return kIOReturnNotReady;
++	case ENOMEM: return kIOReturnNoMemory;
++	case EBUSY: return kIOReturnBusy;
++	default: return kIOReturnBadArgument;
++	}
++}
++
++bool
++SweetMaliCSFUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
++{
++	if (!IOUserClient::initWithTask(owningTask, securityID, type)) {
++		return false;
++	}
++	if (IOUserClient::clientHasPrivilege(securityID, kIOClientPrivilegeAdministrator) != kIOReturnSuccess) {
++		char pname[32] = { 0 };
++
++		proc_selfname(pname, sizeof(pname));
++		if (strcmp(pname, "backboardd") != 0) {
++			IOLog("SWEET CSF: open refused, not root and not backboardd (%s)\n", pname);
++			return false;
++		}
++	}
++	fLock = IOLockAlloc();
++	fHolder = -1;
++	fHolderSince = 0;
++	fBo = (struct csf_uc_bo *)IOMallocZeroData(sizeof(struct csf_uc_bo) * CSF_MAX_BOS);
++	fBind = (struct csf_uc_bind *)IOMallocZeroData(sizeof(struct csf_uc_bind) * CSF_MAX_BINDS);
++	fVm = NULL;
++	fWired = 0;
++	bzero(fGrp, sizeof(fGrp));
++	bzero(fLastSeq, sizeof(fLastSeq));
++	if (fLock == NULL || fBo == NULL || fBind == NULL || !sweet_csf_ready() || sweet_csf_vm_create(&fVm) != 0) {
++		IOLog("SWEET CSF: open refused (core %s, no free address space or memory)\n", sweet_csf_ready() ? "up" : "not up");
++		return false;
++	}
++	return true;
++}
++
++/* wait for every group's last job (5 s each); in-order queues, so the last covers the earlier ones */
++void
++SweetMaliCSFUserClient::drain(void)
++{
++	for (unsigned i = 0; i < CSF_MAX_GROUPS; i++) {
++		if (fGrp[i] != NULL && fLastSeq[i] != 0) {
++			if (sweet_csf_wait(fGrp[i], fLastSeq[i], 5000000) != 0) {
++				IOLog("SWEET CSF: group %u last job did not finish\n", i + 1);
++			}
++		}
++	}
++}
++
++void
++SweetMaliCSFUserClient::teardown(void)
++{
++	if (fBo == NULL || fBind == NULL) {
++		return;
++	}
++	drain();
++	for (unsigned i = 0; i < CSF_MAX_GROUPS; i++) {
++		if (fGrp[i] != NULL) {
++			sweet_csf_group_destroy(fGrp[i]);
++			fGrp[i] = NULL;
++		}
++	}
++	for (unsigned i = 0; i < CSF_MAX_BINDS; i++) {
++		if (fBind[i].bo != 0 && fVm != NULL) {
++			(void)sweet_csf_vm_map(fVm, fBind[i].va, NULL, (uint32_t)(fBind[i].size >> 12), 0);
++		}
++		fBind[i].bo = 0;
++	}
++	if (fVm != NULL) {
++		sweet_csf_vm_destroy(fVm);
++		fVm = NULL;
++	}
++	for (unsigned i = 0; i < CSF_MAX_BOS; i++) {
++		if (fBo[i].md != NULL) {
++			boFree(i);
++		}
++	}
++}
++
++/* fLock held, the slot is unbound: drop the wiring, the descriptor and (imports) the surface reference */
++void
++SweetMaliCSFUserClient::boFree(unsigned slot)
++{
++	struct csf_uc_bo *b = &fBo[slot];
++
++	fWired -= b->len;
++	b->md->complete();
++	b->md->release();
++	b->md = NULL;
++	OSSafeReleaseNULL(b->surf);
++}
++
++IOReturn
++SweetMaliCSFUserClient::clientClose(void)
++{
++	lk(200);
++	teardown();
++	ulk();
++	terminate();
++	return kIOReturnSuccess;
++}
++
++void
++SweetMaliCSFUserClient::free()
++{
++	if (fLock != NULL) {
++		lk(201);
++		teardown();
++		ulk();
++		IOLockFree(fLock);
++		fLock = NULL;
++	}
++	if (fBo != NULL) {
++		IOFreeData(fBo, sizeof(struct csf_uc_bo) * CSF_MAX_BOS);
++		fBo = NULL;
++	}
++	if (fBind != NULL) {
++		IOFreeData(fBind, sizeof(struct csf_uc_bind) * CSF_MAX_BINDS);
++		fBind = NULL;
++	}
++	IOUserClient::free();
++}
++
++/*
++ * fLock with a holder record (d3 diagnostics, run 2026-11-26: after the compute job stalled, no further call reached the wait,
++ * the log selector or the BO map; [guess] fLock was never released). A waiter that cannot get the lock for 2 s logs who holds it
++ * and since when, then every 10 s; a holder that kept it for more than 2 s logs that on release.
++ */
++static uint64_t
++csf_uc_ms(uint64_t since)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(mach_absolute_time() - since, &ns);
++	return ns / 1000000;
++}
++
++void
++SweetMaliCSFUserClient::lk(int who)
++{
++	uint64_t t0 = mach_absolute_time(), next = 2000;
++
++	while (!IOLockTryLock(fLock)) {
++		uint64_t ms = csf_uc_ms(t0);
++
++		if (ms >= next) {
++			IOLog("SWEET CSF uc: fLock: %d waits %llu ms, held by %d for %llu ms\n", who, ms, fHolder, csf_uc_ms(fHolderSince));
++			next = ms + 10000;
++		}
++		IOSleep(1);
++	}
++	if (next > 2000) {
++		IOLog("SWEET CSF uc: fLock: %d got it after %llu ms\n", who, csf_uc_ms(t0));
++	}
++	fHolder = who;
++	fHolderSince = mach_absolute_time();
++}
++
++void
++SweetMaliCSFUserClient::ulk(void)
++{
++	uint64_t ms = csf_uc_ms(fHolderSince);
++
++	if (ms > 2000) {
++		IOLog("SWEET CSF uc: fLock: %d held it for %llu ms\n", fHolder, ms);
++	}
++	fHolder = -1;
++	IOLockUnlock(fLock);
++}
++
++bool
++SweetMaliCSFUserClient::covered(uint64_t va, uint64_t size)
++{
++	for (unsigned i = 0; i < CSF_MAX_BINDS; i++) {
++		if (fBind[i].bo != 0 && va >= fBind[i].va && va + size <= fBind[i].va + fBind[i].size) {
++			return true;
++		}
++	}
++	return false;
++}
++
++IOReturn
++SweetMaliCSFUserClient::vmBind(uint64_t h, uint64_t off, uint64_t va, uint64_t size, uint32_t flags)
++{
++	unsigned slot = CSF_MAX_BINDS;
++	uint64_t *pa;
++	uint32_t n;
++	int e;
++
++	if (h == 0 || h > CSF_MAX_BOS || fBo[h - 1].md == NULL || ((off | va | size) & 0xFFF) || size == 0 || off + size > fBo[h - 1].len ||
++	    off + size < off || va + size > SWEET_CSF_VA_LIMIT || va + size < va || (flags & ~(SWEET_CSF_MAP_RD | SWEET_CSF_MAP_WR | SWEET_CSF_MAP_EX)) || flags == 0) {
++		return kIOReturnBadArgument;
++	}
++	for (unsigned i = 0; i < CSF_MAX_BINDS; i++) {
++		if (fBind[i].bo == 0) {
++			if (slot == CSF_MAX_BINDS) {
++				slot = i;
++			}
++		} else if (va < fBind[i].va + fBind[i].size && fBind[i].va < va + size) {
++			return kIOReturnExclusiveAccess;	/* overlaps a binding */
++		}
++	}
++	if (slot == CSF_MAX_BINDS) {
++		return kIOReturnNoResources;
++	}
++	n = (uint32_t)(size >> 12);
++	pa = (uint64_t *)IOMallocData(n * sizeof(uint64_t));
++	if (pa == NULL) {
++		return kIOReturnNoMemory;
++	}
++	for (uint32_t i = 0; i < n; i++) {
++		IOByteCount seg = 0;
++		addr64_t p = fBo[h - 1].md->getPhysicalSegment((IOByteCount)(off + (uint64_t)i * 0x1000), &seg, kIOMemoryMapperNone);
++
++		if (p == 0 || seg < 0x1000 || (p & 0xFFF)) {
++			IOFreeData(pa, n * sizeof(uint64_t));
++			return kIOReturnVMError;
++		}
++		pa[i] = p;
++	}
++	e = sweet_csf_vm_map(fVm, va, pa, n, flags);
++	IOFreeData(pa, n * sizeof(uint64_t));
++	if (e != 0) {
++		return csf_ioreturn(e);
++	}
++	fBind[slot].va = va;
++	fBind[slot].size = size;
++	fBind[slot].bo = (uint32_t)h;
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetMaliCSFUserClient::vmUnbind(uint64_t va, uint64_t size)
++{
++	for (unsigned i = 0; i < CSF_MAX_BINDS; i++) {
++		if (fBind[i].bo != 0 && fBind[i].va == va && fBind[i].size == size) {
++			drain();	/* a running job may use it */
++			int e = sweet_csf_vm_map(fVm, va, NULL, (uint32_t)(size >> 12), 0);
++
++			if (e == 0) {
++				fBind[i].bo = 0;
++			}
++			return csf_ioreturn(e);
++		}
++	}
++	return kIOReturnNotFound;
++}
++
++IOReturn
++SweetMaliCSFUserClient::boClose(uint64_t h)
++{
++	if (h == 0 || h > CSF_MAX_BOS || fBo[h - 1].md == NULL) {
++		return kIOReturnNotFound;
++	}
++	for (unsigned i = 0; i < CSF_MAX_BINDS; i++) {
++		if (fBind[i].bo == h) {
++			IOReturn r = vmUnbind(fBind[i].va, fBind[i].size);
++
++			if (r != kIOReturnSuccess) {
++				return r;	/* still mapped: keep the memory */
++			}
++		}
++	}
++	boFree((unsigned)h - 1);
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetMaliCSFUserClient::importSurface(uint32_t id, IOExternalMethodArguments *args)
++{
++	SweetSurface *s = sweet_surface_copy(id);
++	IOMemoryDescriptor *md;
++	unsigned slot = CSF_MAX_BOS;
++	uint64_t len;
++	bool panel = false;
++
++	if (s == NULL || s->memory == NULL) {
++		OSSafeReleaseNULL(s);
++		return kIOReturnNotFound;
++	}
++	md = OSDynamicCast(IOBufferMemoryDescriptor, s->memory);	/* SweetMali review M4: no physical descriptors */
++	if (md == NULL && id != 0 && id == sweet_fb_panel_surface_id()) {
++		md = s->memory;	/* the panel: physical, mapped as it is (see the selector table) */
++		panel = true;
++	}
++	len = md != NULL ? md->getLength() : 0;
++	if (len == 0 || (len & (page_size - 1)) || len > CSF_MAX_BO) {
++		CSF_UC_TRACE("SWEET CSF uc: importSurface %u refused (%s, len %#llx)\n", id, md != NULL ? "length" : "not a buffer", len);
++		printf("SWEET CSF GAP: importSurface %u refused (%s)\n", id, md != NULL ? "length" : "not a buffer");
++		s->release();
++		return kIOReturnUnsupported;
++	}
++	for (unsigned i = 0; i < CSF_MAX_BOS; i++) {
++		if (fBo[i].md == NULL) {
++			slot = i;
++			break;
++		}
++	}
++	if (slot == CSF_MAX_BOS || fWired + len > CSF_MAX_WIRED) {
++		s->release();
++		return kIOReturnNoResources;
++	}
++	if (md->prepare() != kIOReturnSuccess) {
++		s->release();
++		return kIOReturnVMError;
++	}
++	for (uint64_t o = 0; !panel && o < len; o += page_size) {
++		IOByteCount seg = 0;
++		addr64_t p = md->getPhysicalSegment((IOByteCount)o, &seg, kIOMemoryMapperNone);
++
++		if (p != 0 && seg >= page_size) {
++			flush_dcache64(p, (unsigned)page_size, TRUE);
++		}
++	}
++	md->retain();	/* the slot's reference; the surface keeps its own */
++	fBo[slot].md = md;
++	fBo[slot].len = len;
++	fBo[slot].surf = s;	/* takes the sweet_surface_copy reference */
++	fBo[slot].panel = panel;
++	if (panel) {
++		IOLog("SWEET CSF uc: panel surface %u imported as bo %u (%#llx bytes, no cache operations)\n", id, slot + 1, len);
++	}
++	fWired += len;
++	CSF_UC_TRACE("SWEET CSF uc: importSurface %u -> bo %u len %#llx %ux%u bpr %u fmt %#x\n", id, slot + 1, len, s->width, s->height,
++	    s->bytesPerRow, s->pixelFormat);
++	args->scalarOutput[0] = slot + 1;
++	args->scalarOutput[1] = len;
++	args->scalarOutput[2] = s->bytesPerRow;
++	args->scalarOutput[3] = s->width;
++	args->scalarOutput[4] = s->height;
++	args->scalarOutput[5] = s->pixelFormat;
++	args->scalarOutputCount = 6;
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetMaliCSFUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
++{
++	IOReturn ret = kIOReturnNotFound;
++
++	CSF_UC_TRACE("SWEET CSF uc: map bo %u enter\n", (unsigned)type);	/* d3 diagnostics: the test hung around a BO map */
++	lk(100 + (int)type);
++	if (type >= 1 && type <= CSF_MAX_BOS && fBo[type - 1].md != NULL && !fBo[type - 1].panel) {
++		fBo[type - 1].md->retain();
++		*memory = fBo[type - 1].md;
++		*options = 0;
++		ret = kIOReturnSuccess;
++	}
++	ulk();
++	CSF_UC_TRACE("SWEET CSF uc: map bo %u -> %#x\n", (unsigned)type, ret);
++	return ret;
++}
++
++IOReturn
++SweetMaliCSFUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    IOExternalMethodDispatch *dispatch __unused, OSObject *target __unused, void *reference __unused)
++{
++	IOReturn ret = kIOReturnBadArgument;
++	const uint64_t *in = args->scalarInput;
++	uint32_t nin = args->scalarInputCount;
++
++	if (!sweet_csf_ready()) {
++		return kIOReturnNotReady;
++	}
++	lk((int)selector);
++	switch (selector) {
++	case 0:
++		if (args->structureOutput != NULL && args->structureOutputSize == sizeof(struct sweet_csf_info)) {
++			ret = csf_ioreturn(sweet_csf_query((struct sweet_csf_info *)args->structureOutput));
++		}
++		break;
++	case 1:
++		if (nin == 1 && args->scalarOutputCount >= 2 && in[0] != 0 && in[0] <= CSF_MAX_BO) {
++			uint64_t len = (in[0] + page_size - 1) & ~(uint64_t)(page_size - 1);
++			unsigned slot = CSF_MAX_BOS;
++
++			for (unsigned i = 0; i < CSF_MAX_BOS; i++) {
++				if (fBo[i].md == NULL) {
++					slot = i;
++					break;
++				}
++			}
++			if (slot == CSF_MAX_BOS || fWired + len > CSF_MAX_WIRED) {
++				ret = kIOReturnNoResources;
++				break;
++			}
++			/* d3 diagnostics: a 10 MB boNew took 35 s (run 2026-11-26); time each step */
++			uint64_t t[5], us[4];
++
++			t[0] = mach_absolute_time();
++			IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
++			    kIODirectionInOut | kIOMemoryKernelUserShared, len, page_size);
++			t[1] = mach_absolute_time();
++			if (md == NULL || md->prepare() != kIOReturnSuccess) {
++				OSSafeReleaseNULL(md);
++				ret = kIOReturnNoMemory;
++				break;
++			}
++			t[2] = mach_absolute_time();
++			bzero(md->getBytesNoCopy(), len);
++			t[3] = mach_absolute_time();
++			for (uint64_t o = 0; o < len; o += page_size) {
++				IOByteCount seg = 0;
++				addr64_t p = md->getPhysicalSegment((IOByteCount)o, &seg, kIOMemoryMapperNone);
++
++				if (p != 0) {
++					flush_dcache64(p, (unsigned)page_size, TRUE);
++				}
++			}
++			t[4] = mach_absolute_time();
++			for (unsigned k = 0; k < 4; k++) {
++				absolutetime_to_nanoseconds(t[k + 1] - t[k], &us[k]);
++				us[k] /= 1000;
++			}
++			CSF_UC_TRACE("SWEET CSF uc: boNew len %#llx: alloc %llu us, prepare %llu us, bzero %llu us, flush %llu us\n", len, us[0], us[1], us[2],
++			    us[3]);
++			fBo[slot].md = md;
++			fBo[slot].len = len;
++			fBo[slot].surf = NULL;
++			fBo[slot].panel = false;
++			fWired += len;
++			CSF_UC_TRACE("SWEET CSF uc: boNew %u len %#llx (wired %#llx)\n", slot + 1, len, fWired);
++			args->scalarOutput[0] = slot + 1;
++			args->scalarOutput[1] = len;
++			args->scalarOutputCount = 2;
++			ret = kIOReturnSuccess;
++		}
++		break;
++	case 2:
++		if (nin == 1) {
++			drain();
++			ret = boClose(in[0]);
++		}
++		break;
++	case 3:
++		if (nin == 5) {
++			uint64_t t0 = mach_absolute_time(), ns;
++
++			CSF_UC_TRACE("SWEET CSF uc: vmBind bo %llu off %#llx va %#llx size %#llx flags %#llx enter\n", in[0], in[1], in[2], in[3], in[4]);
++			ret = vmBind(in[0], in[1], in[2], in[3], (uint32_t)in[4]);
++			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++			CSF_UC_TRACE("SWEET CSF uc: vmBind va %#llx -> %#x in %llu us\n", in[2], ret, ns / 1000);
++		}
++		break;
++	case 4:
++		if (nin == 2) {
++			ret = vmUnbind(in[0], in[1]);
++		}
++		break;
++	case 5:
++		if (args->scalarOutputCount >= 1) {
++			ret = kIOReturnNoResources;
++			for (unsigned i = 0; i < CSF_MAX_GROUPS; i++) {
++				if (fGrp[i] == NULL) {
++					ret = csf_ioreturn(sweet_csf_group_create(fVm, &fGrp[i]));
++					if (ret == kIOReturnSuccess) {
++						fLastSeq[i] = 0;
++						args->scalarOutput[0] = i + 1;
++						args->scalarOutputCount = 1;
++					} else {
++						fGrp[i] = NULL;
++					}
++					break;
++				}
++			}
++		}
++		break;
++	case 6:
++		if (nin == 1 && in[0] >= 1 && in[0] <= CSF_MAX_GROUPS && fGrp[in[0] - 1] != NULL) {
++			unsigned i = (unsigned)in[0] - 1;
++
++			if (fLastSeq[i] != 0) {
++				(void)sweet_csf_wait(fGrp[i], fLastSeq[i], 5000000);
++			}
++			sweet_csf_group_destroy(fGrp[i]);
++			fGrp[i] = NULL;
++			ret = kIOReturnSuccess;
++		}
++		break;
++	case 7:
++		if (nin == 3 && args->scalarOutputCount >= 1 && in[0] >= 1 && in[0] <= CSF_MAX_GROUPS && fGrp[in[0] - 1] != NULL) {
++			uint64_t seq = 0;
++
++			if (in[2] == 0 || in[2] > 0x100000 || !covered(in[1], in[2])) {
++				ret = kIOReturnNotPermitted;
++				break;
++			}
++			ret = csf_ioreturn(sweet_csf_submit(fGrp[in[0] - 1], in[1], (uint32_t)in[2], &seq));
++			if (ret == kIOReturnSuccess) {
++				fLastSeq[in[0] - 1] = seq;
++				args->scalarOutput[0] = seq;
++				args->scalarOutputCount = 1;
++			}
++		}
++		break;
++	case 8:
++		if (nin == 3 && in[0] >= 1 && in[0] <= CSF_MAX_GROUPS && fGrp[in[0] - 1] != NULL) {
++			void *g = fGrp[in[0] - 1];
++
++			/*
++			 * Take the core's waiter reference while fLock still pins fGrp[] (review 1, M1): a groupDestroy on another
++			 * thread then waits in the core until this wait returns, and the slot cannot be handed to another client.
++			 */
++			ret = csf_ioreturn(sweet_csf_group_hold(g));
++			if (ret != kIOReturnSuccess) {
++				break;
++			}
++			ulk();	/* waiting must not block the client's other calls */
++			{
++				uint64_t t0 = mach_absolute_time(), ns;
++				bool real = in[2] >= 1000000;	/* d3 diagnostics: real waits only, Mesa's polls (0 / short) would flood */
++
++				if (real) {
++					CSF_UC_TRACE("SWEET CSF uc: wait group %llu seq %llu timeout %llu us enter\n", in[0], in[1], in[2]);
++				}
++				ret = csf_ioreturn(sweet_csf_wait(g, in[1], in[2]));
++				if (real) {
++					absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++					CSF_UC_TRACE("SWEET CSF uc: wait group %llu seq %llu -> %#x in %llu us\n", in[0], in[1], ret, ns / 1000);
++				}
++			}
++			sweet_csf_group_release(g);
++			return ret == kIOReturnIOError ? kIOReturnTimeout : ret;
++		}
++		break;
++	case 9:
++		if (nin == 1 && in[0] >= 1 && in[0] <= CSF_MAX_BOS && fBo[in[0] - 1].md != NULL) {
++			struct csf_uc_bo *b = &fBo[in[0] - 1];
++
++			if (b->panel) {
++				ret = kIOReturnSuccess;	/* the panel: no cache maintenance (physical descriptor, see selector 11) */
++				break;
++			}
++
++			for (uint64_t o = 0; o < b->len; o += page_size) {
++				IOByteCount seg = 0;
++				addr64_t p = b->md->getPhysicalSegment((IOByteCount)o, &seg, kIOMemoryMapperNone);
++
++				if (p != 0 && seg >= page_size) {
++					flush_dcache64(p, (unsigned)page_size, TRUE);
++				}
++			}
++			ret = kIOReturnSuccess;
++		}
++		break;
++	case 10:
++		if (args->structureInput != NULL && args->structureInputSize >= 1 && args->structureInputSize <= 255) {
++			char line[256];
++			uint32_t n = args->structureInputSize;
++
++			memcpy(line, args->structureInput, n);
++			while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\0')) {
++				n--;
++			}
++			line[n] = '\0';
++			IOLog("SWEET CSF ul: %s\n", line);
++			ret = kIOReturnSuccess;
++		}
++		break;
++	case 11:
++		if (nin == 1 && args->scalarOutputCount >= 6 && in[0] != 0 && in[0] <= UINT32_MAX) {
++			ret = importSurface((uint32_t)in[0], args);
++		}
++		break;
++	default:
++		IOLog("SWEET GAP: mali-csf externalMethod selector %u not handled (0x%x)\n", selector, ret);
++		break;
++	}
++	ulk();
++	return ret;
++}
++#endif

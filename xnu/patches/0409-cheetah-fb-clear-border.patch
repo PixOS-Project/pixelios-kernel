@@ -1,0 +1,32 @@
+cheetah: clear the panel around the smaller logical screen
+
+Observed on hardware 2026-11-18 (4335d78, photo): the lock screen is presented
+1125x2436 in the middle of the 1440x3120 panel, and the shim's console lines
+stay visible in the 157/342 px border because nothing ever writes there.
+AppleCLCD::start now zeroes the whole framebuffer once when the logical screen
+is smaller than the panel (fOffX/fOffY < 0). Framebuffer RAM only; boards whose
+panel equals the logical size (or sweetfb_native=1) are unchanged.
+
+Ported onto main as 0409 (2026-11-20) from wip/cheetah-usb-wdt 0176: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -691,6 +691,17 @@ AppleCLCD::start(IOService *provider)
+ 		OSSafeReleaseNULL(fWorkLoop);
+ 		return false;
+ 	}
++	/*
++	 * The logical screen (1125x2436 on cheetah) is smaller than the panel, so presents only
++	 * ever write the centred part. Whatever the shim's console left on the panel around it
++	 * stayed visible (observed on hardware 2026-11-18: the lock screen framed by the shim's
++	 * yellow log lines). Clear the whole panel once, before the first present. This writes
++	 * only framebuffer RAM, the same memory presents write.
++	 */
++	if (fOffX < 0 || fOffY < 0) {
++		bzero((void *)fPixels, (size_t)fRowBytes * fHeight);
++		IOLog("SWEET FB: panel cleared around the %ux%u logical screen\n", fLogicalW, fLogicalH);
++	}
+ 	thread_set_thread_name(fWorkLoop->getThread(), "sweet_fb_vsync");   /* patch 0341: the vsync timer + panel copy work loop, name for SWEET CPUTOP rows */
+ 	fVsync = IOTimerEventSource::timerEventSource(this, &AppleCLCD::vsyncFired);
+ 	if (fVsync == NULL || fWorkLoop->addEventSource(fVsync) != kIOReturnSuccess) {

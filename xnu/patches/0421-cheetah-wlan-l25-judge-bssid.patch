@@ -1,0 +1,64 @@
+cheetah wlan: the L25 store judge follows the BSSID the firmware reports
+
+The judge arms on the first L25 store, which is the engine's WLC_GET_BSSID read, so it starts with the join cfg's
+BSSID - the scan record. A wildcard join can land on a second BSSID of the same SSID (observed 2026-11-20, log
+w25b-20261120T201150Z: scan ...:e0:1c, firmware ...:e1:fd), and then the flow create with the real AP is refused
+(`L1 flow create: da[4..5] / sa[0..1]`) before any EAPOL frame is answered.
+
+The engine now stores the firmware's answer (x->aa / x->aa_set, 0421's header part), and the glue copies it into the
+judge once, right before the next judgment (sw_l25w_aa, both the single-store and the batched path). On boards where
+the read matches the cfg nothing changes; without a successful read the judge keeps the scan record with a GAP.
+
+Not run on hardware yet.
+
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -265,6 +265,7 @@
+ 	uint32_t l25old;        /* T-43af: the word the judge saw before the store it accepted, its space and its class, for swl25w_done after the store (sw3_wr) */
+ 	int l25sp, l25cls;
+ 	uint8_t l25arm, l25on;  /* T-43af: l25arm = layout valid and swl25g_arm took (set by the hook); l25on = the engine reached level 25 (latched by sw_l25w_live, cleared when the hook ends) */
++	uint8_t l25aa;          /* patch 0421 (cheetah): the judge's BSSID was taken from the engine's WLC_GET_BSSID read (once) */
+ 	const uint8_t *g2clm;   /* L22c: the CLM blob once sw_g2_clm_set checked its CRC against the container entry; NULL = none */
+ 	uint32_t g2clmlen;
+ 	uint32_t g2clmpre[SW_G2_E_PAYW];        /* L22c: the payload shadow before the first chunk (the old value of chunk 0) */
+@@ -751,6 +752,22 @@
+ 	return h->l25on;
+ }
+ 
++/* patch 0421 (cheetah): the judge arms on the first L25 store, which is the engine's WLC_GET_BSSID read, so it starts
++ * with the join cfg's BSSID (the scan record); the firmware may have associated to a second BSSID of the same SSID.
++ * Once the engine has the firmware's answer, the judge follows it, or the flow create is refused (L1 da/sa). */
++static void
++sw_l25w_aa(struct sw_hw *h)
++{
++	if (h->l25aa != 0u || h->g2x == NULL || h->g2x->aa_set == 0u) {
++		return;
++	}
++	h->l25aa = 1;
++	memcpy(h->l25w.bssid, h->g2x->aa, 6);
++	h->l25w.bssid_set = 1;
++	printf("SWEET WLAN: L25 judge BSSID follows the firmware %02x:%02x:%02x:%02x:%02x:%02x\n",
++	    h->g2x->aa[0], h->g2x->aa[1], h->g2x->aa[2], h->g2x->aa[3], h->g2x->aa[4], h->g2x->aa[5]);
++}
++
+ /* the judge for one store of L25: SW_G2_L25 + class when accepted (h->l25sp/old/cls kept for sw3_wr), -1 when refused (loud; the value is never printed: an ioctl payload word may be key material) */
+ static int
+ sw_l25w_judge(struct sw_hw *h, int space, uint32_t off, uint32_t v)
+@@ -760,6 +777,8 @@
+ 	const int sp = space == SW3_HOST ? SWL25W_SP_HOST : space == SW3_DATA ? SWL25W_SP_DATA : SWL25W_SP_PCIE;
+ 	int cls;
+ 
++	sw_l25w_aa(h);          /* patch 0421 */
++
+ 	if (sp != SWL25W_SP_PCIE && sw_l25w_rd(h, sp, off, &old) != 0) {
+ 		swl_gap("l25", "glue: L25 store refused, the old word is unreadable", "high");
+ 		printf("SWEET WLAN: L25 glue: store space %d off %#x refused: old word unreadable\n", sp, off);
+@@ -2284,6 +2303,7 @@
+ 	}
+ 	{
+ 		SWP_T0();
++		sw_l25w_aa(h);          /* patch 0421 */
+ 		cls = swl25w_ok_blk(&h->l25w, space == SW3_HOST ? SWL25W_SP_HOST : SWL25W_SP_DATA, a, v, sw_g2_blk_oldw, nw, &why);
+ 		SWP_ADD(swp_t_judge);
+ 	}

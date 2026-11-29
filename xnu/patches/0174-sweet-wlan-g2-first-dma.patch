@@ -47,7 +47,7 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
  
 +/* patch 0174: one word sw3_wr takes while G2 runs (h->g2): space/window/offset, the value under vmask, the old value under omask (read through the same pointer before the store), ONCE, and the
 + * entry that must have been stored first (need, -1 none) */
-+#define SW_G2_L25   0x1000      /* T-43af: sw3_g2_ok returns SW_G2_L25 + class for a store the L25 judge accepted (not an index of g2l[]: SW_G2_MAX is 1816) */
++#define SW_G2_L25   0x1000      /* T-43af: sw3_g2_ok returns SW_G2_L25 + class for a store the L25 judge accepted (not an index of g2l[]: SW_G2_MAX is 1872) */
 +struct sw_g2w {
 +	int space, need;
 +	uint32_t win, off, v, vmask, old, omask;
@@ -73,9 +73,9 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 +#define SW_G2K_E_WR     15      /* T-4a7f: the H2D-WR slot low half old -> old + 1 (< 128, upper half kept) over a complete expected event post for counter g2ev (all ten words read back, word 4 any of the 8 event buffers), g2ev < the event cap; the store does g2ev++ */
 +#define SW_G2_E_PAYW    355u    /* words of the payload shadow: the longest payload is a clmload chunk, 8 ("clmload" NUL) + 12 (wl_dload_data header) + 1400 = 1420 B = 355 words (L22c); before it the escan: 86 B = 22 words, 102 B = 26 words at sweetwlan=24 (T-0fdd) */
 +#define SW_G2_CLMCHUNK  1400u   /* L22c: bytes of CLM per clmload request (MAX_CHUNK_LEN), restated from the header (R107 #5) */
-+#define SW_G2_CLMMAX    12u     /* L22c: chunks at most (15,932 B = 11 x 1400 + 532 is 12) */
-+#define SW_G2_MAX   1816u
-+_Static_assert(SW_G2_MAX >= 180u + 14u * 12u + 11u + 10u * 12u + 14u + 12u + 11u + 12u + 24u + 8u * (44u + 24u + 44u) + SW_G2_CLMMAX * (1u + 12u + 12u) + 2u * (12u + 12u) + 5u + 5u, "SW_G2_MAX holds the 180 entries of level 20 (49 + 14 + 40 + 61 exact, 16 masked DS-round entries, 22b), the L21 posts (14 x 12), the L22 payload words (11) and requests + re-posts (10 x 12), the L23 payload words (14), the escan request (12), the event re-post entries (11, T-4a7f: 10 words + the commit, repeatable) and the L24 calls (8 x (44 payload words + request + re-post + 44 key-zeroing words), T-4a7f), the L22c chunks (12 x (1 BLOB entry + request + re-post)), clmload_status and country (request + re-post + at most 5 payload words each)");        /* W-D4e: stored in the static sw_hw (sweet_wlan_init), not on the kernel stack */
++#define SW_G2_CLMMAX    14u     /* L22c: chunks at most (bluejay 15,932 B = 12 chunks, cheetah 18,348 B = 14); every chunk past 12 costs 3 ring-0 items, taken off the event cap below (cheetah, 2026-11-20) */
++#define SW_G2_MAX   1872u
++_Static_assert(SW_G2_MAX >= 180u + 14u * 12u + 11u + 10u * 12u + 14u + 12u + 11u + 12u + 24u + 8u * (44u + 24u + 44u) + SW_G2_CLMMAX * (1u + 12u + 12u) + 2u * (12u + 12u) + 5u + 5u, "SW_G2_MAX holds the 180 entries of level 20 (49 + 14 + 40 + 61 exact, 16 masked DS-round entries, 22b), the L21 posts (14 x 12), the L22 payload words (11) and requests + re-posts (10 x 12), the L23 payload words (14), the escan request (12), the event re-post entries (11, T-4a7f: 10 words + the commit, repeatable) and the L24 calls (8 x (44 payload words + request + re-post + 44 key-zeroing words), T-4a7f), the L22c chunks (SW_G2_CLMMAX x (1 BLOB entry + request + re-post)), clmload_status and country (request + re-post + at most 5 payload words each)");        /* W-D4e: stored in the static sw_hw (sweet_wlan_init), not on the kernel stack */
 +#define SW_G2_DS_MAX    4u       /* 22b review 0174-w-d4e-scan24-hwwrite-r1 F3a: the glue's own cap of extra DS rounds per boot (3 ring-0 items each), restated (R107 #5); equals the header's SWG_D4_DS_MAX (asserted below) */
 +_Static_assert(SW_G2_DS_MAX == SWG_D4_DS_MAX, "the glue cap of DS rounds equals the header's");
 +#define SW3_DBI     16          /* patch 0174: the glue's own space for the RC DBI page (not one of the header's SWW_* spaces: swl_wr() can never name it) */
@@ -185,7 +185,7 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 +_Static_assert(SW_G2_E_NREP == SWG_E_MAX, "the glue cap of event re-posts equals the header's event cap");
 +#define SW_G2_E_NREP_CLM  48u           /* L22c: the event re-posts the E_WR entry allows under sweetwlan=24 (the shim caps events at SWG_E_MAX_CLM): 97 - (64 - 48) + 28 + 12 DS items = 121 < 128 ring-0 items */
 +_Static_assert(SW_G2_E_NREP_CLM == SWG_E_MAX_CLM, "the glue cap of event re-posts under sweetwlan=24 equals the header's");
-+#define SW_G2_E_CAP(h)  ((h)->g2clm != NULL ? SW_G2_E_NREP_CLM : SW_G2_E_NREP)      /* a checked CLM blob = the level-24 list: the lower cap */
++#define SW_G2_E_CAP(h)  ((h)->g2clm != NULL ? (SW_G2_E_NREP_CLM - ((h)->g2clmlen > 12u * SWG_E_CLMCHUNK ? 3u * ((((h)->g2clmlen + SWG_E_CLMCHUNK - 1u) / SWG_E_CLMCHUNK) - 12u) : 0u)) : SW_G2_E_NREP)      /* a checked CLM blob = the level-24 list: the lower cap, 3 less per chunk past 12 (cheetah 14 chunks: 42; bluejay 12: 48) */
 +#define SW_G2_E_BUFSZ     0x2000u       /* host_buf_len and the stride of the 8 response and 8 event buffers (SWD_RESPBUF_LEN, SWD_EVBUF_LEN) */
 +#define SW_G2_VERBIT    0x00010000u    /* W-D4e: the lowest bit of the version byte of an escan version word (2 = 0b10, 3 = 0b11): the only bit kind SW_G2K_VER leaves free */
 +
@@ -1066,7 +1066,7 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 +#define SW_G2_E_GET       262u          /* WLC_GET_VAR (WD:946) */
 +#define SW_G2_E_SET       263u          /* WLC_SET_VAR (WD:947) */
 +#define SW_G2_E_UP        2u            /* WLC_UP (WD:682) */
-+_Static_assert(SW_G2_E_RE0 + 4u + 2u + SW_G2_CLMMAX < SW_G2_E_EVID, "the response re-post ids of up to 12 + 6 requests stay below the event buffer ids");
++_Static_assert(SW_G2_E_RE0 + 4u + 2u + SW_G2_CLMMAX <= SW_G2_E_EVID, "the response re-post ids (12 + kq, kq < 4 + 2 + chunks) stay below the event buffer ids: the last one is 31 with 14 chunks, 32 is the first event id");
 +
 +/* an event buffer post (type 0x0D, the layout of the response post, MB:410-420) */
 +static void
@@ -2243,10 +2243,10 @@ diff --git a/bsd/dev/sweet_wlan_wr.h b/bsd/dev/sweet_wlan_wr.h
  	}
 diff --git a/bsd/dev/sweet_wlan_g2.h b/bsd/dev/sweet_wlan_g2.h
 new file mode 100644
-index 00000000..0e2bf7b7
+index 00000000..263576ce
 --- /dev/null
 +++ b/bsd/dev/sweet_wlan_g2.h
-@@ -0,0 +1,3844 @@
+@@ -0,0 +1,3846 @@
 +/*
 + * BCM4389 shared-structure init and first DMA, run G2 (xnu patch 0174, boot-arg sweetwlan=12 = level 11 + G2): the pure part, host tested by shim/wlan_g2_host_test.c (mutants: python3 -B tools/test_wlan_wr_mutants.py --g2). It runs INSIDE W17 of sweet_wlan_wr.h (swl_w17 calls the glue's hook after swl_f3, while the CA7 still runs, and re-halts it with swl_restore right after the hook returns: R89 s.7 S7). It decides which word of the dongle's shared structure gets which value, in
 + * Android's order (R94 s.2), reads every word back, polls briefly and undoes its two Command stores (R89 s.5 steps 1 and R106 s.3; the CA7 re-halt and cfg 0x84 := 0 are swl_restore's rows SWW_RG_CA and SWW_RG_W84, which W17 runs next whatever G2 returned). No asm and no device access of its own: every read and every store goes through struct swg_bus, the one store callback only from swg_put(). The glue implements that bus with its own G2 branch of sw3_wr (an independent exact-word list it recomputes from its own reads, R107 #5), so a store that both lists do not name does not happen.
@@ -2352,8 +2352,8 @@ index 00000000..0e2bf7b7
 +#define SWG_E_SYNC       0x1234u        /* escan sync_id [src BW bwfm.c:2229 (0x1234); 108 s.4 step 5] */
 +#define SWG_E_BATCH      16u            /* ring-2 items judged per batch: more than 8 event buffers + ack + completion + one DS request can ever be pending [decision] */
 +#define SWG_E_CLMCHUNK   1400u          /* L22c (T-0f36): bytes of CLM per clmload request, MAX_CHUNK_LEN [src 108 s.9.1: LC fwil_types.h:185, BW bwfmreg.h:795] */
-+#define SWG_E_CLMMAX     12u            /* L22c: chunks at most (the packed blob 15,932 B = 11 x 1400 + 532 is 12); more is a STOP, the glue list has no more [src 108 s.9.1] */
-+#define SWG_E_MAX_CLM    48u            /* L22c: event items consumed per boot at most under sweetwlan=24. The 12 chunks + clmload_status + country add 14 requests = 28 ring-0 items; 97 - (64 - 48) + 28 + 12 DS items = 121 < 128 (ring-0 depth), the 64 of the other levels would reach 137 and hit the ring-0 post guard (a hard STOP) [computed]. L24 (T-857c review F4): at the event cap's maximum (npartial 45) L24 ends at ring-0 index 124 with 6 commands and 126 with 7; an 8th command would reach 128 and hit the guard [observed, host probe] */
++#define SWG_E_CLMMAX     14u            /* L22c: chunks at most (bluejay's packed blob 15,932 B = 12; cheetah's 18,348 B = 14, raised 2026-11-20); more is a STOP, the glue list has no more [src 108 s.9.1] */
++#define SWG_E_MAX_CLM    48u            /* L22c: event items consumed per boot at most under sweetwlan=24. The 12 chunks + clmload_status + country add 14 requests = 28 ring-0 items (each chunk past 12, up to SWG_E_CLMMAX, takes 3 off this cap in swg_e: cheetah 14 chunks = 42); 97 - (64 - 48) + 28 + 12 DS items = 121 < 128 (ring-0 depth), the 64 of the other levels would reach 137 and hit the ring-0 post guard (a hard STOP) [computed]. L24 (T-857c review F4): at the event cap's maximum (npartial 45) L24 ends at ring-0 index 124 with 6 commands and 126 with 7; an 8th command would reach 128 and hit the guard [observed, host probe] */
 +#define SWG_E_PAYW       355u           /* words of the payload shadow: the longest payload is a clmload chunk, 8 ("clmload" NUL) + 12 (wl_dload_data header) + 1400 = 1420 B = 355 words (L22c); before it the escan: 86 B = 22 words, 102 B = 26 words at sweetwlan=24 (T-0fdd) [src 108 s.9.1] */
 +#define SWG_J_BUDGET_MS  10000u         /* L24: the wait for the join events SET_SSID and LINK [decision, TRANSPORT block s.2: no source; the scan budget SWG_E_BUDGET_MS is 8000] */
 +#define SWG_Q_QUIET_MS   500u           /* L24 W-A [guess, T-ff10 proof W1]: ring 2 must show no new item for this long before the first L24 command (the dongle was still active ~2 ms after the last escan event when the first L24 doorbell wedged) */
@@ -2565,6 +2565,8 @@ index 00000000..0e2bf7b7
 +	int esec;                       /* L24: the payload being stored (and the shadow it replaces) carries a secret: its store lines print no value */
 +	const struct swg_jcmd *jc; uint32_t njc;        /* L24: the join commands H1..H5 (swj_join_cmds output, built by the glue from the credentials blob), jc[0..njc) */
 +	const struct swl25_cfg *l25c;   /* L25/L26 (sweet_wlan_l25.h): the join context the glue delivers (station MAC, AP BSSID, PMK, RSNE, addresses); NULL = L25 prints `WIFI GAP: L25 not run` and stops */
++	uint8_t aa[6];                  /* patch 0421 (cheetah): the BSSID the firmware ASSOCIATED to (WLC_GET_BSSID read in swl25_go); aa_set 0 = use the join cfg's BSSID */
++	uint8_t aa_set;
 +	int (*bssget)(struct swg_wx *);        /* patch 0288: L25 hook (sweet_wlan_l25_glue.h swl25g_bss_info): the target record of a join whose AP the scan never saw, from WLC_GET_BSS_INFO; NULL = none */
 +	int (*bssn)(struct swg_wx *, const struct swg_ev *, uint64_t, uint32_t, uint32_t); void *bssc;       /* L23 hook (sweet_wlan_l25_rsne.h, T-37d8): called with each parsed bss record (event buffer PA, record offset, bytes of the record); NULL = none */
 +	/* patch 0292 (WIFI-COVERAGE D3/D4, Settings > Wi-Fi lists networks): the keep-phase scan (sweet_wlan_l25_hs.h swl25_sc_*). While sc_on is set, swg_ke_event hands the first bytes of every ESCAN_RESULT event of our sync id (status, the 12 B wl_escan_result header + the first
@@ -5501,7 +5503,7 @@ index 00000000..0e2bf7b7
 +	int ex;
 +
 +	x->elv = 21u;
-+	x->emax = lv >= 24u ? SWG_E_MAX_CLM : SWG_E_MAX;
++	x->emax = lv >= 24u ? (SWG_E_MAX_CLM - (x->in.clmlen > 12u * SWG_E_CLMCHUNK ? 3u * ((((x->in.clmlen + SWG_E_CLMCHUNK - 1u) / SWG_E_CLMCHUNK)) - 12u) : 0u)) : SWG_E_MAX;
 +	x->ncpl = 2u;           /* L18 and L20 completions */
 +	memset(x->rpid, 0, sizeof x->rpid);
 +	memset(x->epid, 0, sizeof x->epid);
@@ -6605,10 +6607,10 @@ index 00000000..01540483
 +}
 diff --git a/bsd/dev/sweet_wlan_g2d.h b/bsd/dev/sweet_wlan_g2d.h
 new file mode 100644
-index 00000000..dfc2e89d
+index 00000000..bea38337
 --- /dev/null
 +++ b/bsd/dev/sweet_wlan_g2d.h
-@@ -0,0 +1,672 @@
+@@ -0,0 +1,683 @@
 +/* T-0a9d (R29): the DP15 executing transport and the L16-L20 ring-2 helpers of sweet_wlan_g2.h, moved out so the file does not grow; included by sweet_wlan_g2.h at the place the text used to stand (no guard, one include) */
 +#ifdef SWEET_WLAN_DATA_H
 +/* ---- DP15 (T-75c7, SPEC-WIFI Part E TRANSPORT block s.1): the executing transport. swg_dp_exec turns ONE plan that swdp_audit accepted into engine stores, through swg_d4d_st only
@@ -6646,11 +6648,22 @@ index 00000000..dfc2e89d
 +	       e->depth0 == swd_rings[SWD_H2D_CTRL - SWD_H2D_CTRL].items ? 0 : -1;
 +}
 +
++/* 0424 (cheetah, boot arg sweetwlanflow): the BCM4389 dongle transmits every posted flow-ring frame (firmware counters, observed
++ * 2026-11-21) but never moves that ring's H2D read index, so the check below would refuse every post after depth - 1 items. While the
++ * flag is set the flow ring's full check is skipped; the host's tx-buffer window (freed by age, sweetwlantxage) is then the bound.
++ * Off by default: nothing on a board whose dongle maintains the index is affected. */
++static uint32_t swg_dp_flow_assume;
++#define SWG_DP_FLOW_ASSUME(v) (swg_dp_flow_assume = (v))
++
 +/* the ring-full check the audit cannot make (r2 N1): the H2D-RD slot of the ring the plan posts to, read with the engine's host read. 0 = room, -1 = refused (text in *why) */
 +static int
 +swg_dp_room(struct swg_wx *x, const struct swdp_env *e, const struct swdp_store *it, const char **why)
 +{
 +	uint32_t depth = swdp_h2d_depth(e, it->ring), rd;
++
++	if (swg_dp_flow_assume != 0u && it->ring >= SWDP_RINGID_FLOW0) {
++		return 0;               /* 0424: the dongle does not maintain this ring's read index, see above */
++	}
 +
 +	/* sprint 2026-11-08: ring 0 wraps like every ring; the ring-full check below covers it (its old words come from the ring-0 shadow, swg_dp_shadow) */
 +	if (swg_hrd(x, x->in.idx[SWG_IDX(SWD_IDX_H2D_R)] + 4ull * swdp_h2d_slot(it->ring), &rd) || rd == 0xFFFFFFFFu) {

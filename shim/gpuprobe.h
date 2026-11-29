@@ -3,10 +3,12 @@
 
 /*
  * gpuprobe.h - STRICTLY read-only probe of the Mali-G78 MP20 GPU of the
- * Pixel 6a (docs/research/17-gpu-kernel-gs101.md, stage 0). Built and
- * linked only with build.sh --gpu-probe on a gs101 board; other boards get
- * an empty stub. Addresses come from soc/google/gs101/soc.json (the "gpu"
- * object) through the generated GPU_* board macros.
+ * Pixel 6a (docs/research/17-gpu-kernel-gs101.md, stage 0) and of the
+ * Mali-G710 (CSF) of the Pixel 7 Pro (gs201, cheetah: same gate, gs201 CMU
+ * offsets, CSF registers; see gpuprobe.c). Built and linked only with
+ * build.sh --gpu-probe on a gs101 or gs201 board; other boards get an empty
+ * stub. Addresses come from soc/google/<soc>/soc.json (the "gpu" object)
+ * through the generated GPU_* board macros.
  *
  * Safety rule: the GPU register file (0x1C500000) is read ONLY if the
  * always-on PMU says both GPU power domains are on and the CMU_G3D user

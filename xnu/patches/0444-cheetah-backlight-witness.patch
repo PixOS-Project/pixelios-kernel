@@ -1,0 +1,172 @@
+Cheetah (2026-11-28): SweetBacklight, the brightness slider's service, witness stage (boot-arg sweetbacklight=1, opt-in). backboardd and
+SpringBoard match IOPropertyMatch { backlight-control = true } and read IODeviceTree:/backlight, and found neither in any cheetah boot, so
+the brightness slider drives nothing. This publishes backlight-control and an IODisplayParameters brightness range (0..2047 = DBVMax of
+the D22AP /backlight node, which tools/mkadt.py now copies for cheetah) and logs every property write and user-client open. No register
+access: the panel's brightness command (DSI) is a separate, reviewed step built on what this logs. Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+
+diff --git a/iokit/Kernel/arm/SweetBacklight.cpp b/iokit/Kernel/arm/SweetBacklight.cpp
+new file mode 100644
+--- /dev/null
++++ b/iokit/Kernel/arm/SweetBacklight.cpp
+@@ -0,0 +1,135 @@
++/*
++ * SweetBacklight (patch 0444, cheetah 2026-11-28): the brightness slider's service, WITNESS STAGE (no hardware access).
++ *
++ * backboardd and SpringBoard look for an IOService with IOPropertyMatch { backlight-control = true } and for IODeviceTree:/backlight
++ * (every cheetah boot log: "IOK backboardd: matching1 ... backlight-control ... -> none", "path IODeviceTree:/backlight -> none"); with
++ * neither, the Control Center / Settings brightness slider has nothing to drive. This service publishes backlight-control and an
++ * IODisplayParameters brightness range (0..2047 = DBVMax 0x7ff of the D22AP /backlight node, tools/mkadt.py copies that node for cheetah)
++ * and logs every property write and user-client open, so the next step (the panel's brightness command over DSI, a hardware writer
++ * that needs its own review) is built against what iOS really sends, not against a guess.
++ * Opt-in: boot-arg sweetbacklight=1. Unreviewed: local wip only.
++ */
++#include <pexpert/arm64/board_config.h>
++
++#if defined(SWEET)
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/IOLib.h>
++#include <libkern/c++/OSDictionary.h>
++#include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSBoolean.h>
++#include <libkern/c++/OSSerialize.h>
++#include <libkern/OSAtomic.h>
++#include <pexpert/pexpert.h>
++#include <sys/proc.h>
++
++#define SWEET_BL_MAX 2047u      /* D22AP /backlight DBVMax 0x7ff (research/ipsw-x/d22ap.adt) */
++#define SWEET_BL_DEFAULT 1000u  /* a middle value; the panel keeps the ABL brightness until the DSI stage exists */
++
++class SweetBacklight : public IOService {
++	OSDeclareDefaultStructors(SweetBacklight);
++
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++	IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties,
++	    IOUserClient **handler) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(SweetBacklight, IOService);
++
++static OSDictionary *
++sweet_bl_params(uint32_t value)
++{
++	OSDictionary *p = OSDictionary::withCapacity(1), *b = OSDictionary::withCapacity(3);
++	OSNumber *mn = OSNumber::withNumber(0ULL, 32), *mx = OSNumber::withNumber((unsigned long long)SWEET_BL_MAX, 32),
++	    *v = OSNumber::withNumber((unsigned long long)value, 32);
++
++	if (p != NULL && b != NULL && mn != NULL && mx != NULL && v != NULL) {
++		b->setObject("min", mn);
++		b->setObject("max", mx);
++		b->setObject("value", v);
++		p->setObject("brightness", b);
++	}
++	OSSafeReleaseNULL(mn);
++	OSSafeReleaseNULL(mx);
++	OSSafeReleaseNULL(v);
++	OSSafeReleaseNULL(b);
++	return p;
++}
++
++bool
++SweetBacklight::start(IOService *provider)
++{
++	uint32_t on = 0;
++
++	if (!PE_parse_boot_argn("sweetbacklight", &on, sizeof(on)) || on == 0) {
++		return false;   /* opt-in */
++	}
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	setProperty("backlight-control", kOSBooleanTrue);
++	OSDictionary *p = sweet_bl_params(SWEET_BL_DEFAULT);
++	if (p != NULL) {
++		setProperty("IODisplayParameters", p);
++		p->release();
++	}
++	registerService();
++	IOLog("SWEET BL: SweetBacklight registered (backlight-control, IODisplayParameters brightness 0..%u; witness stage: writes are logged, the panel is not touched)\n",
++	    SWEET_BL_MAX);
++	return true;
++}
++
++IOReturn
++SweetBacklight::setProperties(OSObject *properties)
++{
++	static uint32_t calls;
++	uint32_t n = OSIncrementAtomic((volatile SInt32 *)&calls) + 1;
++	char name[32];
++
++	proc_selfname(name, sizeof(name));
++	if (n <= 40 || (n % 100) == 0) {
++		OSSerialize *s = OSSerialize::withCapacity(512);
++		if (s != NULL && properties != NULL && properties->serialize(s)) {
++			char buf[400];
++			strlcpy(buf, s->text(), sizeof(buf));
++			IOLog("SWEET BL: %s setProperties #%u: %s\n", name, n, buf);
++		} else {
++			IOLog("SWEET BL: %s setProperties #%u (not serializable)\n", name, n);
++		}
++		OSSafeReleaseNULL(s);
++	}
++	/* keep a written brightness readable (IODisplayParameters/brightness/value), nothing else is applied */
++	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
++	OSDictionary *dp = d != NULL ? OSDynamicCast(OSDictionary, d->getObject("IODisplayParameters")) : NULL;
++	OSDictionary *br = dp != NULL ? OSDynamicCast(OSDictionary, dp->getObject("brightness")) : NULL;
++	OSNumber *v = br != NULL ? OSDynamicCast(OSNumber, br->getObject("value")) : NULL;
++	if (v == NULL && d != NULL) {
++		v = OSDynamicCast(OSNumber, d->getObject("brightness"));
++	}
++	if (v != NULL) {
++		uint32_t val = v->unsigned32BitValue() > SWEET_BL_MAX ? SWEET_BL_MAX : v->unsigned32BitValue();
++		OSDictionary *p = sweet_bl_params(val);
++		if (p != NULL) {
++			setProperty("IODisplayParameters", p);
++			p->release();
++		}
++	}
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetBacklight::newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties, IOUserClient **handler)
++{
++	static uint32_t opens;
++	char name[32];
++
++	(void)owningTask; (void)securityID; (void)properties; (void)handler;
++	proc_selfname(name, sizeof(name));
++	if (OSIncrementAtomic((volatile SInt32 *)&opens) < 16) {
++		IOLog("SWEET BL GAP: %s opened a user client (type %u): not built yet, refused\n", name, (unsigned)type);
++	}
++	return kIOReturnUnsupported;
++}
++#endif /* SWEET */
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -16,6 +16,7 @@
+ iokit/Kernel/arm/SweetSurface.cpp                                optional iokitcpp
+ iokit/Kernel/arm/SweetFramebuffer.cpp                            optional iokitcpp
+ iokit/Kernel/arm/SweetBattery.cpp                                optional iokitcpp
++iokit/Kernel/arm/SweetBacklight.cpp                              optional iokitcpp
+ iokit/Kernel/arm/SweetMali.cpp                                   optional iokitcpp
+ iokit/Kernel/arm/SweetMaliCSF.cpp                                   optional iokitcpp
+ iokit/Kernel/arm/SweetWlanRegistry.cpp                           optional iokitcpp
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -83,6 +83,11 @@
+     "     'IOMatchCategory' = SweetHIDTemperature;"
+     "   },"
+     "   {"
++    "     'IOClass'         = SweetBacklight;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = SweetBacklight;"
++    "   },"
++    "   {"
+     "     'IOClass'         = SweetBattery;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = SweetBattery;"

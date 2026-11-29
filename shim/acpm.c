@@ -28,7 +28,21 @@
 #include <stdint.h>
 #include "acpm.h"
 
-#if SOC_GS101 && defined(ACPM_MBOX_BASE)
+/* gs201 (S2MPG12) is READ-ONLY: its LDO26M enable is bits 7:6 (google-modules/soc/gs 057ab18a
+ * s2mpg12-regulator.c:284-285), not the bit 7 acpm_pmic_update builds, and no gs201 writer has been
+ * reviewed. An image that could build any UPDATE / FREQ_REQ must not exist for it. (GPU_RAIL_ON is
+ * compiled on every build for the audit copy acpm_railon.o; on gs201 its writer is absent because
+ * soc.json has no acpm.s2mpg11 block, so ACPM_S11_ON_KNOWN is undefined.) */
+#if SOC_GS201 && (defined(TOUCH_RAILS_WRITE) || defined(TOUCH_DVFS_WRITE) || defined(GPU_CLK))
+#error "shim/acpm.c: gs201 is read-only (FUNC_READ of the two touch rails only)"
+#endif
+/* the one gs201 DVFS writer (shim/dvfs201.c, build.sh DVFS201_REQ, user OK 2026-11-27);
+ * it exists on gs201 only and only with the soc.json DVFS block */
+#if defined(DVFS201_WRITE) && (!SOC_GS201 || !defined(ACPM_DVFS_CH))
+#error "shim/acpm.c: DVFS201_WRITE is a gs201 writer and needs the soc.json acpm.dvfs block"
+#endif
+
+#if (SOC_GS101 || SOC_GS201) && defined(ACPM_MBOX_BASE)
 
 /* Layout of struct acpm_framework at SRAM + initdata_off: GK fw_header/framework.h:36-133 [src]; offsets hand-derived from the
  * struct (doc 23 section 2: "verify against a SRAM dump before trusting them") = [guess] until layout_verified. */
@@ -75,8 +89,10 @@ struct wguard {
 	uint32_t bit;				/* 1 << ch_id */
 };
 
-static int w32_allowed(uintptr_t pa, uint32_t v, const struct wguard *g)
+static int32_t w32_allowed(uintptr_t pa, uint32_t v, const struct wguard *g)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	if (!g->armed)
 		return 0;
 	if (g->slot_ok && pa >= g->slot_lo && pa < g->slot_hi)	/* one word of the request slot, before publishing only */
@@ -98,14 +114,18 @@ __attribute__((noinline)) static int w32(uintptr_t pa, uint32_t v, const struct 
 	return try_write32(pa, v) ? 0 : -1;
 }
 
-static int r32(uintptr_t pa, uint32_t *v)
+static int32_t r32(uintptr_t pa, uint32_t *v)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	return try_read32(pa, v);
 }
 
-static int put(uintptr_t pa, uint32_t v, const struct wguard *g, struct acpm_xfer *x)
+static int32_t put(uintptr_t pa, uint32_t v, const struct wguard *g, struct acpm_xfer *x)
 {
-	int e = w32(pa, v, g);
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
+	int32_t e = w32(pa, v, g);
 
 	if (!e)
 		x->n++;
@@ -204,20 +224,25 @@ const char *acpm_why(uint32_t why)
 	}
 }
 
-int acpm_unsure(uint32_t why)
+int32_t acpm_unsure(uint32_t why)
 {
+	/* style-allow: assert returns the refusal code, no state */
 	return why == ACPM_W_LAYOUT || why == ACPM_W_UNIT || why == ACPM_W_VSEL;
 }
 
-#if SOC_GS101 && defined(ACPM_MBOX_BASE)
+#if (SOC_GS101 || SOC_GS201) && defined(ACPM_MBOX_BASE)
 
-static int overlap(uintptr_t a, uintptr_t an, uintptr_t b, uintptr_t bn)
+static int32_t overlap(uintptr_t a, uintptr_t an, uintptr_t b, uintptr_t bn)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	return a < b + bn && b < a + an;
 }
 
-static int bad(struct acpm_chan *h, uint32_t why)
+static int32_t bad(struct acpm_chan *h, uint32_t why)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	h->why = why;
 	return ACPM_E_DESC;
 }
@@ -231,9 +256,9 @@ static int bad(struct acpm_chan *h, uint32_t why)
 #define EB_16 1u
 #define EB_32 2u
 /* style-allow: func-len legacy: acpm_describe was 80 lines, the element-size mask adds 4 */
-static int describe_n(const struct acpm_cfg *c, struct acpm_chan *h, uint32_t eb_mask)
+static int32_t describe_n(const struct acpm_cfg *c, struct acpm_chan *h, uint32_t eb_mask)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: refusals are returned reasons, logged by caller */
 	/* style-allow: func-len legacy: acpm_describe was 80 lines, the size mask adds some */
 	uintptr_t init = c->sram_base + c->initdata_off, tab, desc;
@@ -285,7 +310,7 @@ static int describe_n(const struct acpm_cfg *c, struct acpm_chan *h, uint32_t eb
 		h->esz_b = h->esz * c->elem_unit;
 	h->esz_w = h->esz_b / 4;
 	/*
-	 * 16 B = the 4-word MFD command (acpm_mfd.c: unsigned int command[4]); 32 B only when the
+	 * 16 B = the 4-word MFD command (acpm_mfd.c: uint32_t int32_t command[4]); 32 B only when the
 	 * caller allows it (the SLC channel)
 	 */
 	if (!((h->esz_b == ACPM_ELEM_BYTES && (eb_mask & EB_16)) ||
@@ -324,23 +349,29 @@ static int describe_n(const struct acpm_cfg *c, struct acpm_chan *h, uint32_t eb
 	return ACPM_OK;
 }
 
-int acpm_describe(const struct acpm_cfg *c, struct acpm_chan *h)
+int32_t acpm_describe(const struct acpm_cfg *c, struct acpm_chan *h)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: one-line wrapper, refusals are logged by caller */
 	return describe_n(c, h, EB_16);
 }
 
 /* Reads only: the id word of descriptor idx, for the "no descriptor with the PMIC channel id" report (the table was validated). */
-int acpm_chan_id(const struct acpm_cfg *c, const struct acpm_chan *h, uint32_t idx, uint32_t *id)
+int32_t acpm_chan_id(const struct acpm_cfg *c, const struct acpm_chan *h, uint32_t idx,
+	uint32_t *id)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	if (h->why != ACPM_W_NOCH || idx >= h->n)
 		return 0;
 	return r32(c->sram_base + h->tab + (uintptr_t)idx * c->desc_stride + (uintptr_t)4u * D_ID, id);
 }
 
-int acpm_qword(const struct acpm_cfg *c, const struct acpm_chan *h, int rsp, uint32_t i, uint32_t *v)
+int32_t acpm_qword(const struct acpm_cfg *c, const struct acpm_chan *h, int32_t rsp, uint32_t i,
+	uint32_t *v)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	uint32_t off;
 
 	if (!h->have_desc)
@@ -351,8 +382,10 @@ int acpm_qword(const struct acpm_cfg *c, const struct acpm_chan *h, int rsp, uin
 	return r32(c->sram_base + off + (uintptr_t)4u * i, v);
 }
 
-static int fail(struct acpm_xfer *x, int e, uint32_t why)
+static int32_t fail(struct acpm_xfer *x, int32_t e, uint32_t why)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	x->err = e;
 	x->why = why;
 	return e;
@@ -406,10 +439,11 @@ static void snap(const struct acpm_chan *h, struct acpm_xfer *x)
  */
 enum { XM_PMIC, XM_DGET, XM_DREQ, XM_SLCV };
 
-static int xfer_eb(const struct acpm_cfg *c, int mode, uint32_t w0, uint32_t w1, uint32_t w2,
+static int32_t xfer_eb(const struct acpm_cfg *c, int32_t mode, uint32_t w0, uint32_t w1,
+	uint32_t w2,
 		   uint32_t w3, struct acpm_trace *t, struct acpm_xfer *x, uint32_t eb)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: refusals are returned reasons, logged by caller */
 	/* style-allow: func-len legacy: xfer was 120 lines */
 	struct acpm_chan h;
@@ -417,8 +451,8 @@ static int xfer_eb(const struct acpm_cfg *c, int mode, uint32_t w0, uint32_t w1,
 	uint32_t i, nf, sf, sr, cnt;
 	uintptr_t slot, ent;
 	uint64_t t0, lim;
-	unsigned polls = 0;
-	int e;
+	uint32_t polls = 0;
+	int32_t e;
 
 	x->seq = t->seq;
 	t->seq = t->seq % 63u + 1u;
@@ -538,10 +572,10 @@ static int xfer_eb(const struct acpm_cfg *c, int mode, uint32_t w0, uint32_t w1,
 	return ACPM_OK;
 }
 
-static int xfer(const struct acpm_cfg *c, int mode, uint32_t w0, uint32_t w1, uint32_t w2,
+static int32_t xfer(const struct acpm_cfg *c, int32_t mode, uint32_t w0, uint32_t w1, uint32_t w2,
 		uint32_t w3, struct acpm_trace *t, struct acpm_xfer *x)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: a one-line wrapper */
 	return xfer_eb(c, mode, w0, w1, w2, w3, t, x, ACPM_ELEM_BYTES);
 }
@@ -551,20 +585,27 @@ static uint32_t pmic_w0(const struct acpm_cfg *c, uint32_t reg)
 	return (reg & 0xffu) | ((c->pmic_addr & 0xfu) << 8) | ((c->speedy & 0xfu) << 12);
 }
 
-static int rail_of(const struct acpm_cfg *c, uint32_t reg)
+static int32_t rail_of(const struct acpm_cfg *c, uint32_t reg)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	return reg == c->rail[0].reg ? 0 : reg == c->rail[1].reg ? 1 : -1;
 }
 
-static int refuse(struct acpm_xfer *x, int e, uint32_t why)
+static int32_t refuse(struct acpm_xfer *x, int32_t e, uint32_t why)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	acpm_xfer_zero(x);	/* a refusal wrote nothing: never leave stack garbage for the report to print */
 	return fail(x, e, why);
 }
 
-static int read1(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t, struct acpm_xfer *x)
+static int32_t read1(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t,
+	struct acpm_xfer *x)
 {
-	int e;
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
+	int32_t e;
 
 	t->n++;
 	if (rail_of(c, reg) < 0)
@@ -575,10 +616,33 @@ static int read1(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct a
 	return e;
 }
 
-int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert one FUNC_READ of the PM block, refusals logged */
 	t->n = 0;
 	return read1(c, reg, val, t, &t->a);
+}
+
+/* S2MPG12 PM STATUS1 (soc.json gs201 acpm.pwrkey, ACPM_PWRKEY_REG) READ for PWRKEY_READ: the same
+ * FUNC_READ transaction as acpm_pmic_read above (same channel, PM block pmic_addr), for this one
+ * status register only. Never the INT registers 0x00-0x04 (read-to-clear, s2mpg12-irq.c). Without
+ * the macro every call refuses. */
+int32_t acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
+{
+	/* style-allow: assert audited object (acpm_railon.o): no shim_assert_fail in its symbols */
+#ifdef ACPM_PWRKEY_REG
+	int32_t e;
+
+	t->n = 1;
+	e = xfer(c, XM_PMIC, pmic_w0(c, ACPM_PWRKEY_REG), FUNC_READ, 0, 0, t, &t->a);
+	if (!e)
+		*val = t->a.value;
+	return e;
+#else
+	(void)c; (void)val;
+	t->n = 1;
+	return refuse(&t->a, ACPM_E_UNSURE, ACPM_W_ARG);
+#endif
 }
 
 /* S2MPG11 (sub PMIC, speedy channel 1, GPU rails) READ for --gpu-rails (docs/research/27): the same transaction as the S2MPG10 read above
@@ -587,10 +651,12 @@ int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct
 #if defined(ACPM_S11_KNOWN) && ACPM_S11_KNOWN && defined(ACPM_S11_NREG)
 static const uint32_t s11_regs[ACPM_S11_NREG] = { ACPM_S11_REGS };
 
-int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
-	unsigned k;
-	int e;
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
+	uint32_t k;
+	int32_t e;
 
 	t->n = 1;
 	for (k = 0; k < ACPM_S11_NREG; k++)
@@ -604,8 +670,10 @@ int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct 
 	return e;
 }
 #else
-int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)reg; (void)val;
 	t->n = 1;
 	return refuse(&t->a, ACPM_E_UNSURE, ACPM_W_ARG);
@@ -618,10 +686,12 @@ int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct 
 #if defined(WLAN_S10_L16M_CTRL) && defined(WLAN_S10_L17M_CTRL) && defined(WLAN_S10_L18M_CTRL) && defined(WLAN_S10_L19M_CTRL)
 static const uint32_t s10w_regs[4] = { WLAN_S10_L16M_CTRL, WLAN_S10_L17M_CTRL, WLAN_S10_L18M_CTRL, WLAN_S10_L19M_CTRL };
 
-int acpm_s10_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_s10_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
-	unsigned k;
-	int e;
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
+	uint32_t k;
+	int32_t e;
 
 	t->n = 1;
 	for (k = 0; k < 4; k++)
@@ -635,8 +705,10 @@ int acpm_s10_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct 
 	return e;
 }
 #else
-int acpm_s10_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_s10_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)reg; (void)val;
 	return refuse(&t->a, ACPM_E_ARG, ACPM_W_ARG);
 }
@@ -746,7 +818,9 @@ int32_t acpm_pmic_src_clear(const struct acpm_cfg *c, uint32_t chip, uint32_t re
 #if defined(GPU_RAIL_ON) && defined(ACPM_S11_ON_KNOWN) && ACPM_S11_ON_KNOWN && defined(ACPM_S11_KNOWN) && ACPM_S11_KNOWN
 static void xcopy(struct acpm_xfer *d, const struct acpm_xfer *s)
 {
-	unsigned i;
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
+	uint32_t i;
 
 	d->seq = s->seq;
 	d->err = s->err;
@@ -770,11 +844,14 @@ static uint32_t s11_w0(uint32_t reg)
 	return (reg & 0xffu) | ((uint32_t)ACPM_S11_PMIC_ADDR << 8) | ((uint32_t)ACPM_S11_SPEEDY << 12);
 }
 
-int acpm_s11_rail_set(const struct acpm_cfg *c, int on, struct acpm_trace *t, uint32_t *out1)
+int32_t acpm_s11_rail_set(const struct acpm_cfg *c, int32_t on, struct acpm_trace *t,
+	uint32_t *out1)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	struct acpm_xfer xo;
 	uint32_t cur, val = on ? ACPM_S11_ON_VAL_ON : ACPM_S11_ON_VAL_OFF;
-	int e;
+	int32_t e;
 
 	t->n = 0;
 	acpm_xfer_zero(&t->a);
@@ -807,9 +884,12 @@ int acpm_s11_rail_set(const struct acpm_cfg *c, int on, struct acpm_trace *t, ui
 #endif
 
 #ifdef TOUCH_RAILS_WRITE	/* a railsr (read-only) image must not contain code that can build an UPDATE */
-int acpm_pmic_update(const struct acpm_cfg *c, uint32_t reg, uint32_t val, uint32_t mask, struct acpm_trace *t)
+int32_t acpm_pmic_update(const struct acpm_cfg *c, uint32_t reg, uint32_t val, uint32_t mask,
+	struct acpm_trace *t)
 {
-	int r = rail_of(c, reg), e;
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
+	int32_t r = rail_of(c, reg), e;
 	uint32_t cur = 0;
 
 	t->n = 0;
@@ -854,22 +934,28 @@ static const uint32_t dvfs_nr[ACPM_DVFS_NALL] = { ACPM_DVFS_NRS };
 static const uint32_t dvfs_rate[ACPM_DVFS_NALL][ACPM_DVFS_MAXLV] = { ACPM_DVFS_ROWS };
 #endif
 
-int acpm_dvfs_ndom(void)
+int32_t acpm_dvfs_ndom(void)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	return ACPM_DVFS_N;
 }
 
-int acpm_dvfs_dom(int i, uint32_t *idx)
+int32_t acpm_dvfs_dom(int32_t i, uint32_t *idx)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	if (i < 0 || i >= ACPM_DVFS_N)
 		return 0;
 	*idx = dvfs_idx[i];
 	return 1;
 }
 
-static int dvfs_find(uint32_t dom)
+static int32_t dvfs_find(uint32_t dom)
 {
-	int i;
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
+	int32_t i;
 
 	for (i = 0; i < ACPM_DVFS_NALL; i++)
 		if (dvfs_idx[i] == dom)
@@ -915,10 +1001,12 @@ static void cfg_chan(const struct acpm_cfg *c, struct acpm_cfg *d, uint32_t ch)
 	d->dvfs_ch = c->dvfs_ch;
 }
 
-int acpm_dvfs_get(const struct acpm_cfg *c, uint32_t dom, uint32_t *khz, struct acpm_trace *t)
+int32_t acpm_dvfs_get(const struct acpm_cfg *c, uint32_t dom, uint32_t *khz, struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	struct acpm_cfg d;
-	int i, e;
+	int32_t i, e;
 
 	t->n = 1;
 	i = dvfs_find(dom);
@@ -944,9 +1032,9 @@ int acpm_dvfs_get(const struct acpm_cfg *c, uint32_t dom, uint32_t *khz, struct 
  * channel (ch = ACPM_SLC_ASYNC_CH), element size 16 or 32 B accepted; any other channel is
  * ACPM_E_ARG.
  */
-int acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h)
+int32_t acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: refusals are returned reasons, logged by caller */
 	struct acpm_cfg d;
 
@@ -967,13 +1055,13 @@ int acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h
  * (queues empty, not full, layout verified, bounded wait), no retry, no rollback.
  * *ver = reply word 1 ((major << 16) | minor). t->a holds the transaction.
  */
-int acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace *t)
+int32_t acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace *t)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: refusals are returned reasons, logged by caller */
 	struct acpm_cfg d;
 	struct acpm_chan h;
-	int e;
+	int32_t e;
 
 	t->n = 1;
 	acpm_xfer_zero(&t->a);
@@ -989,8 +1077,10 @@ int acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace 
 #endif
 
 #ifdef ACPM_DVFS_WRITER	/* a read-only image must not contain code that can build a FREQ_REQ */
-static int dvfs_rate_ok(int i, uint32_t khz)
+static int32_t dvfs_rate_ok(int32_t i, uint32_t khz)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	uint32_t k;
 
 	if (khz == 0 || khz > dvfs_ceil[i])
@@ -1005,12 +1095,12 @@ static int dvfs_rate_ok(int i, uint32_t khz)
  * (Linux re-sends the init rate at every probe; --gpu-clk makes the firmware act on a reported
  * rate). The caller classes: acpm_gpudom.h. The rest is one shared code path. */
 #include "acpm_gpudom.h"	/* dvfs_cls_ok(): a caller reaches only its own domain class (L1) */
-static int dvfs_set(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t,
-		    int cls)
+static int32_t dvfs_set(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t,
+		    int32_t cls)
 {
 	struct acpm_cfg d;
 	uint32_t cur = 0;
-	int i, e;	/* style-allow: sized-types int is the status type of every acpm_* call */
+	int32_t i, e;	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 
 	t->n = 0;	/* style-allow: assert audited client, refusals are logged */
 	acpm_xfer_zero(&t->a);
@@ -1032,17 +1122,30 @@ static int dvfs_set(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct
 }
 
 #ifdef TOUCH_DVFS_WRITE
-int acpm_dvfs_set(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t)
+int32_t acpm_dvfs_set(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	return dvfs_set(c, dom, khz, t, 0);
+}
+#endif
+#ifdef DVFS201_WRITE
+/* gs201 (dvfs201.c): class 3 = a CPU cluster or G3D / G3DL2 at a table row at or below its
+ * ceiling; MIF / INT refused inside dvfs_set (acpm_gpudom.h) */
+int32_t acpm_dvfs_set201(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t)
+{
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
+	/* style-allow: assert audited client, refusals are logged */
+	return dvfs_set(c, dom, khz, t, 3);
 }
 #endif
 #include "acpm_mifdom.h"	/* acpm_dvfs_mif_top() (MIF_CLK images) */
 #ifdef GPU_CLK
 /* --gpu-clk: FREQ_REQ for G3D / G3DL2 only (a CPU domain is refused before anything is sent), the same rate allowed as the current one. */
-int acpm_dvfs_reassert(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, struct acpm_trace *t)
+int32_t acpm_dvfs_reassert(const struct acpm_cfg *c, uint32_t dom, uint32_t khz,
+	struct acpm_trace *t)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client, refusals are logged */
 	return dvfs_set(c, dom, khz, t, 1);	/* a non-GPU domain is refused inside dvfs_set */
 }
@@ -1052,9 +1155,9 @@ int acpm_dvfs_reassert(const struct acpm_cfg *c, uint32_t dom, uint32_t khz, str
 #else	/* no DVFS block in soc.json */
 
 #ifdef SWEET_PROBE
-int acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h)
+int32_t acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: refusals are returned reasons, logged by caller */
 	(void)c; (void)ch;
 	h->why = ACPM_W_LAYOUT;
@@ -1062,9 +1165,9 @@ int acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h
 	return ACPM_E_UNSURE;
 }
 
-int acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace *t)
+int32_t acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace *t)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: refusals are returned reasons, logged by caller */
 	(void)c; (void)ver;
 	t->n = 1;
@@ -1073,8 +1176,10 @@ int acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace 
 #endif
 int acpm_dvfs_ndom(void) { return 0; }
 int acpm_dvfs_dom(int i, uint32_t *idx) { (void)i; (void)idx; return 0; }
-int acpm_dvfs_get(const struct acpm_cfg *c, uint32_t dom, uint32_t *khz, struct acpm_trace *t)
+int32_t acpm_dvfs_get(const struct acpm_cfg *c, uint32_t dom, uint32_t *khz, struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)dom; (void)khz;
 	t->n = 1;
 	return refuse(&t->a, ACPM_E_ARG, ACPM_W_DOM);
@@ -1084,9 +1189,9 @@ int acpm_dvfs_get(const struct acpm_cfg *c, uint32_t dom, uint32_t *khz, struct 
 
 #else	/* no ACPM on this SoC */
 
-int acpm_describe(const struct acpm_cfg *c, struct acpm_chan *h)
+int32_t acpm_describe(const struct acpm_cfg *c, struct acpm_chan *h)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: one-line wrapper, refusals are logged by caller */
 	(void)c;
 	h->why = ACPM_W_LAYOUT;
@@ -1094,38 +1199,61 @@ int acpm_describe(const struct acpm_cfg *c, struct acpm_chan *h)
 	return ACPM_E_UNSURE;
 }
 
-int acpm_chan_id(const struct acpm_cfg *c, const struct acpm_chan *h, uint32_t idx, uint32_t *id)
+int32_t acpm_chan_id(const struct acpm_cfg *c, const struct acpm_chan *h, uint32_t idx,
+	uint32_t *id)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)h; (void)idx; (void)id;
 	return 0;
 }
 
-int acpm_qword(const struct acpm_cfg *c, const struct acpm_chan *h, int rsp, uint32_t i, uint32_t *v)
+int32_t acpm_qword(const struct acpm_cfg *c, const struct acpm_chan *h, int32_t rsp, uint32_t i,
+	uint32_t *v)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)h; (void)rsp; (void)i; (void)v;
 	return 0;
 }
 
-int acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_pmic_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)reg; (void)val; (void)t;
 	return ACPM_E_UNSURE;
 }
 
-int acpm_pmic_update(const struct acpm_cfg *c, uint32_t reg, uint32_t val, uint32_t mask, struct acpm_trace *t)
+int32_t acpm_pmic_update(const struct acpm_cfg *c, uint32_t reg, uint32_t val, uint32_t mask,
+	struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)reg; (void)val; (void)mask; (void)t;
 	return ACPM_E_UNSURE;
 }
 
-int acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_s11_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)reg; (void)val; (void)t;
 	return ACPM_E_UNSURE;
 }
 
-int acpm_s10_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+int32_t acpm_pwrkey_read(const struct acpm_cfg *c, uint32_t *val, struct acpm_trace *t)
 {
+	/* style-allow: assert audited object (acpm_railon.o): no shim_assert_fail in its symbols; this
+	 * stub is the ACPM_E_UNSURE path for a board without the pwrkey macro */
+	(void)c; (void)val; (void)t;
+	return ACPM_E_UNSURE;
+}
+
+int32_t acpm_s10_read(const struct acpm_cfg *c, uint32_t reg, uint32_t *val, struct acpm_trace *t)
+{
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)reg; (void)val; (void)t;
 	return ACPM_E_UNSURE;
 }
@@ -1150,16 +1278,18 @@ int32_t acpm_pmic_src_clear(const struct acpm_cfg *c, uint32_t chip, uint32_t re
 
 int acpm_dvfs_ndom(void) { return 0; }
 int acpm_dvfs_dom(int i, uint32_t *idx) { (void)i; (void)idx; return 0; }
-int acpm_dvfs_get(const struct acpm_cfg *c, uint32_t dom, uint32_t *khz, struct acpm_trace *t)
+int32_t acpm_dvfs_get(const struct acpm_cfg *c, uint32_t dom, uint32_t *khz, struct acpm_trace *t)
 {
+	/* style-allow: assert audited ACPM object (acpm_railon.o): no shim_assert_fail in its
+	 * symbols */
 	(void)c; (void)dom; (void)khz; (void)t;
 	return ACPM_E_UNSURE;
 }
 
 #ifdef SWEET_PROBE
-int acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h)
+int32_t acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: refusals are returned reasons, logged by caller */
 	(void)c; (void)ch;
 	h->why = ACPM_W_LAYOUT;
@@ -1167,9 +1297,9 @@ int acpm_slc_describe(const struct acpm_cfg *c, uint32_t ch, struct acpm_chan *h
 	return ACPM_E_UNSURE;
 }
 
-int acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace *t)
+int32_t acpm_slc_version(const struct acpm_cfg *c, uint32_t *ver, struct acpm_trace *t)
 {
-	/* style-allow: sized-types int is the status type of every acpm_* call */
+	/* style-allow: sized-types int32_t is the status type of every acpm_* call */
 	/* style-allow: assert audited client: refusals are returned reasons, logged by caller */
 	(void)c; (void)ver; (void)t;
 	return ACPM_E_UNSURE;

@@ -166,8 +166,9 @@ const char *loader_boot(uintptr_t dtb)
 	tail_hit = payload_addr != 0;
 #endif
 	if (!payload_addr)
-		payload_addr = shim_find_magic(rd_start, rd_end, "SWEETXNU", 8);
+		payload_addr = LOADER_GS201_FIND(rd_start, rd_end, "SWEETXNU", 8);
 	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t_scan1));
+	LOADER_GS201_PAYLOAD(payload_addr);	/* gs201: the in-Image copy wins (loader_gs201.h) */
 	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
 	uint32_t scan_ms = (uint32_t)(frq >= 1000 ? (t_scan1 - t_scan0) / (frq / 1000) : 0);
 	con_hex2("SCAN", "ms=", scan_ms, "tail=", tail_hit);
@@ -196,8 +197,11 @@ const char *loader_boot(uintptr_t dtb)
 		return "ramdisk overlaps kernel memory";
 
 #ifdef EL2_RESIDENT
-	/* review el2-b2-report-r1 F3: stage 2 stays live and EL2 owns the vectors, tables and stack inside [_head, _end); copy64/zero64 or XNU would overwrite them. Checked, not inferred (rule 7). */
-	if (payload_ranges_overlap((uint64_t)(uintptr_t)_head, (uint64_t)(uintptr_t)_end, p->phys_base, p->phys_base + p->mem_size)) {
+	/* review el2-b2-report-r1 F3: stage 2 stays live and EL2 owns the vectors, tables and stack
+	 * inside [_head, _end); copy64/zero64 or XNU would overwrite them. Checked, not inferred
+	 * (rule 7). */
+	if (payload_ranges_overlap((uint64_t)(uintptr_t)_head, (uint64_t)(uintptr_t)_end, p->phys_base,
+		p->phys_base + p->mem_size)) {
 		con_hex("EL2 GAP: image overlaps XNU RAM, _head", (uint64_t)(uintptr_t)_head);
 		con_hex("EL2 GAP: image overlaps XNU RAM, _end", (uint64_t)(uintptr_t)_end);
 		return "EL2 image inside XNU RAM";
@@ -223,7 +227,8 @@ const char *loader_boot(uintptr_t dtb)
 #else
 	uint64_t bootflags = 0;
 #endif
-	payload_fill_boot_args(ba, p, top, adt_pa - pa_of_va_base, bootflags);	/* xnu reads deviceTreeP with the MMU on: a VA */
+	/* xnu reads deviceTreeP with the MMU on: a VA */
+	payload_fill_boot_args(ba, p, top, adt_pa - pa_of_va_base, LOADER_GS201_BOOTFLAGS(bootflags));
 	/* --mif-clk (T-5030): MIF/INT GET + one MIF request, sweetmif* tokens; no-op otherwise */
 	mif_clk_cmdline(ba->CommandLine, BOOT_LINE_LENGTH);
 	/*
@@ -247,17 +252,25 @@ const char *loader_boot(uintptr_t dtb)
 	ba->Video.v_depth = 32;
 	con_hex2("BOOTARG", "pa=", ba_pa, "top=", top);
 #ifdef EL2_RESIDENT
-	/* SPEC 3.4 (b) design item 2: what XNU is told and what EL2 looks like at the jump. No EL2 register is written on this path: stage 2, VBAR_EL2 and the EL2 stack stay live (item 1 (iii)). */
+	/* SPEC 3.4 (b) design item 2: what XNU is told and what EL2 looks like at the jump. No EL2
+	 * register is written on this path: stage 2, VBAR_EL2 and the EL2 stack stay live (item 1
+	 * (iii)). */
 	con_hex("ENTRY EL", probe_entry_el);
 	con_hex("EL2 IMG _head", (uint64_t)(uintptr_t)_head);
 	con_hex("EL2 IMG _end", (uint64_t)(uintptr_t)_end);
-	el2_print_report();		/* census + the S2 readbacks `EL2 S2 ON hcr/vtcr/vttbr` (+ the empty ring and RESULT traps=0 gaps=0) */
+	/* census + the S2 readbacks `EL2 S2 ON hcr/vtcr/vttbr` (+ the empty ring and RESULT traps=0
+	 * gaps=0) */
+	el2_print_report();
 	el2_print_resident(bootflags);
 #endif
 
 	uintptr_t entry_pa = p->entry_va + pa_of_va_base;
 	con_hex("JUMP", entry_pa);
 	con_str("XNU", "jumping (fbcon clears screen)");
+#ifdef BOOT_LOGO
+	con_logo();	/* the boot logo replaces the text on the panel (the log keeps every line) */
+#endif
+	LOADER_GS201_BEFORE_JUMP();	/* gs201: USB drain, WDT reload (loader_gs201.h) */
 
 	/* Everything was written with the MMU and caches off; drop any stale I-cache lines too. */
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");

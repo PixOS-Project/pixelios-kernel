@@ -103,8 +103,8 @@
 #define SWG_E_SYNC       0x1234u        /* escan sync_id [src BW bwfm.c:2229 (0x1234); 108 s.4 step 5] */
 #define SWG_E_BATCH      16u            /* ring-2 items judged per batch: more than 8 event buffers + ack + completion + one DS request can ever be pending [decision] */
 #define SWG_E_CLMCHUNK   1400u          /* L22c (T-0f36): bytes of CLM per clmload request, MAX_CHUNK_LEN [src 108 s.9.1: LC fwil_types.h:185, BW bwfmreg.h:795] */
-#define SWG_E_CLMMAX     12u            /* L22c: chunks at most (the packed blob 15,932 B = 11 x 1400 + 532 is 12); more is a STOP, the glue list has no more [src 108 s.9.1] */
-#define SWG_E_MAX_CLM    48u            /* L22c: event items consumed per boot at most under sweetwlan=24. The 12 chunks + clmload_status + country add 14 requests = 28 ring-0 items; 97 - (64 - 48) + 28 + 12 DS items = 121 < 128 (ring-0 depth), the 64 of the other levels would reach 137 and hit the ring-0 post guard (a hard STOP) [computed]. L24 (T-857c review F4): at the event cap's maximum (npartial 45) L24 ends at ring-0 index 124 with 6 commands and 126 with 7; an 8th command would reach 128 and hit the guard [observed, host probe] */
+#define SWG_E_CLMMAX     14u            /* L22c: chunks at most (bluejay's packed blob 15,932 B = 12; cheetah's 18,348 B = 14, raised 2026-11-20); more is a STOP, the glue list has no more [src 108 s.9.1] */
+#define SWG_E_MAX_CLM    48u            /* L22c: event items consumed per boot at most under sweetwlan=24. The 12 chunks + clmload_status + country add 14 requests = 28 ring-0 items (each chunk past 12, up to SWG_E_CLMMAX, takes 3 off this cap in swg_e: cheetah 14 chunks = 42); 97 - (64 - 48) + 28 + 12 DS items = 121 < 128 (ring-0 depth), the 64 of the other levels would reach 137 and hit the ring-0 post guard (a hard STOP) [computed]. L24 (T-857c review F4): at the event cap's maximum (npartial 45) L24 ends at ring-0 index 124 with 6 commands and 126 with 7; an 8th command would reach 128 and hit the guard [observed, host probe] */
 #define SWG_E_PAYW       355u           /* words of the payload shadow: the longest payload is a clmload chunk, 8 ("clmload" NUL) + 12 (wl_dload_data header) + 1400 = 1420 B = 355 words (L22c); before it the escan: 86 B = 22 words, 102 B = 26 words at sweetwlan=24 (T-0fdd) [src 108 s.9.1] */
 #define SWG_J_BUDGET_MS  10000u         /* L24: the wait for the join events SET_SSID and LINK [decision, TRANSPORT block s.2: no source; the scan budget SWG_E_BUDGET_MS is 8000] */
 #define SWG_Q_QUIET_MS   500u           /* L24 W-A [guess, T-ff10 proof W1]: ring 2 must show no new item for this long before the first L24 command (the dongle was still active ~2 ms after the last escan event when the first L24 doorbell wedged) */
@@ -316,6 +316,8 @@ struct swg_wx {
 	int esec;                       /* L24: the payload being stored (and the shadow it replaces) carries a secret: its store lines print no value */
 	const struct swg_jcmd *jc; uint32_t njc;        /* L24: the join commands H1..H5 (swj_join_cmds output, built by the glue from the credentials blob), jc[0..njc) */
 	const struct swl25_cfg *l25c;   /* L25/L26 (sweet_wlan_l25.h): the join context the glue delivers (station MAC, AP BSSID, PMK, RSNE, addresses); NULL = L25 prints `WIFI GAP: L25 not run` and stops */
+	uint8_t aa[6];                  /* patch 0421 (cheetah): the BSSID the firmware ASSOCIATED to (WLC_GET_BSSID read in swl25_go); aa_set 0 = use the join cfg's BSSID */
+	uint8_t aa_set;
 	int (*bssget)(struct swg_wx *);        /* patch 0288: L25 hook (sweet_wlan_l25_glue.h swl25g_bss_info): the target record of a join whose AP the scan never saw, from WLC_GET_BSS_INFO; NULL = none */
 	int (*bssn)(struct swg_wx *, const struct swg_ev *, uint64_t, uint32_t, uint32_t); void *bssc;       /* L23 hook (sweet_wlan_l25_rsne.h, T-37d8): called with each parsed bss record (event buffer PA, record offset, bytes of the record); NULL = none */
 	/* patch 0292 (WIFI-COVERAGE D3/D4, Settings > Wi-Fi lists networks): the keep-phase scan (sweet_wlan_l25_hs.h swl25_sc_*). While sc_on is set, swg_ke_event hands the first bytes of every ESCAN_RESULT event of our sync id (status, the 12 B wl_escan_result header + the first
@@ -3252,7 +3254,7 @@ swg_e(struct swg_wx *x, unsigned lv)
 	int ex;
 
 	x->elv = 21u;
-	x->emax = lv >= 24u ? SWG_E_MAX_CLM : SWG_E_MAX;
+	x->emax = lv >= 24u ? (SWG_E_MAX_CLM - (x->in.clmlen > 12u * SWG_E_CLMCHUNK ? 3u * ((((x->in.clmlen + SWG_E_CLMCHUNK - 1u) / SWG_E_CLMCHUNK)) - 12u) : 0u)) : SWG_E_MAX;
 	x->ncpl = 2u;           /* L18 and L20 completions */
 	memset(x->rpid, 0, sizeof x->rpid);
 	memset(x->epid, 0, sizeof x->epid);

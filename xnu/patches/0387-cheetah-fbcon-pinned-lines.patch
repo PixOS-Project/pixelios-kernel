@@ -1,0 +1,137 @@
+cheetah: pin the log lines that survive a long unattended boot
+
+Observed on hardware 2026-11-09 (build cheetah-7, 4 h boot): the console ring is 40
+lines and every daemon polls AppleKeyStore's device state (libaks selector 17), so the
+ring was filled with nothing but `SWEET AKS: <proc> sel 17 ...` and no photo could show
+what the boot was doing. Lines that identify the state are therefore pinned below the
+ring and redrawn by sweet_fb_overlay() after every present:
+
+  rows  0..39  the scrolling ring (unchanged)
+  rows 40..51  up to 12 `SWEET FB: ... sel ...` lines, each selector logged once
+  rows 52..56  one slot per topic, always the newest line: SWEET FPS, SWEET FB:
+               content, SWEET FB: swap, SWEET FB: AppleCLCD, SWEET JETSAM
+  rows 57..59  the last three CRASH lines (patch 0152)
+
+Read from the code: one row is 16 * FBCON_SCALE pixels (FBCON_SCALE = 2), the panel is
+3120 px high, so the pinned block occupies 1920 of 3120 px and the UI keeps the rest.
+Read-only: nothing here changes console or framebuffer behaviour.
+
+Ported onto main as 0387 (2026-11-20) from wip/cheetah-usb-wdt 0153: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -887,6 +887,39 @@ static unsigned int fbcon_ring_n, fbcon_cur_len;
+ #define FBCON_CRASH_MAX 3
+ static char fbcon_crash[FBCON_CRASH_MAX][FBCON_LINE];
+ static unsigned int fbcon_crash_n;
++/* Selector lines are pinned too: they are logged once each and would otherwise scroll out
++ * of the ring long before anyone looks. */
++#define FBCON_SEL_MAX 12
++static char fbcon_sel[FBCON_SEL_MAX][FBCON_LINE];
++static unsigned int fbcon_sel_n;
++/* Status lines are pinned one slot per topic and always show the latest value: on a long
++ * unattended run the ring scrolls away within minutes, and these are the lines that say
++ * whether the UI still swaps frames and whether those frames are empty. */
++#define FBCON_STAT_MAX 5
++static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
++static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
++static const struct {
++	const char *prefix;
++	unsigned int len;
++} fbcon_stat_key[FBCON_STAT_MAX] = {
++	{ "SWEET FPS: ", 11 },
++	{ "SWEET FB: content", 17 },
++	{ "SWEET FB: swap", 14 },
++	{ "SWEET FB: AppleCLCD", 20 },
++	{ "SWEET JETSAM", 12 },
++};
++
++static int
++fbcon_stat_slot(const char *line, unsigned int len)
++{
++	for (unsigned int i = 0; i < FBCON_STAT_MAX; i++) {
++		if (len >= fbcon_stat_key[i].len &&
++		    __builtin_memcmp(line, fbcon_stat_key[i].prefix, fbcon_stat_key[i].len) == 0) {
++			return (int)i;
++		}
++	}
++	return -1;
++}
+ static int fbcon_log_overlay = -1;
+ 
+ static void
+@@ -926,6 +959,30 @@ sweet_fb_overlay(void)
+ 			    (unsigned char)line[col]);
+ 		}
+ 	}
++	{
++		unsigned int sn = fbcon_sel_n < FBCON_SEL_MAX ? fbcon_sel_n : FBCON_SEL_MAX;
++
++		for (unsigned int r = 0; r < sn; r++) {
++			const char *line = fbcon_sel[(fbcon_sel_n - sn + r) % FBCON_SEL_MAX];
++
++			for (unsigned int col = 0; line[col] != 0 && col < fbcon_cols; col++) {
++				fbcon_glyph_at(col * 8 * FBCON_SCALE,
++				    (FBCON_RING + r) * 16 * FBCON_SCALE, (unsigned char)line[col]);
++			}
++		}
++	}
++	for (unsigned int k = 0; k < FBCON_STAT_MAX; k++) {
++		const char *line = fbcon_stat[k];
++
++		if (fbcon_stat_n[k] == 0) {
++			continue;
++		}
++		for (unsigned int col = 0; line[col] != 0 && col < fbcon_cols; col++) {
++			fbcon_glyph_at(col * 8 * FBCON_SCALE,
++			    (FBCON_RING + FBCON_SEL_MAX + k) * 16 * FBCON_SCALE,
++			    (unsigned char)line[col]);
++		}
++	}
+ 	{
+ 		unsigned int cn = fbcon_crash_n < FBCON_CRASH_MAX ? fbcon_crash_n : FBCON_CRASH_MAX;
+ 
+@@ -934,7 +991,8 @@ sweet_fb_overlay(void)
+ 
+ 			for (unsigned int col = 0; line[col] != 0 && col < fbcon_cols; col++) {
+ 				fbcon_glyph_at(col * 8 * FBCON_SCALE,
+-				    (FBCON_RING + r) * 16 * FBCON_SCALE, (unsigned char)line[col]);
++				    (FBCON_RING + FBCON_SEL_MAX + FBCON_STAT_MAX + r) * 16 * FBCON_SCALE,
++				    (unsigned char)line[col]);
+ 			}
+ 		}
+ 	}
+@@ -968,6 +1026,32 @@ fbcon_transmit_data(uint8_t c)
+ 			memcpy(fbcon_ring[fbcon_ring_n % FBCON_RING], fbcon_cur, fbcon_cur_len);
+ 			fbcon_ring[fbcon_ring_n % FBCON_RING][fbcon_cur_len] = 0;
+ 			fbcon_ring_n++;
++			if (fbcon_cur_len >= 12 && __builtin_memcmp(fbcon_cur, "SWEET FB: ", 10) == 0) {
++				const char *sel = fbcon_cur;
++				bool is_sel = false;
++
++				for (unsigned int i = 0; i + 4 < fbcon_cur_len; i++) {
++					if (__builtin_memcmp(sel + i, " sel ", 5) == 0) {
++						is_sel = true;
++						break;
++					}
++				}
++				if (is_sel) {
++					memcpy(fbcon_sel[fbcon_sel_n % FBCON_SEL_MAX], fbcon_cur,
++					    fbcon_cur_len);
++					fbcon_sel[fbcon_sel_n % FBCON_SEL_MAX][fbcon_cur_len] = 0;
++					fbcon_sel_n++;
++				}
++			}
++			{
++				int slot = fbcon_stat_slot(fbcon_cur, fbcon_cur_len);
++
++				if (slot >= 0) {
++					memcpy(fbcon_stat[slot], fbcon_cur, fbcon_cur_len);
++					fbcon_stat[slot][fbcon_cur_len] = 0;
++					fbcon_stat_n[slot]++;
++				}
++			}
+ 			if (fbcon_cur_len >= 5 && __builtin_memcmp(fbcon_cur, "CRASH", 5) == 0) {
+ 				memcpy(fbcon_crash[fbcon_crash_n % FBCON_CRASH_MAX], fbcon_cur,
+ 				    fbcon_cur_len);

@@ -1,0 +1,61 @@
+Cheetah (2026-11-28): no black gap from backboardd's boot-time display off. The user sees the boot as shim screen -> black -> progress
+bar -> black -> Apple logo -> black -> rest of the bar -> black -> Apple logo -> lock screen and asked for one continuous boot logo. One of
+the gaps: backboardd switches the display on, shows two frames, switches it off and on again (every cheetah log: "display on", swap 2/3,
+"display off", "display on"), and the off request fades the panel to black. An off request within sweetfb_bootoff seconds (default 30)
+of the first display-on is ignored and logged; later ones (power button, auto-lock) fade as before; sweetfb_bootoff=0 restores the old
+behaviour. Also: on that first display-on the kernel boot progress meter (video_console.c, enabled by launchd through
+kern.progressmeterenable, drawing straight into the panel framebuffer) is switched off; it was never stopped and showed as a white
+stripe after the power button (user 2026-11-28). Framebuffer bookkeeping only. Publication review 2026-11-29: docs/reviews/cheetah-pub-display-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -37,6 +37,8 @@
+ #include "SweetSurface.h"
+ #include "sweet_display_scale.h"
+ #include "../../../bsd/dev/sweet_mali.h"   /* patch 0186: sweet_mali_seq_peek for SWEET SWAPT */
++extern "C" void vc_enable_progressmeter(int new_value);          /* patch 0448: osfmk/console/video_console.h */
++extern "C" void vc_progress_set(boolean_t enable, uint32_t vc_delay);
+ 
+ extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
+ extern "C" void thread_set_thread_name(thread_t th, const char *name);   /* patch 0341: osfmk/kern/thread.c (as iokit/Kernel/arm/AppleARMSMP.cpp uses it) */
+@@ -2940,6 +2942,40 @@
+ 				IOLog("SWEET FB: display off ignored (sweetfb_ignorepower)\n");
+ 				break;
+ 			}
++			{	/*
++				 * patch 0448 (cheetah boot logo, user 2026-11-28: one continuous boot logo): during boot backboardd switches the display on, shows
++				 * two frames and switches it off and on again (every cheetah log: "display on", swap 2/3, "display off", "display on"), a black gap
++				 * between the Apple logo and the progress bar. A display-off request in the first SWEET_FB_BOOT_ON_S seconds after the first
++				 * display-on is ignored (logged); later ones (power button, auto-lock) fade as before. boot-arg sweetfb_bootoff=0 disables.
++				 */
++				static uint64_t first_on;
++				static int bootoff = -1;
++				if (bootoff < 0) {
++					int v = 30;
++					bootoff = PE_parse_boot_argn("sweetfb_bootoff", &v, sizeof(v)) ? v : 30;
++				}
++				if (!off && first_on == 0) {
++					first_on = mach_absolute_time();
++					/*
++					 * The kernel's boot progress meter (osfmk/console/video_console.c, enabled through kern.progressmeterenable by launchd)
++					 * draws straight into the panel framebuffer and was never switched off: it kept drawing under iOS and showed as a white
++					 * stripe whenever the panel was not being copied (user 2026-11-28: after the power button). On the first display-on of
++					 * backboardd the UI owns the panel: the meter and the progress animation stop here.
++					 */
++					vc_enable_progressmeter(0);
++					vc_progress_set(FALSE, 0);
++					IOLog("SWEET FB: first display on: kernel progress meter switched off, the UI owns the panel (patch 0448)\n");
++				}
++				if (off && bootoff > 0 && first_on != 0) {
++					uint64_t ns;
++					absolutetime_to_nanoseconds(mach_absolute_time() - first_on, &ns);
++					if (ns < (uint64_t)bootoff * NSEC_PER_SEC) {
++						IOLog("SWEET FB: display off ignored: %llu ms after the first display on, boot window %d s (patch 0448)\n",
++						    ns / NSEC_PER_MSEC, bootoff);
++						break;
++					}
++				}
++			}
+ 			IOLockLock(fFB->fLock);
+ 			if (off != fFB->fPowerOff) {
+ 				fFB->fPowerOff = off;

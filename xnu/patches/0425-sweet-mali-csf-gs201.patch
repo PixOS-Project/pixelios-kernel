@@ -1,0 +1,2263 @@
+Patch 0425 (gs201 / cheetah, HARDWARE WRITER; Publication review 2026-11-29: docs/reviews/cheetah-pub-gpu-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md)): boot the Mali-G710 CSF firmware inside XNU and keep it
+running (boot-arg sweetcsf=1, off by default). The sequence is the shim stage observed on hardware 2026-11-21 (shim/gpufw.c; boot=global-if
+version=01050000 ping=acked; device/google/cheetah/docs/GPU-G710-2026-11-21.md). The firmware comes from mkpayload.py --gpufw
+(/chosen/memory-map GPUFW). bsd/dev/gpufw.h is a byte-identical copy of shim/gpufw.h (tools/gen-wlan-hunks; shim/build.sh checks it).
+sweet_gpu_gs101_init() now returns before any gs101 register read on gs201 (it used to read the gs101 PMU words when sweetgpu= was set).
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 18a27f8..1081b95 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -147,6 +147,7 @@ bsd/dev/sweet_bt_hcd.c		standard
+ bsd/dev/sweet_bt_rom.c		standard
+ bsd/dev/sweet_gpu_job.c		standard
+ bsd/dev/sweet_mali.c		standard
++bsd/dev/sweet_mali_csf.c	standard
+ bsd/dev/sweet_mmio_log.c		standard
+ bsd/dev/mem.c				standard
+ bsd/dev/munge.c 			optional config_requires_u32_munging
+diff --git a/bsd/dev/sweet_gpu_gs101.c b/bsd/dev/sweet_gpu_gs101.c
+index 6007e83..3a6dccc 100644
+--- a/bsd/dev/sweet_gpu_gs101.c
++++ b/bsd/dev/sweet_gpu_gs101.c
+@@ -19,6 +19,8 @@
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   /* osfmk/arm/machine_routines.h, XNU-private */
+ extern void sweet_gpu_job_run(volatile uint32_t *gpu, int s2mpu_open);   /* bsd/dev/sweet_gpu_job.c, only with boot-arg sweetgpujob=1 */
+ extern void sweet_mali_init(volatile uint32_t *gpu, int s2mpu_open);   /* bsd/dev/sweet_mali.c, only with boot-arg sweetmali= (WRITES) */
++extern int sweet_is_gs201(void);                 /* osfmk/arm64/sweet_early.c (patch 0369) */
++extern void sweet_mali_csf_init(void);           /* bsd/dev/sweet_mali_csf.c (patch 0425), gs201 only, boot-arg sweetcsf=1 */
+ 
+ #define SG_PMU_G3D_STAT   0x17461E04ull
+ #define SG_PMU_EMB_STAT   0x17462004ull
+@@ -85,6 +87,12 @@ sweet_gpu_gs101_init(void)
+ 		return;
+ 	}
+ 	started = 1;
++	/* patch 0425: gs201 (cheetah) has a Mali-G710 CSF at other addresses; never touch the gs101 PMU/CMU/GPU words below there.
++	 * sweet_mali_csf_init() is a no-op unless boot-arg sweetcsf=1. */
++	if (sweet_is_gs201()) {
++		sweet_mali_csf_init();
++		return;
++	}
+ 	if (!PE_parse_boot_argn("sweetgpu", &mali, sizeof(mali)) || mali == 0) {
+ 		return;
+ 	}
+diff --git a/bsd/dev/gpucs.h b/bsd/dev/gpucs.h
+new file mode 100644
+index 00000000..4522716d
+--- /dev/null
++++ b/bsd/dev/gpucs.h
+@@ -0,0 +1,192 @@
++#pragma once
++#include <stdint.h>
++
++/*
++ * gpucs.h - stage (d0) of device/google/cheetah/docs/GPU-G710-2026-11-21.md: one command stream group (CSG 0) with one command stream (CS 0)
++ * in its own GPU address space (AS1) runs an 8-instruction program that stores one constant (build.sh --gpu-cs, gs201, with --gpu-fw).
++ * Pure layout + encodings (host-tested by gpufw_host_test.c).
++ *
++ * Sources [read from source]:
++ *  P  = Linux v7.3 panthor (c03c1a14): panthor_fw.h:15-192 (user io pages, CS control/input/output, CSG input/output), panthor_fw.c:215-216
++ *       (CSG at shared + 0x1000 + i*group_stride, CS control at CSG control + 0x40 + j*stream_stride), panthor_sched.c:1185-1211 (cs_slot_prog),
++ *       :1439-1471 (csg_slot_prog), :2365-2395 (start order), :1451-1457 of panthor_fw.c (CSG doorbells via GLB doorbell_req), :3223-3270 (job words).
++ *  X  = Mesa 26.3.1 src/panfrost/genxml/v10.xml: opcodes :535-575, MOVE48 :593-597, MOVE32 :599-603, WAIT :605-609, STORE_MULTIPLE :703-709,
++ *       FLUSH_CACHE2 :757-765, flush modes :515-524.
++ */
++
++/* layout of the CS region (after the firmware scratch), offsets */
++#define CS_AS1_L0	0x00000u
++#define CS_AS1_L1	0x01000u
++#define CS_AS1_L2	0x02000u
++#define CS_AS1_L3	0x03000u
++#define CS_RING		0x04000u
++#define CS_TARGET	0x05000u
++#define CS_IO_IN	0x06000u
++#define CS_IO_OUT	0x07000u
++#define CS_SUSP		0x08000u	/* up to 0x8000 */
++#define CS_PROTM	0x10000u	/* up to 0x10000 */
++#define CS_BYTES	0x20000u
++#define CS_SUSP_MAX	0x8000u
++#define CS_PROTM_MAX	0x10000u
++
++/* GPU VAs: AS1 (the group's space) and AS0 (MCU) */
++#define CS_VA_TARGET	0x00100000u
++#define CS_VA_RING	0x00101000u
++#define CS_RING_BYTES	0x1000u
++#define CS_MCU_IO	0x05000000u	/* panthor puts kernel BOs above the shared region (panthor_fw.c:1519-1522); our choice of VA */
++#define CS_MCU_SUSP	0x05010000u
++#define CS_MCU_PROTM	0x05020000u
++
++/* interface offsets (P panthor_fw.h) */
++#define CSG_CTL_FEATURES	0x00u
++#define CSG_CTL_INPUT_VA	0x04u
++#define CSG_CTL_OUTPUT_VA	0x08u
++#define CSG_CTL_SUSPEND		0x0Cu
++#define CSG_CTL_PROTM		0x10u
++#define CSG_CTL_STREAM_NUM	0x14u
++#define CSG_CTL_STREAM_STRIDE	0x18u
++#define CS_CTL_FEATURES		0x00u
++#define CS_CTL_INPUT_VA		0x04u
++#define CS_CTL_OUTPUT_VA	0x08u
++#define CSG_IN_REQ		0x00u
++#define CSG_IN_ACK_IRQ_MASK	0x04u
++#define CSG_IN_DOORBELL_REQ	0x08u
++#define CSG_IN_ALLOW_COMPUTE	0x20u
++#define CSG_IN_ALLOW_FRAGMENT	0x28u
++#define CSG_IN_ALLOW_OTHER	0x30u
++#define CSG_IN_ENDPOINT_REQ	0x34u
++#define CSG_IN_SUSPEND_BUF	0x40u
++#define CSG_IN_PROTM_BUF	0x48u
++#define CSG_IN_CONFIG		0x50u
++#define CSG_IN_BYTES		0x58u
++#define CSG_OUT_ACK		0x00u
++#define CSG_OUT_DOORBELL_ACK	0x08u
++#define CSG_OUT_STATUS_STATE	0x18u
++#define CSG_OUT_BYTES		0x20u
++#define CS_IN_REQ		0x00u
++#define CS_IN_CONFIG		0x04u
++#define CS_IN_ACK_IRQ_MASK	0x0Cu
++#define CS_IN_RING_BASE		0x10u
++#define CS_IN_RING_SIZE		0x18u
++#define CS_IN_RING_INPUT	0x30u
++#define CS_IN_RING_OUTPUT	0x38u
++#define CS_IN_BYTES		0x40u
++#define CS_OUT_ACK		0x00u
++#define CS_OUT_CMD_PTR		0x40u
++#define CS_OUT_WAIT		0x48u
++#define CS_OUT_SCOREBOARDS	0x5Cu
++#define CS_OUT_BLOCKED		0x60u
++#define CS_OUT_FAULT		0x80u
++#define CS_OUT_FATAL		0x84u
++#define CS_OUT_FAULT_INFO	0x88u
++#define CS_OUT_FATAL_INFO	0x90u
++#define CS_OUT_BYTES		0x98u
++#define GLB_IN_DOORBELL_REQ	0x08u
++#define GLB_OUT_DOORBELL_ACK	0x08u
++
++#define CSG_STATE_MASK		7u
++#define CSG_STATE_TERMINATE	0u
++#define CSG_STATE_START		1u
++#define CSG_EP_CONFIG		(1u << 4)
++#define CS_STATE_MASK		7u
++#define CS_STATE_START		1u
++#define CS_IDLE_SYNC_WAIT	(1u << 8)
++#define CS_IDLE_EMPTY		(1u << 10)
++#define CS_FATAL_BIT		(1u << 30)
++#define CS_FAULT_BIT		(1u << 31)
++/* endpoint_req (P panthor_fw.h:165-172): compute cores 7:0, fragment 15:8, tiler 19:16, priority 31:28 (Mesa passes all cores, 1 tiler, prio 0xF) */
++static inline uint32_t cs_ep_req(unsigned cores)
++{
++	return (cores & 0xFFu) | ((cores & 0xFFu) << 8) | (1u << 16) | (0xFu << 28);
++}
++
++/* CS instructions (X): one 64-bit word, opcode 63:56 */
++static inline uint64_t cs_move48(unsigned rd, uint64_t imm) { return (1ull << 56) | ((uint64_t)(rd & 0xFFu) << 48) | (imm & 0xFFFFFFFFFFFFull); }
++static inline uint64_t cs_move32(unsigned rd, uint32_t imm) { return (2ull << 56) | ((uint64_t)(rd & 0xFFu) << 48) | imm; }
++static inline uint64_t cs_wait(uint32_t mask) { return (3ull << 56) | ((uint64_t)(mask & 0xFFFFu) << 16); }
++static inline uint64_t cs_store_multiple(unsigned base, unsigned addr, uint32_t mask, int16_t off)
++{
++	return (21ull << 56) | ((uint64_t)(base & 0xFFu) << 48) | ((uint64_t)(addr & 0xFFu) << 40) | ((uint64_t)(mask & 0xFFFFu) << 16) | (uint16_t)off;
++}
++/* L2 / LSC: 0 none, 1 clean, 3 clean+invalidate; other: 0 none, 2 invalidate */
++static inline uint64_t cs_flush_cache2(unsigned l2, unsigned lsc, unsigned other, uint32_t wait, unsigned flush_id_reg, unsigned signal)
++{
++	return (36ull << 56) | ((uint64_t)(signal & 0xFu) << 48) | ((uint64_t)(flush_id_reg & 0xFFu) << 40) | ((uint64_t)(wait & 0xFFFFu) << 16) |
++	       ((other & 0xFu) << 8) | ((lsc & 0xFu) << 4) | (l2 & 0xFu);
++}
++static inline uint64_t cs_error_barrier(void) { return 47ull << 56; }
++
++#define CS_MAGIC	0x50495845u	/* "EXIP" */
++#define CS_PROG_WORDS	8u
++/* the program: store CS_MAGIC to CS_VA_TARGET, flush, end (P :3223-3270 / Mesa pan_csf.c end-of-batch flush) */
++static inline void cs_program(uint64_t w[CS_PROG_WORDS])
++{
++	w[0] = cs_move48(0, CS_VA_TARGET);
++	w[1] = cs_move32(2, CS_MAGIC);
++	w[2] = cs_store_multiple(2, 0, 1, 0);
++	w[3] = cs_wait(0xFF);
++	w[4] = cs_move32(3, 0);
++	w[5] = cs_flush_cache2(1, 1, 2, 0, 3, 0);
++	w[6] = cs_wait(0xFF);
++	w[7] = cs_error_barrier();
++}
++
++/* ---- job ring (stage d1, XNU core): the per-job instruction sequence of panthor prepare_job_instrs (panthor_sched.c:3217-3270,
++ * profiling off): flush caches, CALL the user stream, then SYNC_ADD64 +1 on the queue's sync object, ERROR_BARRIER; padded with NOPs to
++ * 16 words (128 bytes, cache-line multiple). Registers: addr = cs_reg_count - 4 (CSF_UNPRESERVED_REG_COUNT, panthor_fw.c:217), val = addr + 2. */
++#define CS_JOB_WORDS	16u
++static inline uint64_t cs_call(unsigned addr_reg, unsigned size_reg)
++{
++	return (32ull << 56) | ((uint64_t)(addr_reg & 0xFFu) << 40) | ((uint64_t)(size_reg & 0xFFu) << 32);
++}
++static inline uint64_t cs_sync_add64(unsigned addr_reg, unsigned val_reg)	/* system scope, propagate error, no wait (panthor :3265-3267) */
++{
++	return (51ull << 56) | ((uint64_t)(addr_reg & 0xFFu) << 40) | ((uint64_t)(val_reg & 0xFFu) << 32) | 1u;
++}
++static inline void cs_job(uint64_t w[CS_JOB_WORDS], unsigned reg_count, uint64_t stream_va, uint32_t stream_bytes, uint64_t sync_va, uint32_t flush_id,
++			  uint32_t sb_count)
++{
++	unsigned a = reg_count - 4u, v = a + 2u;
++	uint32_t waitall = sb_count >= 16u ? 0xFFFFu : ((1u << sb_count) - 1u);
++
++	w[0] = cs_move32(v, flush_id);
++	w[1] = (36ull << 56) | ((uint64_t)v << 40) | 0x233u;	/* FLUSH_CACHE2 clean+inv L2/LSC, inv other, no wait, signal 0 */
++	w[2] = cs_move48(a, stream_va);
++	w[3] = cs_move32(v, stream_bytes);
++	w[4] = cs_wait(1);
++	w[5] = cs_call(a, v);
++	w[6] = cs_move48(a, sync_va);
++	w[7] = cs_move48(v, 1);
++	w[8] = cs_wait(waitall);
++	w[9] = cs_sync_add64(a, v);
++	w[10] = cs_error_barrier();
++	for (unsigned i = 11; i < CS_JOB_WORDS; i++)
++		w[i] = 0;	/* NOP */
++}
++
++/* user stream of the stage-d1 self-test: store value at va, wait, flush (no ERROR_BARRIER: the job ring ends with it) */
++#define CS_STREAM_WORDS	7u
++static inline void cs_store_stream(uint64_t w[CS_STREAM_WORDS], uint64_t va, uint32_t value)
++{
++	w[0] = cs_move48(0, va);
++	w[1] = cs_move32(2, value);
++	w[2] = cs_store_multiple(2, 0, 1, 0);
++	w[3] = cs_wait(0xFF);
++	w[4] = cs_move32(3, 0);
++	w[5] = cs_flush_cache2(1, 1, 2, 0, 3, 0);
++	w[6] = cs_wait(0xFF);
++}
++
++/* AS_LOCKADDR value for [start, start+size) (panthor pack_region_range, panthor_mmu.c:570-597; minimum 32 KiB, AS_LOCK_REGION_MIN_SIZE) */
++static inline uint64_t cs_lock_region(uint64_t start, uint64_t size)
++{
++	uint64_t end = start + size - 1, x = start ^ end;
++	unsigned fls = 0, width;
++
++	while (x) {
++		fls++;
++		x >>= 1;
++	}
++	width = (fls > 15u ? fls : 15u) - 1u;
++	return (start & ~((1ull << width) - 1ull)) | width;
++}
+diff --git a/bsd/dev/gpufw.h b/bsd/dev/gpufw.h
+new file mode 100644
+index 00000000..51c64c43
+--- /dev/null
++++ b/bsd/dev/gpufw.h
+@@ -0,0 +1,243 @@
++#pragma once
++#include <stdint.h>
++
++/*
++ * gpufw.h - Mali-G710 (gs201) CSF firmware: pure parser, memory plan and MCU page-table entries (host-tested by gpufw_host_test.c),
++ * plus the API of the hardware stage gpufw.c (build.sh --gpu-fw FILE, gs201 only; stage (c) of device/google/cheetah/docs/GPU-G710-2026-11-21.md).
++ *
++ * Sources [read from source]:
++ *  P  = Linux v7.3 drivers/gpu/drm/panthor (commit c03c1a14): panthor_fw.c:43-151 (binary/entry/section formats), :539-693 (section checks),
++ *       :778-865 (entry walk), :203-204 (shared region), panthor_fw.h:194-277 (global control/input/output interfaces, GLB_* bits),
++ *       panthor_mmu_regs.h (AS registers, TRANSCFG), panthor_fw_regs.h (MCU_CONTROL/STATUS, JOB_INT, doorbells).
++ *  K  = Google kbase android-gs-pantah-6.1-android16 (c009f0a1) mali_kbase: mmu/mali_kbase_mmu_mode_aarch64.c:28-44,111-148 (PTE bits),
++ *       mmu/backend/mali_kbase_mmu_csf.c:34-51 (MEMATTR / TRANSCFG of an AS), mmu/mali_kbase_mmu_hw_direct.c:323-358 (PTW WB + R_ALLOCATE),
++ *       mali_kbase_mem.h:112-189 (MEMATTR values and indices), csf/mali_kbase_csf_firmware.c:495-548 (section flags -> PTE attributes:
++ *       CACHED -> index 0, NONE -> index 5; with system coherency NONE both coherent modes fall back to NONE -> index 5).
++ */
++
++#define FW_MAGIC		0xC3F13A6Eu	/* P :43 */
++#define FW_HDR_BYTES		20u		/* magic, minor, major, pad, version_hash, pad, size */
++#define FW_E_TYPE(h)		((h) & 0xFFu)
++#define FW_E_SIZE(h)		(((h) >> 8) & 0xFFu)
++#define FW_E_OPTIONAL		(1u << 31)
++#define FW_T_IFACE		0u
++#define FW_T_BUILD_INFO		6u
++#define FW_S_RD			(1u << 0)
++#define FW_S_WR			(1u << 1)
++#define FW_S_EX			(1u << 2)
++#define FW_S_CACHE_MASK		(3u << 3)
++#define FW_S_CACHED		(1u << 3)
++#define FW_S_PROT		(1u << 5)
++#define FW_S_SHARED		(1u << 30)
++#define FW_S_ZERO		(1u << 31)
++#define FW_S_SUPPORTED		(FW_S_RD | FW_S_WR | FW_S_EX | FW_S_CACHE_MASK | FW_S_PROT | FW_S_SHARED | FW_S_ZERO)
++#define FW_SHARED_VA		0x04000000u	/* CSF_MCU_SHARED_REGION_START, P :203 */
++#define FW_PG			0x1000u
++
++#define FW_MAX_SECS		12u
++#define FW_VA_LIMIT		0x40000000u	/* every section below 1 GiB: L0/L1 index 0, one L2 table (our plan, not a CSF rule) */
++#define FW_TBL_PAGES		16u		/* L0, L1, L2 + up to 13 L3 tables */
++#define FW_DATA_BYTES		0x100000u	/* backing for the non-PROT sections (the cheetah blobs need 0xE0000) */
++#define FW_SCRATCH_BYTES	(FW_TBL_PAGES * FW_PG + FW_DATA_BYTES)
++
++/* PTE bits (K mode_aarch64.c) */
++#define PTE_VALID_TABLE		3ull		/* ENTRY_IS_PTE */
++#define PTE_ATE_L3		3ull		/* ENTRY_IS_ATE_L3 */
++#define PTE_RW			(1ull << 6)	/* ENTRY_ACCESS_RW */
++#define PTE_RO			(3ull << 6)	/* ENTRY_ACCESS_RO */
++#define PTE_AF			(1ull << 10)	/* ENTRY_ACCESS_BIT */
++#define PTE_NX			(1ull << 54)	/* ENTRY_NX_BIT */
++#define MEMATTR_IDX_CACHED	0u		/* KBASE_MEMATTR_INDEX_IMPL_DEF_CACHE_POLICY */
++#define MEMATTR_IDX_NC		5u		/* KBASE_MEMATTR_INDEX_NON_CACHEABLE */
++
++/* AS MEMATTR bytes (K mem.h:112-189 with the ATTRIBUTE0 fields of hw_access_regmap.h:205-260: ALLOC_W bit0, ALLOC_R bit1, ALLOC_SEL 3:2
++ * (IMPL 2, ALLOC 3), MEMORY_TYPE 7:6 (SHARED 0, NON_CACHEABLE 1, WRITE_BACK 2)), index 0..6 = IMPL_DEF 0x88, FORCE_TO_CACHE_ALL 0x8F,
++ * WRITE_ALLOC 0x8D, OUTER_IMPL_DEF 0x88, OUTER_WA 0x8D, NON_CACHEABLE 0x4C, SHARED 0x08 (indices 0-5 equal the gs101 GPU_JOB_MEMATTR) */
++#define FW_MEMATTR_LO		0x888D8F88u
++#define FW_MEMATTR_HI		0x00084C8Du
++/* TRANSCFG (K mmu_csf.c:50 + hw_direct.c:336-341): ADRMODE AARCH64_4K 6 | PTW_MEMATTR WB (2 << 24) | R_ALLOCATE (1 << 30); off = UNMAPPED 1 | same */
++#define FW_TRANSCFG_ON		0x42000006u
++#define FW_TRANSCFG_OFF		0x42000001u
++
++struct fw_sec {
++	uint32_t flags, va0, va1, d0, d1;
++	uint32_t off;		/* byte offset of the backing inside the data area (plan) */
++};
++
++struct fw_img {
++	uint32_t minor, major, hash, size;
++	unsigned n;			/* non-PROT IFACE sections kept */
++	unsigned n_prot;		/* PROT sections skipped (P :586-590) */
++	unsigned n_other;		/* other entries skipped */
++	uint32_t shared;		/* index of the shared section */
++	uint32_t data_used;		/* bytes of the data area the plan uses */
++	uint32_t build_off;		/* BUILD_INFO meta offset (0 = none) */
++	struct fw_sec s[FW_MAX_SECS];
++};
++
++static inline uint32_t fw_rd32(const uint8_t *b, uint32_t off)
++{
++	return (uint32_t)b[off] | ((uint32_t)b[off + 1] << 8) | ((uint32_t)b[off + 2] << 16) | ((uint32_t)b[off + 3] << 24);
++}
++
++/* Parse + plan. NULL = ok and *img filled, else why. Every rule of P's loader that applies, plus our plan limits. */
++static inline const char *fw_parse(const uint8_t *b, uint32_t len, struct fw_img *img)
++{
++	uint32_t off = FW_HDR_BYTES, used = 0;
++	int have_shared = 0;
++
++	img->n = img->n_prot = img->n_other = 0;
++	img->shared = 0;
++	img->build_off = 0;
++	if (len < FW_HDR_BYTES || fw_rd32(b, 0) != FW_MAGIC)
++		return "bad magic";
++	img->minor = b[4];
++	img->major = b[5];
++	img->hash = fw_rd32(b, 8);
++	img->size = fw_rd32(b, 16);
++	if (img->major != 0)
++		return "header major != 0";
++	if (img->size > len || img->size < FW_HDR_BYTES)
++		return "header size";
++	while (off < img->size) {
++		uint32_t h, esz, type;
++
++		if (off + 4 > img->size)
++			return "entry header past end";
++		h = fw_rd32(b, off);
++		esz = FW_E_SIZE(h);
++		type = FW_E_TYPE(h);
++		if ((off & 3u) || (esz & 3u) || esz < 4 || off + esz > img->size)
++			return "entry size/alignment";
++		if (type == FW_T_IFACE) {
++			struct fw_sec s;
++			uint32_t sz;
++
++			if (esz < 4 + 20)
++				return "iface entry too short";
++			s.flags = fw_rd32(b, off + 4);
++			s.va0 = fw_rd32(b, off + 8);
++			s.va1 = fw_rd32(b, off + 12);
++			s.d0 = fw_rd32(b, off + 16);
++			s.d1 = fw_rd32(b, off + 20);
++			if (s.d1 < s.d0 || s.va1 < s.va0 || s.d1 > len)
++				return "section range";
++			if ((s.va0 | s.va1) & (FW_PG - 1u))
++				return "section va not page aligned";
++			if (s.flags & ~FW_S_SUPPORTED)
++				return "section flags";
++			if (s.flags & FW_S_PROT) {
++				img->n_prot++;
++			} else {
++				if (s.va0 == FW_SHARED_VA && !(s.flags & FW_S_SHARED))
++					return "shared region not SHARED";
++				sz = s.va1 - s.va0;
++				if (s.d1 - s.d0 > sz)
++					return "section data larger than section";
++				if (sz) {
++					if (s.va1 > FW_VA_LIMIT)
++						return "section va above plan limit";
++					for (unsigned i = 0; i < img->n; i++)
++						if (s.va0 < img->s[i].va1 && img->s[i].va0 < s.va1)
++							return "sections overlap";
++					if (img->n >= FW_MAX_SECS)
++						return "too many sections";
++					if (sz > FW_DATA_BYTES - used)
++						return "sections exceed the data area";
++					s.off = used;
++					used += sz;
++					if (s.va0 == FW_SHARED_VA) {
++						img->shared = img->n;
++						have_shared = 1;
++					}
++					img->s[img->n++] = s;
++				}
++			}
++		} else if (type == FW_T_BUILD_INFO) {
++			if (esz >= 12)
++				img->build_off = fw_rd32(b, off + 4);
++		} else if (type > 4 && type != FW_T_BUILD_INFO && !(h & FW_E_OPTIONAL)) {
++			return "unsupported non-optional entry";
++		} else {
++			img->n_other++;
++		}
++		off += esz;
++	}
++	if (!have_shared)
++		return "no shared section";
++	img->data_used = used;
++	return 0;
++}
++
++/* L3 descriptor for one page of section s at physical pa (K get_mmu_flags + entry_set_ate, system coherency NONE). */
++static inline uint64_t fw_pte(uint32_t flags, uint64_t pa)
++{
++	uint64_t e = pa | PTE_AF | PTE_ATE_L3;
++	uint32_t cm = flags & FW_S_CACHE_MASK;
++
++	e |= (uint64_t)(cm == FW_S_CACHED ? MEMATTR_IDX_CACHED : MEMATTR_IDX_NC) << 2;
++	if (flags & FW_S_WR)
++		e |= PTE_RW;
++	else if (flags & FW_S_RD)
++		e |= PTE_RO;
++	if (!(flags & FW_S_EX))
++		e |= PTE_NX;
++	return e;
++}
++
++/* Global interface offsets (P panthor_fw.h:194-277) */
++#define GLB_CTL_VERSION		0x00u
++#define GLB_CTL_FEATURES	0x04u
++#define GLB_CTL_INPUT_VA	0x08u
++#define GLB_CTL_OUTPUT_VA	0x0Cu
++#define GLB_CTL_GROUP_NUM	0x10u
++#define GLB_CTL_GROUP_STRIDE	0x14u
++#define GLB_IN_REQ		0x00u
++#define GLB_IN_ACK_IRQ_MASK	0x04u
++#define GLB_IN_PROGRESS_TIMER	0x10u
++#define GLB_IN_POWEROFF_TIMER	0x14u
++#define GLB_IN_CORE_EN_LO	0x18u
++#define GLB_IN_CORE_EN_HI	0x1Cu
++#define GLB_IN_IDLE_TIMER	0x80u
++#define GLB_IN_BYTES		0x84u
++#define GLB_OUT_ACK		0x00u
++#define GLB_OUT_HALT_STATUS	0x10u
++#define GLB_OUT_BYTES		0x14u
++#define GLB_HALT_BIT		(1u << 0)
++#define GLB_CFG_PROGRESS	(1u << 1)
++#define GLB_CFG_ALLOC_EN	(1u << 2)
++#define GLB_CFG_POWEROFF	(1u << 3)
++#define GLB_COUNTER_EN		(1u << 7)
++#define GLB_PING		(1u << 8)
++#define GLB_IDLE_EN		(1u << 10)
++#define GLB_STATE_MASK		(7u << 12)
++#define GLB_STATE_HALT		(1u << 12)
++#define GLB_IDLE		(1u << 26)
++#define CSF_VERSION(ma, mi)	(((uint32_t)(ma) << 24) | ((uint32_t)(mi) << 16))
++
++/* toggle_reqs (P panthor_fw.h:432-441): req bits in mask := NOT ack bits */
++static inline uint32_t fw_toggle(uint32_t req, uint32_t ack, uint32_t mask)
++{
++	return (req & ~mask) | (~ack & mask);
++}
++
++/* the glb interface VAs must lie inside the shared section with room for the struct (P :875-889) */
++static inline int fw_iface_ok(uint32_t va, uint32_t bytes, uint32_t sh0, uint32_t sh1)
++{
++	return va >= sh0 && va < sh1 && bytes <= sh1 - va && !(va & 3u);
++}
++
++/* Timer words (P panthor_fw_conv_timeout, system timer source): ceil(us * cntfrq / (1e6 << 10)) */
++static inline uint32_t fw_timer(uint32_t us, uint64_t cntfrq)
++{
++	uint64_t d = 1000000ull << 10;
++
++	return (uint32_t)(((uint64_t)us * cntfrq + d - 1) / d) & 0x7FFFFFFFu;
++}
++
++/* --- hardware stage (gpufw.c) --- */
++int gpu_fw_run(void);
++int gpu_fw_w32_allowed(uintptr_t pa, uint32_t v, uintptr_t scratch);
++const uint8_t *gpu_fw_blob(uint32_t *len);	/* shim.c: the blob build.sh appended after _end ("PIXCSFFW" + u64 length), 0 if absent */
++uintptr_t gpu_fw_scratch(void);			/* shim.c: FW_SCRATCH_BYTES, 4 KiB aligned, zeroed .bss */
++void gpu_fw_cache_clean(uintptr_t pa, uint32_t len);	/* shim.c: dc civac range + dsb */
+diff --git a/bsd/dev/sweet_mali_csf.c b/bsd/dev/sweet_mali_csf.c
+new file mode 100644
+index 0000000..f0297a6
+--- /dev/null
++++ b/bsd/dev/sweet_mali_csf.c
+@@ -0,0 +1,1719 @@
++/*
++ * sweet_mali_csf.c - gs201 (cheetah, Mali-G710 CSF): boot the vendor CSF firmware inside XNU and keep it running (patch 0425).
++ * HARDWARE WRITER, local wip only until an independent review (AGENTS.md rule 8). Off unless boot-arg sweetcsf=1.
++ *
++ * The same sequence as the shim stage observed on hardware 2026-11-21 (shim/gpufw.c, logs/cycle-20261121T115921Z.log: boot=global-if
++ * version=01050000 ping=acked stop=ok; device/google/cheetah/docs/GPU-G710-2026-11-21.md), with XNU memory:
++ *  - firmware: mkpayload.py --gpufw places the vendor mali_csffw-*.bin like WLANFW and adds /chosen/memory-map GPUFW = <pa, len> (read like
++ *    sweet_wlan_fwcheck, patch 0128); parsed by fw_parse() of gpufw.h, a byte-identical copy of shim/gpufw.h (tools/gen-wlan-hunks keeps it so).
++ *  - scratch: one kmem_alloc_contig block of FW_SCRATCH_BYTES (as sweet_mali.c's page-table pool, patch 0104), cacheable for the CPU; the GPU
++ *    is non-coherent (COHERENCY_PROTOCOL NONE), so every table/section byte is cleaned with flush_dcache64 before the MCU starts and every
++ *    word of the shared interface is cleaned after a CPU write / cleaned+invalidated before a CPU read (sh_wr / sh_rd).
++ *  - registers: ml_io_map of GPU 0x28000000 (0x90000: control, MMU, MCU, doorbell 0) and the PMU / CMU_G3D pages for the precheck.
++ * Sequence: precheck (zero writes on refusal: the observed post-ABL state), build tables + copy sections, COHERENCY NONE, L2 on, AS0
++ * (kbase order TRANSCFG, TRANSTAB, MEMATTR, UPDATE), MCU_CONTROL AUTO, wait GLOBAL_IF, global init, PING. Then a kernel thread PINGs every
++ * 5 s (panthor's watchdog pings every 12 s, panthor_fw.c PING_INTERVAL_MS) and reports the first failure loudly; the MCU is left RUNNING
++ * for the later user client. On any failure before the firmware answered, everything is undone (halt, disable, AS0 unmapped, L2 off).
++ * Writes: registers only through csf_w32 -> csf_allowed (exact address/value pairs), RAM only inside the scratch.
++ *
++ * sweetcsf=3 maps the core pool (8 group blocks in AS0, 6 VMs in AS 2..7) and runs the core self-test (csf_core_selftest: VM, group, three
++ * jobs through the panthor job ring, one of them after a live map); sweetcsf=2 additionally runs the stage-(d0) self-test right after the first ping (the shim's cs_test, observed on hardware 2026-11-21,
++ * logs/cycle-20261121T133636Z.log: target=50495845): CSG 0 / CS 0 in AS1 execute gpucs.h's 8-word program (a byte-identical copy of
++ * shim/gpucs.h), the store is checked, the group is terminated and AS1 unmapped; the firmware keeps running afterwards.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <machine/machine_routines.h>
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <kern/locks.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <vm/vm_kern.h>
++#include <mach/vm_param.h>
++#include <stdint.h>
++#include "gpufw.h"
++#include "gpucs.h"
++#include "sweet_mali_csf.h"
++#include <sys/errno.h>
++
++/* scratch = firmware (FW_SCRATCH_BYTES) + the stage-d0 CS region (CS_BYTES, gpucs.h) + the core pool (CORE_BYTES: groups, VM tables, self-test) */
++#define CORE_BYTES	0x200000u
++#define CORE_OFF	(FW_SCRATCH_BYTES + CS_BYTES)
++#define CSF_RAM_BYTES	(CORE_OFF + CORE_BYTES)
++#define CORE_GROUPS	8u
++#define CORE_GRP_STRIDE	0x20000u	/* per group: io_in +0, io_out +0x1000, ring +0x2000, sync +0x3000, suspend +0x8000, protm suspend +0x10000 */
++#define G_IO_IN		0x0000u
++#define G_IO_OUT	0x1000u
++#define G_RING		0x2000u
++#define G_SYNC		0x3000u
++#define G_SUSP		0x8000u
++#define G_PROTM		0x10000u
++#define CORE_VM_OFF	0x100000u	/* 6 VMs x 32 table pages */
++#define CORE_VMS	6u	/* AS 2..7 (AS1 stays the d0 self-test's) */
++#define CORE_VM_PAGES	32u
++/*
++ * Stage e1 (2026-11-27): CoreAnimation in backboardd ran the fixed 32 table pages of its VM out ("table pages 32 of 32", run
++ * 20261127T083209Z; Mesa then asserted in panfrost_bo_import and backboardd crash-looped). Beyond the fixed pages a VM slot grows on
++ * demand by chunks of CORE_VM_XPAGES table pages (kmem_alloc_contig, like the scratch; kept by the slot and reused, zeroed at create).
++ * 32 + 64 * 16 = 1056 table pages per VM: one L3 table maps 2 MiB, so about 2 GiB of densely bound GPU VA.
++ */
++#define CORE_VM_XPAGES	16u
++#define CORE_VM_XCHUNKS	64u
++#define CORE_TEST_OFF	0x1E0000u	/* self-test pages: target 0, stream 1, late target 2 */
++#define CORE_MCU_VA	0x05200000u	/* MCU (AS0) VA of group 0's block; one L3 table covers all 8 (0x05200000-0x05300000) */
++#define CORE_KVA	0xFFFF00000000ull	/* ring + sync of group g in its VM at CORE_KVA + g * 0x10000 (above any Mesa VA, below 2^48) */
++#define CORE_RING_BYTES	0x1000u
++
++extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
++extern void flush_dcache64(addr64_t, unsigned, int);
++extern vm_offset_t kvtophys(vm_offset_t);
++extern int sweet_is_gs201(void);
++void sweet_mali_csf_init(void);
++
++/* soc/google/gs201/soc.json "gpu" (pinned by tools/boards.py _GPU_PINS_GS201) */
++#define CSF_PMU_G3D_STAT	0x18061E04ull
++#define CSF_PMU_EMB_STAT	0x18062004ull
++#define CSF_CMU_G3D		0x27F00000ull
++#define CSF_MALI		0x28000000ull
++#define CSF_MALI_MAP		0x110000ull	/* registers + doorbell pages 0..8 (CSF_DOORBELL(n) = 0x80000 + n * 0x10000) */
++#define CSF_ID_EXPECT		0xA8620004u
++#define CSF_L2_PRESENT		1u
++
++#define G_ID		0x000u
++#define G_RAWSTAT	0x020u
++#define G_STATUS	0x034u
++#define G_FAULT		0x03Cu
++#define G_SH_PRESENT	0x100u
++#define G_L2_PRESENT	0x120u
++#define G_SH_READY	0x140u
++#define G_TI_READY	0x150u
++#define G_L2_READY	0x160u
++#define G_L2_ON		0x1A0u
++#define G_L2_OFF	0x1E0u
++#define G_SH_TRANS	0x200u
++#define G_L2_TRANS	0x220u
++#define G_COH		0x304u
++#define G_MCU_CTRL	0x700u
++#define G_MCU_STATUS	0x704u
++#define G_JOB_RAW	0x1000u
++#define G_MMU_RAW	0x2000u
++#define A_TT_LO		0x2400u
++#define A_TT_HI		0x2404u
++#define A_MA_LO		0x2408u
++#define A_MA_HI		0x240Cu
++#define A_CMD		0x2418u
++#define A_FSTAT		0x241Cu
++#define A_STATUS	0x2428u
++#define A_TC_LO		0x2430u
++#define A_TC_HI		0x2434u
++#define B_TT_LO		0x2440u	/* AS1 (panthor_mmu_regs.h: MMU_AS(1) = 0x2440) */
++#define B_TT_HI		0x2444u
++#define B_MA_LO		0x2448u
++#define B_MA_HI		0x244Cu
++#define B_CMD		0x2458u
++#define B_FSTAT		0x245Cu
++#define B_FADDR_LO	0x2460u
++#define B_STATUS	0x2468u
++#define B_TC_LO		0x2470u
++#define B_TC_HI		0x2474u
++#define G_DOORBELL0	0x80000u
++#define G_CMD		0x030u		/* GPU_CMD (panthor_gpu_regs.h:43) */
++#define G_IRQ_CLEAR	0x024u		/* GPU_INT_BASE 0x20 + INT_CLEAR 4 */
++#define GPU_CMD_FLUSH_ALL	0x23304u	/* GPU_FLUSH_CACHES(CLEAN|INV, CLEAN|INV, INV) = 4 | 0x233 << 8 (panthor_gpu_regs.h:47-48, panthor_mmu.c:1843) */
++#define GPU_IRQ_CLEAN_DONE	(1u << 17)	/* GPU_IRQ_CLEAN_CACHES_COMPLETED */
++#define AS_BASE(n)	(0x2400u + ((n) << 6))
++#define AS_TT_LO(n)	(AS_BASE(n) + 0x00u)
++#define AS_TT_HI(n)	(AS_BASE(n) + 0x04u)
++#define AS_MA_LO(n)	(AS_BASE(n) + 0x08u)
++#define AS_MA_HI(n)	(AS_BASE(n) + 0x0Cu)
++#define AS_LOCK_LO(n)	(AS_BASE(n) + 0x10u)
++#define AS_LOCK_HI(n)	(AS_BASE(n) + 0x14u)
++#define AS_CMDR(n)	(AS_BASE(n) + 0x18u)
++#define AS_FSTATR(n)	(AS_BASE(n) + 0x1Cu)
++#define AS_FADDR(n)	(AS_BASE(n) + 0x20u)
++#define AS_STATR(n)	(AS_BASE(n) + 0x28u)
++#define AS_TC_LOR(n)	(AS_BASE(n) + 0x30u)
++#define AS_TC_HIR(n)	(AS_BASE(n) + 0x34u)
++#define AS_CMD_LOCK	2u
++#define AS_CMD_UNLOCK	3u
++#define AS_CMD_UPDATE	1u
++#define MCU_AUTO	2u
++#define MCU_DISABLE	0u
++#define MCU_ST_HALT	2u
++#define JOB_GLOBAL_IF	(1u << 31)
++#define JOB_INT_GLOBAL	(1u << 31)	/* JOB_INT_GLOBAL_IF (panthor_fw_regs.h:20) */
++#define G_JOB_CLEAR	0x1004u		/* JOB_INT_BASE 0x1000 + INT_CLEAR 4 (same layout as G_IRQ_CLEAR; panthor_job_irq_handler) */
++#define CSG_IN_CS_IRQ_ACK	0x0Cu	/* panthor_fw.h struct panthor_fw_csg_input_iface: req, ack_irq_mask, doorbell_req, cs_irq_ack */
++#define CSG_OUT_CS_IRQ_REQ	0x0Cu	/* struct panthor_fw_csg_output_iface: ack, reserved1, doorbell_ack, cs_irq_req */
++#define CSG_EVT_MASK	((1u << 28) | (1u << 29) | (1u << 31))	/* CSG_SYNC_UPDATE | CSG_IDLE | CSG_PROGRESS_TIMER_EVENT (panthor_fw.h) */
++#define COH_NONE	31u
++#define RAW_RESET_DONE	0x100u
++
++static struct {
++	volatile uint32_t *gpu;
++	vm_offset_t sc;			/* scratch VA (kernel, cacheable) */
++	uint64_t sc_pa;
++	vm_offset_t in, out;		/* glb input / output (VA inside the shared section) */
++	uint32_t pings, fails;
++	vm_offset_t sh;			/* shared section (VA) and its MCU VA range */
++	uint32_t sh0, sh1;
++	unsigned regs, sbs;		/* CS work registers / scoreboards (CS 0 of CSG 0 features) */
++	uint32_t shp;			/* SHADER_PRESENT */
++	int core;			/* core pool mapped (sweetcsf >= 3) */
++	lck_mtx_t *lock;		/* serializes the GLB interface, AS commands and doorbells (ping thread vs core API) */
++} csf;
++
++struct csf_vm {
++	int used;
++	unsigned as;			/* 1..7 */
++	unsigned pages;			/* table pages used (page 0 = L0) */
++	int groups;			/* active groups using it (live updates need LOCK/flush/UNLOCK) */
++};
++struct csf_group {
++	int used;
++	unsigned slot;
++	struct csf_vm *vm;
++	uint64_t insert, submitted;
++	vm_offset_t csg_in, csg_out, cs_in, cs_out;
++	uint64_t kick_sync, kick_since;	/* stall timer kept across csf_wait calls (Mesa polls with 0 / short timeouts) */
++	uint32_t waiters;		/* threads inside csf_wait on this group (csf.lock); destroy waits for 0 (review 1, M1) */
++};
++static struct csf_vm csf_vms[CORE_VMS];
++static struct csf_group csf_groups[CORE_GROUPS];
++static struct { vm_offset_t va; uint64_t pa; } csf_vm_x[CORE_VMS][CORE_VM_XCHUNKS];	/* grown table chunks per VM slot (csf.lock) */
++static unsigned csf_vm_nx[CORE_VMS];
++
++static uint64_t
++vm_root_pa(const struct csf_vm *vm)
++{
++	return csf.sc_pa + CORE_OFF + CORE_VM_OFF + (uint64_t)(vm - csf_vms) * CORE_VM_PAGES * FW_PG;
++}
++
++static int
++csf_allowed(uint32_t off, uint32_t v)
++{
++	switch (off) {
++	case G_COH: return v == COH_NONE || v == 0u;
++	case G_L2_ON:
++	case G_L2_OFF: return v == CSF_L2_PRESENT;
++	case A_TT_LO: return v == (uint32_t)csf.sc_pa;
++	case A_TT_HI: return v == (uint32_t)(csf.sc_pa >> 32);
++	case A_MA_LO: return v == FW_MEMATTR_LO;
++	case A_MA_HI: return v == FW_MEMATTR_HI;
++	case A_TC_LO: return v == FW_TRANSCFG_ON || v == FW_TRANSCFG_OFF;
++	case A_TC_HI: return v == 0u;
++	case A_CMD: return v == AS_CMD_UPDATE;
++	case B_TT_LO: return v == (uint32_t)(csf.sc_pa + FW_SCRATCH_BYTES + CS_AS1_L0);
++	case B_TT_HI: return v == (uint32_t)((csf.sc_pa + FW_SCRATCH_BYTES + CS_AS1_L0) >> 32);
++	case B_MA_LO: return v == FW_MEMATTR_LO;
++	case B_MA_HI: return v == FW_MEMATTR_HI;
++	case B_TC_LO: return v == FW_TRANSCFG_ON || v == FW_TRANSCFG_OFF;
++	case B_TC_HI: return v == 0u;
++	case B_CMD: return v == AS_CMD_UPDATE;
++	case G_MCU_CTRL: return v == MCU_AUTO || v == MCU_DISABLE;
++	case G_DOORBELL0: return v == 1u;
++	case G_CMD: return v == GPU_CMD_FLUSH_ALL;
++	case G_IRQ_CLEAR: return v == GPU_IRQ_CLEAN_DONE;
++	case G_JOB_CLEAR: return v != 0u && (v & ~(0xFFu | JOB_INT_GLOBAL)) == 0u;	/* CSG 0..7 + global bit 31 (csf_service_csgs) */
++	default: break;
++	}
++	/* queue doorbells 1..8 (one per group slot, panthor sched.c:1026-1027) */
++	if (off >= 0x90000u && off < 0x110000u && (off & 0xFFFFu) == 0) {
++		return v == 1u;
++	}
++	/* AS 2..7 (AS1 also for the d0 self-test above): the root must be a core VM's own L0 page */
++	if (off >= AS_BASE(1) && off < AS_BASE(8)) {
++		unsigned n = (off - 0x2400u) >> 6, r = off & 0x3Fu;
++		const struct csf_vm *vm = NULL;
++
++		for (unsigned i = 0; i < CORE_VMS; i++) {
++			if (csf_vms[i].used && csf_vms[i].as == n) {
++				vm = &csf_vms[i];
++			}
++		}
++		if (vm == NULL) {
++			return 0;
++		}
++		switch (r) {
++		case 0x00: return v == (uint32_t)vm_root_pa(vm);
++		case 0x04: return v == (uint32_t)(vm_root_pa(vm) >> 32);
++		case 0x08: return v == FW_MEMATTR_LO;
++		case 0x0C: return v == FW_MEMATTR_HI;
++		case 0x10: case 0x14: return 1;	/* LOCKADDR: a region of this VM's own space */
++		case 0x18: return v == AS_CMD_UPDATE || v == AS_CMD_LOCK || v == AS_CMD_UNLOCK;
++		case 0x30: return v == FW_TRANSCFG_ON || v == FW_TRANSCFG_OFF;
++		case 0x34: return v == 0u;
++		default: return 0;
++		}
++	}
++	return 0;
++}
++
++static int
++csf_w32(uint32_t off, uint32_t v)
++{
++	if (!csf_allowed(off, v)) {
++		printf("SWEET CSF: write %#x <- %#x refused by the allowlist\n", off, v);
++		return -1;
++	}
++	csf.gpu[off / 4] = v;
++	__builtin_arm_dsb(0xf);
++	return 0;
++}
++
++static uint32_t
++rr(uint32_t off)
++{
++	return csf.gpu[off / 4];
++}
++
++/* RAM inside the scratch: cacheable; clean after write, clean+invalidate before read (the GPU maps the shared section non-cacheable). */
++static void
++sh_wr(vm_offset_t va, uint32_t v)
++{
++	if (va < csf.sc || va + 4 > csf.sc + CSF_RAM_BYTES || (va & 3)) {
++		return;
++	}
++	*(volatile uint32_t *)va = v;
++	flush_dcache64((addr64_t)(csf.sc_pa + ((va - csf.sc) & ~(vm_offset_t)63)), 64, TRUE);
++}
++
++static uint32_t
++sh_rd(vm_offset_t va)
++{
++	flush_dcache64((addr64_t)(csf.sc_pa + ((va - csf.sc) & ~(vm_offset_t)63)), 64, TRUE);
++	return *(volatile uint32_t *)va;
++}
++
++/* (reg & mask) == want, or the RAM word when ram != 0, within us microseconds */
++static int
++wait_for(uint32_t off, vm_offset_t ram, uint32_t mask, uint32_t want, uint64_t us)
++{
++	uint64_t now, end;
++
++	clock_interval_to_deadline((uint32_t)us, NSEC_PER_USEC, &end);
++	for (;;) {
++		uint32_t v = ram ? sh_rd(ram) : rr(off);
++
++		if ((v & mask) == want) {
++			return 1;
++		}
++		clock_get_uptime(&now);
++		if (now > end) {
++			return 0;
++		}
++		delay(10);
++	}
++}
++
++static volatile uint32_t *
++csf_map(uint64_t pa, uint64_t len)
++{
++	const uint64_t page = 0x4000;
++	uint64_t base = pa & ~(page - 1), end = (pa + len + page - 1) & ~(page - 1);
++	vm_offset_t va = ml_io_map((vm_offset_t)base, (vm_size_t)(end - base));
++
++	return va ? (volatile uint32_t *)(va + (vm_offset_t)(pa - base)) : NULL;
++}
++
++static const char *
++csf_precheck(void)
++{
++	volatile uint32_t *pg = csf_map(CSF_PMU_G3D_STAT, 4), *pe = csf_map(CSF_PMU_EMB_STAT, 4), *cmu;
++
++	if (pg == NULL || pe == NULL) {
++		return "pmu-map";
++	}
++	if (!(*pg & 1u)) {
++		return "pd_g3d-off";
++	}
++	if (!(*pe & 1u)) {
++		return "pd_embedded_g3d-off";
++	}
++	cmu = csf_map(CSF_CMU_G3D, 0x1000);	/* inside pd_g3d, read only now that it is on */
++	if (cmu == NULL) {
++		return "cmu-map";
++	}
++	if (!(cmu[0x600 / 4] & cmu[0x610 / 4] & cmu[0x620 / 4] & (1u << 4))) {
++		return "cmu-mux-off";
++	}
++	csf.gpu = csf_map(CSF_MALI, CSF_MALI_MAP);
++	if (csf.gpu == NULL) {
++		return "gpu-map";
++	}
++	if (rr(G_ID) != CSF_ID_EXPECT) {
++		return "id-mismatch";
++	}
++	if (rr(G_L2_PRESENT) != CSF_L2_PRESENT) {
++		return "l2-present-mismatch";
++	}
++	if (rr(G_L2_READY) || rr(G_L2_TRANS) || rr(G_SH_READY) || rr(G_SH_TRANS) || rr(G_TI_READY)) {
++		return "gpu-not-off";
++	}
++	if (rr(G_STATUS) || rr(G_FAULT) || rr(G_RAWSTAT) != RAW_RESET_DONE) {
++		return "gpu-not-idle";
++	}
++	if (rr(G_MCU_STATUS) != 0 || rr(A_STATUS) != 0 || rr(G_JOB_RAW) != 0 || rr(G_MMU_RAW) != 0) {
++		return "mcu-as0-or-irq-not-idle";
++	}
++	if (rr(G_COH) != COH_NONE && rr(G_COH) != 0u) {
++		return "coherency-unexpected";
++	}
++	return NULL;
++}
++
++/* copy the sections and build L0..L3 (same layout and PTEs as shim/gpufw.c build()); the scratch is zeroed by kmem_alloc_contig */
++/* one 4 KiB page at MCU VA va in the AS0 tables (L3 allocated on first use); pa is a physical address inside the scratch */
++static const char *
++csf_map_mcu(unsigned *nl3, uint32_t va, uint64_t pte)
++{
++	uint64_t pa0 = csf.sc_pa, l3pa;
++	volatile uint64_t *l2e = (volatile uint64_t *)(csf.sc + 2 * FW_PG + 8 * (va >> 21));
++
++	if (!(*l2e & 1)) {
++		if (*nl3 >= FW_TBL_PAGES - 3) {
++			return "too many L3 tables";
++		}
++		*l2e = (pa0 + (uint64_t)(3 + (*nl3)++) * FW_PG) | PTE_VALID_TABLE;
++	}
++	l3pa = *l2e & 0x0000FFFFFFFFF000ull;
++	*(volatile uint64_t *)(csf.sc + (vm_offset_t)(l3pa - pa0) + 8 * ((va >> 12) & 511)) = pte;
++	return NULL;
++}
++
++/* the CS region (sweetcsf=2): AS0 io pages / suspend buffers, AS1 tables (target + ring), the program; same layout as shim/gpufw.c build_cs */
++static const char *
++csf_build_cs(unsigned *nl3)
++{
++	uint64_t cs = csf.sc_pa + FW_SCRATCH_BYTES, prog[CS_PROG_WORDS];
++	vm_offset_t csv = csf.sc + FW_SCRATCH_BYTES;
++	const uint32_t rw = FW_S_RD | FW_S_WR, ro = FW_S_RD;
++	const char *why = NULL;
++
++	for (uint32_t o = 0; o < 0x2000u && why == NULL; o += FW_PG) {
++		why = csf_map_mcu(nl3, CS_MCU_IO + o, fw_pte(rw, cs + CS_IO_IN + o));
++	}
++	for (uint32_t o = 0; o < CS_SUSP_MAX && why == NULL; o += FW_PG) {
++		why = csf_map_mcu(nl3, CS_MCU_SUSP + o, fw_pte(rw, cs + CS_SUSP + o));
++	}
++	for (uint32_t o = 0; o < CS_PROTM_MAX && why == NULL; o += FW_PG) {
++		why = csf_map_mcu(nl3, CS_MCU_PROTM + o, fw_pte(rw, cs + CS_PROTM + o));
++	}
++	if (why != NULL) {
++		return why;
++	}
++	*(volatile uint64_t *)(csv + CS_AS1_L0) = (cs + CS_AS1_L1) | PTE_VALID_TABLE;
++	*(volatile uint64_t *)(csv + CS_AS1_L1) = (cs + CS_AS1_L2) | PTE_VALID_TABLE;
++	*(volatile uint64_t *)(csv + CS_AS1_L2) = (cs + CS_AS1_L3) | PTE_VALID_TABLE;
++	*(volatile uint64_t *)(csv + CS_AS1_L3 + 8 * (CS_VA_TARGET >> 12)) = fw_pte(rw, cs + CS_TARGET);
++	*(volatile uint64_t *)(csv + CS_AS1_L3 + 8 * (CS_VA_RING >> 12)) = fw_pte(ro, cs + CS_RING);
++	cs_program(prog);
++	for (unsigned i = 0; i < CS_PROG_WORDS; i++) {
++		*(volatile uint64_t *)(csv + CS_RING + 8 * i) = prog[i];
++	}
++	return NULL;
++}
++
++static const char *
++csf_build(const uint8_t *b, const struct fw_img *im, int with_cs)
++{
++	vm_offset_t l0 = csf.sc, l1 = csf.sc + FW_PG, data = csf.sc + FW_TBL_PAGES * FW_PG;
++	uint64_t pa0 = csf.sc_pa;
++	unsigned nl3 = 0;
++
++	*(volatile uint64_t *)l0 = (pa0 + FW_PG) | PTE_VALID_TABLE;
++	*(volatile uint64_t *)l1 = (pa0 + 2 * FW_PG) | PTE_VALID_TABLE;
++	for (unsigned k = 0; k < im->n; k++) {
++		const struct fw_sec *s = &im->s[k];
++
++		memcpy((void *)(data + s->off), b + s->d0, s->d1 - s->d0);
++		for (uint32_t va = s->va0; va < s->va1; va += FW_PG) {
++			const char *why = csf_map_mcu(&nl3, va, fw_pte(s->flags, pa0 + FW_TBL_PAGES * FW_PG + s->off + (va - s->va0)));
++
++			if (why != NULL) {
++				return why;
++			}
++		}
++	}
++	if (with_cs) {
++		const char *why = csf_build_cs(&nl3);
++
++		if (why != NULL) {
++			return why;
++		}
++	}
++	if (csf.core) {	/* the core pool's group blocks, mapped once before the MCU starts (no AS0 update while it runs) */
++		for (uint32_t o = 0; o < CORE_GROUPS * CORE_GRP_STRIDE; o += FW_PG) {
++			const char *why = csf_map_mcu(&nl3, CORE_MCU_VA + o, fw_pte(FW_S_RD | FW_S_WR, csf.sc_pa + CORE_OFF + o));
++
++			if (why != NULL) {
++				return why;
++			}
++		}
++	}
++	flush_dcache64((addr64_t)pa0, CSF_RAM_BYTES, TRUE);
++	return NULL;
++}
++
++static int
++csf_ping(void)
++{
++	uint32_t req = fw_toggle(sh_rd(csf.in + GLB_IN_REQ), sh_rd(csf.out + GLB_OUT_ACK), GLB_PING);
++
++	sh_wr(csf.in + GLB_IN_REQ, req);
++	(void)csf_w32(G_DOORBELL0, 1);
++	return wait_for(0, csf.out + GLB_OUT_ACK, GLB_PING, req & GLB_PING, 100000);
++}
++
++static void
++csf_state(const char *when)
++{
++	printf("SWEET CSF: %s MCU_STATUS=%#x JOB_RAW=%#x MMU_RAW=%#x GPU_RAW=%#x FAULT=%#x AS0_FSTAT=%#x L2_READY=%#x SHADER_READY=%#x\n", when,
++	    rr(G_MCU_STATUS), rr(G_JOB_RAW), rr(G_MMU_RAW), rr(G_RAWSTAT), rr(G_FAULT), rr(A_FSTAT), rr(G_L2_READY), rr(G_SH_READY));
++}
++
++static unsigned csf_glb_idle_acks;	/* GLB_IDLE events acknowledged (csf_service_csgs) */
++static unsigned csf_csg_events, csf_kicks;	/* CSG events serviced, 20 ms kicks (csf_wait) */
++static unsigned csf_host_flushes;	/* d3 diagnostics: host cache flushes and when the last one ran (kick line) */
++static uint64_t csf_host_flush_at;
++
++static void
++csf_thread(void *arg, wait_result_t wr)
++{
++	(void)arg;
++	(void)wr;
++	for (;;) {
++		int ok;
++
++		delay(5 * 1000 * 1000);
++		lck_mtx_lock(csf.lock);
++		ok = csf_ping();
++		lck_mtx_unlock(csf.lock);
++		if (ok) {
++			csf.pings++;
++			if (csf.pings <= 3 || (csf.pings % 6) == 0) {
++				printf("SWEET CSF: ping %u acked (fails %u; kicks %u, CSG events %u, GLB idle acks %u, host flushes %u)\n", csf.pings,
++				    csf.fails, csf_kicks, csf_csg_events, csf_glb_idle_acks, csf_host_flushes);
++			}
++		} else {
++			csf.fails++;
++			printf("SWEET CSF: !!! ping FAILED (%u acked before, %u fails)\n", csf.pings, csf.fails);
++			csf_state("after failed ping");
++		}
++	}
++}
++
++/* undo everything (the firmware did not come up) */
++static void
++csf_undo(int mcu_started, int coh_set, uint32_t coh)
++{
++	if (mcu_started) {
++		if (csf.in) {
++			sh_wr(csf.in + GLB_IN_REQ, sh_rd(csf.in + GLB_IN_REQ) | GLB_HALT_BIT);
++			(void)csf_w32(G_DOORBELL0, 1);
++			(void)wait_for(G_MCU_STATUS, 0, 0xFFFFFFFFu, MCU_ST_HALT, 1000000);
++		}
++		(void)csf_w32(G_MCU_CTRL, MCU_DISABLE);
++		(void)wait_for(G_MCU_STATUS, 0, 0xFFFFFFFFu, 0, 1000000);
++	}
++	(void)csf_w32(A_TC_LO, FW_TRANSCFG_OFF);
++	(void)csf_w32(A_TC_HI, 0);
++	(void)csf_w32(A_CMD, AS_CMD_UPDATE);
++	(void)wait_for(A_STATUS, 0, 1, 0, 1000000);
++	if (wait_for(G_L2_TRANS, 0, 0xFFFFFFFFu, 0, 1000000) && rr(G_L2_READY) == CSF_L2_PRESENT) {
++		(void)csf_w32(G_L2_OFF, CSF_L2_PRESENT);
++		(void)wait_for(G_L2_READY, 0, 0xFFFFFFFFu, 0, 1000000);
++	}
++	if (coh_set) {
++		(void)csf_w32(G_COH, coh);
++	}
++	csf_state("undone");
++}
++
++/* ---------------- core API (stage d1): VMs, groups, submit, wait. Every call takes csf.lock; wait takes it per poll iteration. ---------------- */
++
++static void
++sh_wr64(vm_offset_t va, uint64_t v)
++{
++	sh_wr(va, (uint32_t)v);
++	sh_wr(va + 4, (uint32_t)(v >> 32));
++}
++
++static uint64_t
++sh_rd64(vm_offset_t va)
++{
++	return (uint64_t)sh_rd(va) | ((uint64_t)sh_rd(va + 4) << 32);
++}
++
++/* GPU cache clean+invalidate (panthor_gpu_flush_caches): clear CLEAN_CACHES_COMPLETED, GPU_CMD, wait for it (100 ms) */
++
++static int
++csf_gpu_flush(void)
++{
++	int ok;
++
++	csf_host_flushes++;
++	csf_host_flush_at = mach_absolute_time();
++
++	(void)csf_w32(G_IRQ_CLEAR, GPU_IRQ_CLEAN_DONE);
++	(void)csf_w32(G_CMD, GPU_CMD_FLUSH_ALL);
++	ok = wait_for(G_RAWSTAT, 0, GPU_IRQ_CLEAN_DONE, GPU_IRQ_CLEAN_DONE, 100000);
++	/*
++	 * Clear the completion again, as panthor's GPU IRQ handler does after every flush (panthor_gpu.c: GPU_INT_CLEAR of the
++	 * handled status). Observed (runs csf14/csf15, 2026-11-21): with CLEAN_CACHES_COMPLETED left raw after a host flush, a job's
++	 * FLUSH_CACHE2 on the CS did not resume the stream (extract parked right after the instruction before it, CS idle and
++	 * unblocked) until a later doorbell; [guess] the firmware waits for a new completion event that a still-set raw bit hides.
++	 */
++	(void)csf_w32(G_IRQ_CLEAR, GPU_IRQ_CLEAN_DONE);
++	return ok ? 0 : -1;
++}
++
++/* kernel VA of table page i of vm: 0..CORE_VM_PAGES-1 in the scratch, then the grown chunks */
++static vm_offset_t
++vm_page(const struct csf_vm *vm, unsigned i)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	if (i < CORE_VM_PAGES) {
++		return csf.sc + CORE_OFF + CORE_VM_OFF + (vm_offset_t)(slot * CORE_VM_PAGES + i) * FW_PG;
++	}
++	i -= CORE_VM_PAGES;
++	return csf_vm_x[slot][i / CORE_VM_XPAGES].va + (vm_offset_t)(i % CORE_VM_XPAGES) * FW_PG;
++}
++
++static uint64_t
++vm_page_pa(const struct csf_vm *vm, unsigned i)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	if (i < CORE_VM_PAGES) {
++		return csf.sc_pa + (vm_page(vm, i) - csf.sc);
++	}
++	i -= CORE_VM_PAGES;
++	return csf_vm_x[slot][i / CORE_VM_XPAGES].pa + (uint64_t)(i % CORE_VM_XPAGES) * FW_PG;
++}
++
++/* kernel VA of the table at physical address pa (a table this VM allocated), or 0 */
++static vm_offset_t
++vm_tbl_va(const struct csf_vm *vm, uint64_t pa)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	if (pa >= csf.sc_pa && pa < csf.sc_pa + CSF_RAM_BYTES) {
++		return csf.sc + (vm_offset_t)(pa - csf.sc_pa);
++	}
++	for (unsigned c = 0; c < csf_vm_nx[slot]; c++) {
++		if (pa >= csf_vm_x[slot][c].pa && pa < csf_vm_x[slot][c].pa + CORE_VM_XPAGES * FW_PG) {
++			return csf_vm_x[slot][c].va + (vm_offset_t)(pa - csf_vm_x[slot][c].pa);
++		}
++	}
++	return 0;
++}
++
++/* physical address of kernel VA kva inside one of this VM's table pages (scratch or a grown chunk), or 0 */
++static uint64_t
++vm_tbl_pa(const struct csf_vm *vm, vm_offset_t kva)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	if (kva >= csf.sc && kva < csf.sc + CSF_RAM_BYTES) {
++		return csf.sc_pa + (kva - csf.sc);
++	}
++	for (unsigned c = 0; c < csf_vm_nx[slot]; c++) {
++		if (kva >= csf_vm_x[slot][c].va && kva < csf_vm_x[slot][c].va + CORE_VM_XPAGES * FW_PG) {
++			return csf_vm_x[slot][c].pa + (kva - csf_vm_x[slot][c].va);
++		}
++	}
++	return 0;
++}
++
++/* table entry access with the same bounds rule as sh_wr/sh_rd, extended to the VM's grown chunks; writes are cleaned to DRAM (the GPU walks non-coherently) */
++static void
++tbl_wr64(const struct csf_vm *vm, vm_offset_t kva, uint64_t v)
++{
++	uint64_t pa = vm_tbl_pa(vm, kva);
++
++	if (pa == 0 || (kva & 7)) {
++		return;
++	}
++	*(volatile uint64_t *)kva = v;
++	flush_dcache64((addr64_t)(pa & ~(uint64_t)63), 64, TRUE);
++}
++
++static uint64_t
++tbl_rd64(const struct csf_vm *vm, vm_offset_t kva)
++{
++	if (vm_tbl_pa(vm, kva) == 0 || (kva & 7)) {
++		return 0;
++	}
++	return *(volatile uint64_t *)kva;
++}
++
++static unsigned
++vm_capacity(const struct csf_vm *vm)
++{
++	return CORE_VM_PAGES + csf_vm_nx[vm - csf_vms] * CORE_VM_XPAGES;
++}
++
++/* make room for `need` more table pages (csf.lock held; may block in the allocator, so callers do it before AS LOCK). 0 or -1 */
++static int
++vm_reserve(struct csf_vm *vm, unsigned need)
++{
++	unsigned slot = (unsigned)(vm - csf_vms);
++
++	while (vm_capacity(vm) - vm->pages < need) {
++		vm_offset_t va = 0;
++		uint64_t pa;
++
++		if (csf_vm_nx[slot] >= CORE_VM_XCHUNKS) {
++			return vm_capacity(vm) > vm->pages ? 0 : -1;	/* full: let vm_set_pte use what is left */
++		}
++		if (kmem_alloc_contig(kernel_map, &va, CORE_VM_XPAGES * FW_PG, PAGE_MASK, 0, 0, KMA_DATA | KMA_ZERO | KMA_PERMANENT,
++		    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++			printf("SWEET CSF: AS%u table chunk %u: no contiguous memory\n", vm->as, csf_vm_nx[slot]);
++			return -1;
++		}
++		pa = (uint64_t)kvtophys(va);
++		if (pa == 0 || (pa & 0xFFF)) {
++			printf("SWEET CSF: AS%u table chunk %u: pa %#llx unusable\n", vm->as, csf_vm_nx[slot], pa);
++			return -1;	/* KMA_PERMANENT: the block stays allocated, unused */
++		}
++		flush_dcache64((addr64_t)pa, CORE_VM_XPAGES * FW_PG, TRUE);	/* zeroed lines reach DRAM before the GPU walks them */
++		csf_vm_x[slot][csf_vm_nx[slot]].va = va;
++		csf_vm_x[slot][csf_vm_nx[slot]].pa = pa;
++		csf_vm_nx[slot]++;
++		printf("SWEET CSF: AS%u table pool grown to %u pages (%u used)\n", vm->as, vm_capacity(vm), vm->pages);
++	}
++	return 0;
++}
++
++/* write one L3 entry for va (pte 0 = unmap), allocating table pages from the VM's pool */
++static int
++vm_set_pte(struct csf_vm *vm, uint64_t va, uint64_t pte)
++{
++	vm_offset_t t = vm_page(vm, 0);
++
++	for (unsigned lvl = 0; lvl < 3; lvl++) {
++		vm_offset_t e = t + 8 * ((va >> (39 - 9 * lvl)) & 511);
++		uint64_t d = tbl_rd64(vm, e);
++
++		if (!(d & 1)) {
++			if (pte == 0) {
++				return 0;	/* nothing mapped there */
++			}
++			if (vm->pages >= vm_capacity(vm)) {
++				return -1;
++			}
++			d = vm_page_pa(vm, vm->pages++) | PTE_VALID_TABLE;
++			tbl_wr64(vm, e, d);
++		}
++		t = vm_tbl_va(vm, d & 0x0000FFFFFFFFF000ull);
++		if (t == 0) {
++			return -1;	/* not one of this VM's tables: never write through it */
++		}
++	}
++	tbl_wr64(vm, t + 8 * ((va >> 12) & 511), pte);
++	return 0;
++}
++
++/* map [va, va+bytes) to the contiguous physical range pa (or unmap with pa == 0); flags FW_S_RD/WR/EX; live VMs are locked/flushed/unlocked
++ * (panthor_vm_lock_region / unlock_region, panthor_mmu.c:1780-1860) */
++static int
++csf_vm_update(struct csf_vm *vm, uint64_t va, uint64_t pa, const uint64_t *pa4k, uint64_t bytes, uint32_t flags)
++{
++	int rc = 0;
++
++	if ((va | pa | bytes) & 0xFFF || bytes == 0 || va + bytes > (1ull << 48) || va + bytes < va) {
++		printf("SWEET CSF: vm_update AS%u va %#llx bytes %#llx refused (alignment/range)\n", vm->as, va, bytes);
++		return -1;
++	}
++	/* table pages this range may need: one L3 per 2 MiB (+2 for the ends), L2/L1 for crossings; reserved before the AS is locked */
++	if (pa4k != NULL || pa != 0) {
++		(void)vm_reserve(vm, (unsigned)(bytes >> 21) + 6);
++	}
++	if (vm->groups) {
++		uint64_t lk = cs_lock_region(va, bytes);
++
++		(void)csf_w32(AS_LOCK_LO(vm->as), (uint32_t)lk);
++		(void)csf_w32(AS_LOCK_HI(vm->as), (uint32_t)(lk >> 32));
++		(void)csf_w32(AS_CMDR(vm->as), AS_CMD_LOCK);
++		if (!wait_for(AS_STATR(vm->as), 0, 1, 0, 100000)) {
++			printf("SWEET CSF: vm_update AS%u va %#llx bytes %#llx: LOCK %#llx not done in 100 ms (STATR %#x)\n", vm->as, va, bytes, lk,
++			    rr(AS_STATR(vm->as)));
++			return -1;
++		}
++	}
++	for (uint64_t o = 0; o < bytes && rc == 0; o += FW_PG) {
++		uint64_t p = pa4k ? pa4k[o / FW_PG] : (pa ? pa + o : 0);
++
++		rc = (p & 0xFFF) ? -1 : vm_set_pte(vm, va + o, p ? fw_pte(flags, p) : 0);
++		if (rc != 0) {	/* d3 diagnostics: which page and why (table pool or an unaligned physical address) */
++			printf("SWEET CSF: vm_update AS%u va %#llx bytes %#llx: page %llu pa %#llx failed (table pages %u of %u)\n", vm->as, va, bytes,
++			    o / FW_PG, p, vm->pages, vm_capacity(vm));
++		}
++	}
++	if (vm->groups) {
++		if (csf_gpu_flush() != 0) {
++			printf("SWEET CSF: vm_update AS%u va %#llx: cache flush not done in 100 ms (GPU_RAW %#x)\n", vm->as, va, rr(G_RAWSTAT));
++			rc = -1;
++		}
++		(void)csf_w32(AS_CMDR(vm->as), AS_CMD_UNLOCK);
++		if (!wait_for(AS_STATR(vm->as), 0, 1, 0, 100000)) {
++			printf("SWEET CSF: vm_update AS%u va %#llx: UNLOCK not done in 100 ms (STATR %#x)\n", vm->as, va, rr(AS_STATR(vm->as)));
++			rc = -1;
++		}
++	}
++	return rc;
++}
++
++static int
++csf_vm_map(struct csf_vm *vm, uint64_t va, uint64_t pa, uint64_t bytes, uint32_t flags)
++{
++	return csf_vm_update(vm, va, pa, NULL, bytes, flags);
++}
++
++static struct csf_vm *
++csf_vm_create(void)
++{
++	for (unsigned i = 0; i < CORE_VMS; i++) {
++		struct csf_vm *vm = &csf_vms[i];
++		uint64_t root;
++
++		if (vm->used) {
++			continue;
++		}
++		vm->used = 1;
++		vm->as = 2 + i;
++		vm->pages = 1;
++		vm->groups = 0;
++		root = vm_root_pa(vm);
++		bzero((void *)vm_page(vm, 0), CORE_VM_PAGES * FW_PG);
++		flush_dcache64((addr64_t)root, CORE_VM_PAGES * FW_PG, TRUE);
++		for (unsigned c = 0; c < csf_vm_nx[i]; c++) {	/* grown chunks of an earlier VM in this slot */
++			bzero((void *)csf_vm_x[i][c].va, CORE_VM_XPAGES * FW_PG);
++			flush_dcache64((addr64_t)csf_vm_x[i][c].pa, CORE_VM_XPAGES * FW_PG, TRUE);
++		}
++		if (csf_w32(AS_TC_LOR(vm->as), FW_TRANSCFG_ON) || csf_w32(AS_TC_HIR(vm->as), 0) || csf_w32(AS_TT_LO(vm->as), (uint32_t)root) ||
++		    csf_w32(AS_TT_HI(vm->as), (uint32_t)(root >> 32)) || csf_w32(AS_MA_LO(vm->as), FW_MEMATTR_LO) || csf_w32(AS_MA_HI(vm->as), FW_MEMATTR_HI) ||
++		    csf_w32(AS_CMDR(vm->as), AS_CMD_UPDATE) || !wait_for(AS_STATR(vm->as), 0, 1, 0, 100000)) {
++			vm->used = 0;
++			return NULL;
++		}
++		return vm;
++	}
++	return NULL;
++}
++
++static void
++csf_vm_destroy(struct csf_vm *vm)
++{
++	(void)csf_gpu_flush();
++	(void)csf_w32(AS_TC_LOR(vm->as), FW_TRANSCFG_OFF);
++	(void)csf_w32(AS_TC_HIR(vm->as), 0);
++	(void)csf_w32(AS_CMDR(vm->as), AS_CMD_UPDATE);
++	(void)wait_for(AS_STATR(vm->as), 0, 1, 0, 100000);
++	vm->used = 0;
++}
++
++/* toggle GLB doorbell_req bit `slot` and ring CSF_DOORBELL(0) (panthor_fw_ring_csg_doorbells, panthor_fw.c:1451-1457) */
++static void
++csf_ring_csg(unsigned slot)
++{
++	uint32_t r = sh_rd(csf.in + GLB_IN_DOORBELL_REQ), bit = 1u << slot;
++
++	sh_wr(csf.in + GLB_IN_DOORBELL_REQ, (r & ~bit) | (~sh_rd(csf.out + GLB_OUT_DOORBELL_ACK) & bit));
++	__builtin_arm_dmb(0x3);
++	(void)csf_w32(G_DOORBELL0, 1);
++}
++
++/* one group with one queue (CS 0) in vm, started (panthor csg_slot_prog_locked / cs_slot_prog_locked / tick_ctx_apply) */
++static struct csf_group *
++csf_group_create(struct csf_vm *vm)
++{
++	struct csf_group *g = NULL;
++	vm_offset_t blk, csg_ctl, cs_ctl;
++	uint32_t mcu, protm, req, ack;
++	uint64_t kva;
++
++	for (unsigned i = 0; i < CORE_GROUPS; i++) {
++		if (!csf_groups[i].used) {
++			g = &csf_groups[i];
++			g->slot = i;
++			break;
++		}
++	}
++	if (g == NULL) {
++		return NULL;
++	}
++	blk = csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE;
++	mcu = CORE_MCU_VA + g->slot * CORE_GRP_STRIDE;
++	kva = CORE_KVA + (uint64_t)g->slot * 0x10000;
++	csg_ctl = csf.sh + 0x1000 + g->slot * sh_rd(csf.sh + GLB_CTL_GROUP_STRIDE);
++	cs_ctl = csg_ctl + 0x40;
++	if (!fw_iface_ok(sh_rd(csg_ctl + CSG_CTL_INPUT_VA), CSG_IN_BYTES, csf.sh0, csf.sh1) || !fw_iface_ok(sh_rd(csg_ctl + CSG_CTL_OUTPUT_VA), CSG_OUT_BYTES, csf.sh0, csf.sh1) ||
++	    !fw_iface_ok(sh_rd(cs_ctl + CS_CTL_INPUT_VA), CS_IN_BYTES, csf.sh0, csf.sh1) || !fw_iface_ok(sh_rd(cs_ctl + CS_CTL_OUTPUT_VA), CS_OUT_BYTES, csf.sh0, csf.sh1) ||
++	    sh_rd(csg_ctl + CSG_CTL_SUSPEND) > 0x8000 || sh_rd(csg_ctl + CSG_CTL_PROTM) > 0x8000) {
++		return NULL;
++	}
++	g->csg_in = csf.sh + (sh_rd(csg_ctl + CSG_CTL_INPUT_VA) - csf.sh0);
++	g->csg_out = csf.sh + (sh_rd(csg_ctl + CSG_CTL_OUTPUT_VA) - csf.sh0);
++	g->cs_in = csf.sh + (sh_rd(cs_ctl + CS_CTL_INPUT_VA) - csf.sh0);
++	g->cs_out = csf.sh + (sh_rd(cs_ctl + CS_CTL_OUTPUT_VA) - csf.sh0);
++	protm = sh_rd(csg_ctl + CSG_CTL_PROTM);
++	bzero((void *)blk, CORE_GRP_STRIDE);
++	flush_dcache64((addr64_t)(csf.sc_pa + (blk - csf.sc)), CORE_GRP_STRIDE, TRUE);
++	if (csf_vm_map(vm, kva, csf.sc_pa + (blk - csf.sc) + G_RING, 0x2000, FW_S_RD | FW_S_WR) != 0) {	/* ring + sync page */
++		return NULL;
++	}
++	g->vm = vm;
++	g->insert = 0;
++	g->submitted = 0;
++	g->kick_sync = 0;
++	g->kick_since = 0;
++	g->waiters = 0;
++	g->used = 1;
++	vm->groups++;
++	/* CS 0 */
++	sh_wr(g->cs_in + CS_IN_CONFIG, 1u | ((g->slot + 1u) << 8));
++	sh_wr(g->cs_in + CS_IN_ACK_IRQ_MASK, 0xFFFFFFFFu);
++	sh_wr64(g->cs_in + CS_IN_RING_BASE, kva);
++	sh_wr(g->cs_in + CS_IN_RING_SIZE, CORE_RING_BYTES);
++	sh_wr64(g->cs_in + CS_IN_RING_INPUT, mcu + G_IO_IN);
++	sh_wr64(g->cs_in + CS_IN_RING_OUTPUT, mcu + G_IO_OUT);
++	req = sh_rd(g->cs_in + CS_IN_REQ);
++	sh_wr(g->cs_in + CS_IN_REQ, (req & ~(CS_STATE_MASK | CS_IDLE_SYNC_WAIT | CS_IDLE_EMPTY)) | CS_STATE_START | CS_IDLE_SYNC_WAIT | CS_IDLE_EMPTY);
++	/* CSG */
++	sh_wr64(g->csg_in + CSG_IN_ALLOW_COMPUTE, csf.shp);
++	sh_wr64(g->csg_in + CSG_IN_ALLOW_FRAGMENT, csf.shp);
++	sh_wr(g->csg_in + CSG_IN_ALLOW_OTHER, 1u);
++	/*
++	 * One distinct priority per resident group, as panthor's tick_ctx_apply hands them out (new_csg_prio = MAX_CSG_PRIO 0xf,
++	 * then new_csg_prio-- per group; CSG_EP_REQ_PRIORITY bits 31:28). Observed (run csf23, 2026-11-21): with two groups at the
++	 * same priority 0xf (sweetcsftest + the Mesa test) both stalled until a doorbell; alone, sweetcsftest ran 201 jobs (d2).
++	 */
++	sh_wr(g->csg_in + CSG_IN_ENDPOINT_REQ, (cs_ep_req((unsigned)__builtin_popcount(csf.shp)) & ~(0xFu << 28)) | ((0xFu - (g->slot & 0xFu)) << 28));
++	sh_wr64(g->csg_in + CSG_IN_SUSPEND_BUF, mcu + G_SUSP);
++	sh_wr64(g->csg_in + CSG_IN_PROTM_BUF, protm ? mcu + G_PROTM : 0u);
++	sh_wr(g->csg_in + CSG_IN_CONFIG, vm->as);
++	sh_wr(g->csg_in + CSG_IN_ACK_IRQ_MASK, 0xFFFFFFFFu);
++	req = sh_rd(g->csg_in + CSG_IN_DOORBELL_REQ);
++	sh_wr(g->csg_in + CSG_IN_DOORBELL_REQ, (req & ~1u) | (~sh_rd(g->csg_out + CSG_OUT_DOORBELL_ACK) & 1u));
++	req = sh_rd(g->csg_in + CSG_IN_REQ);
++	ack = sh_rd(g->csg_out + CSG_OUT_ACK);
++	req = (req & ~(CSG_STATE_MASK | CSG_EP_CONFIG)) | CSG_STATE_START | (~ack & CSG_EP_CONFIG);
++	sh_wr(g->csg_in + CSG_IN_REQ, req);
++	csf_ring_csg(g->slot);
++	if (!wait_for(0, g->csg_out + CSG_OUT_ACK, CSG_STATE_MASK, CSG_STATE_START, 100000)) {
++		printf("SWEET CSF: group %u START not acked (csg ack %#x)\n", g->slot, sh_rd(g->csg_out + CSG_OUT_ACK));
++	}
++	return g;
++}
++
++/*
++ * Polled form of panthor's CSG interrupt path (panthor_job_irq_handler -> panthor_sched_report_fw_events ->
++ * sched_process_csg_irq_locked): clear the CSG bits of JOB_INT, set cs_irq_ack = cs_irq_req, acknowledge the CSG events
++ * SYNC_UPDATE / IDLE / PROGRESS_TIMER (panthor_fw_update_reqs: req takes ack's value in those bits) and ring the CSG doorbell.
++ * CS FAULT/FATAL are left unacknowledged so csf_wait still sees them.
++ * Observed (runs csf14..csf16, 2026-11-21): without it a job after an idle period stopped at its FLUSH_CACHE2 (CSG ack showed
++ * SYNC_UPDATE/IDLE pending, JOB_RAW CSG bit set) until another doorbell.
++ * Global bit 31 (JOB_INT_GLOBAL_IF, panthor_fw_regs.h): cleared, and the GLB_IDLE event acknowledged the way panthor does
++ * (panthor_sched.c sched_process_global_irq_locked / sched_process_idle_event_locked: req takes ack's GLB_IDLE bit; no doorbell).
++ * Until 2026-11-26 0425 left both alone: the idle event stayed pending forever and the raw bit stayed set (stuck dumps
++ * JOB_RAW=0x80000001). Caller holds csf.lock (csf_wait, csf_svc_thread).
++ */
++static void
++csf_service_csgs(void)
++{
++	uint32_t raw = rr(G_JOB_RAW) & (0xFFu | JOB_INT_GLOBAL);
++
++	if (raw == 0) {
++		return;
++	}
++	(void)csf_w32(G_JOB_CLEAR, raw);
++	if (raw & JOB_INT_GLOBAL) {
++		uint32_t req = sh_rd(csf.in + GLB_IN_REQ), ack = sh_rd(csf.out + GLB_OUT_ACK);
++
++		if ((req ^ ack) & GLB_IDLE) {
++			sh_wr(csf.in + GLB_IN_REQ, (req & ~GLB_IDLE) | (ack & GLB_IDLE));
++			csf_glb_idle_acks++;
++		}
++	}
++	for (unsigned i = 0; i < CORE_GROUPS; i++) {
++		struct csf_group *g = &csf_groups[i];
++		uint32_t req, ack;
++
++		if (!g->used || !(raw & (1u << g->slot))) {
++			continue;
++		}
++		sh_wr(g->csg_in + CSG_IN_CS_IRQ_ACK, sh_rd(g->csg_out + CSG_OUT_CS_IRQ_REQ));
++		req = sh_rd(g->csg_in + CSG_IN_REQ);
++		ack = sh_rd(g->csg_out + CSG_OUT_ACK);
++		sh_wr(g->csg_in + CSG_IN_REQ, (req & ~CSG_EVT_MASK) | (ack & CSG_EVT_MASK));
++		__builtin_arm_dmb(0x3);
++		csf_ring_csg(g->slot);
++		csf_csg_events++;
++	}
++}
++
++/* queue one job that CALLs [stream_va, +bytes) in the group's VM; returns its seqno (0 = refused) */
++static uint64_t
++csf_submit(struct csf_group *g, uint64_t stream_va, uint32_t bytes)
++{
++	vm_offset_t blk = csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE;
++	uint64_t w[CS_JOB_WORDS], extract = sh_rd64(blk + G_IO_OUT);
++	uint32_t pos;
++
++	if (g->insert + CS_JOB_WORDS * 8 - extract > CORE_RING_BYTES) {
++		return 0;	/* ring full */
++	}
++	cs_job(w, csf.regs, stream_va, bytes, CORE_KVA + (uint64_t)g->slot * 0x10000 + 0x1000, 0, csf.sbs);
++	pos = (uint32_t)(g->insert & (CORE_RING_BYTES - 1));
++	for (unsigned i = 0; i < CS_JOB_WORDS; i++) {
++		sh_wr64(blk + G_RING + pos + 8 * i, w[i]);
++	}
++	g->insert += CS_JOB_WORDS * 8;
++	__builtin_arm_dmb(0x3);
++	sh_wr64(blk + G_IO_IN, g->insert);
++	__builtin_arm_dmb(0x3);
++	(void)csf_w32(G_DOORBELL0 + (g->slot + 1u) * 0x10000u, 1);
++	/*
++	 * Also the kernel-doorbell path of kbase (kbase_csf_ring_cs_kernel_doorbell: toggle the CS bit of CSG_DB_REQ against
++	 * CSG_DB_ACK, then ring the CSG doorbell through GLB_DB_REQ + doorbell 0), the same sequence csf_group_create uses to
++	 * start the queue. Observed (run csf14, 2026-11-21): after the group had gone idle (CSG ack IDLE/SYNC_UPDATE set) the
++	 * queue doorbell alone left job 2 unfetched (extract stayed at the end of job 1, CS unblocked, cmd_ptr 0) until one more
++	 * ring 2 s later; the CSG doorbell wakes an idle group.
++	 */
++	{
++		uint32_t r = sh_rd(g->csg_in + CSG_IN_DOORBELL_REQ);
++
++		sh_wr(g->csg_in + CSG_IN_DOORBELL_REQ, (r & ~1u) | (~sh_rd(g->csg_out + CSG_OUT_DOORBELL_ACK) & 1u));
++		__builtin_arm_dmb(0x3);
++		csf_ring_csg(g->slot);
++	}
++	return ++g->submitted;
++}
++
++/*
++ * Read-only status of a group whose job did not finish (offsets: Linux panthor_fw.h struct panthor_fw_cs_output_iface /
++ * panthor_fw_csg_output_iface: status_cmd_ptr 0x40, status_wait 0x48, status_req_resource 0x4C, status_wait_sync_ptr 0x50,
++ * status_wait_sync_value 0x58, status_scoreboards 0x5C, status_blocked_reason 0x60, status_wait_sync_value_hi 0x64;
++ * CSG status_endpoint_current 0x10, status_endpoint_req 0x14, status_state 0x18, resource_dep 0x1C), then one more ring of the
++ * queue doorbell (the same write as csf_submit, under csf.lock) and 200 ms of polling, to tell a missed doorbell from a stuck stream.
++ * Not read-only: dump + one re-ring (review 1, L5).
++ */
++#define CS_OUT_REQ_RESOURCE	0x4Cu
++#define CS_OUT_SYNC_PTR		0x50u
++#define CS_OUT_SYNC_VALUE	0x58u
++#define CS_OUT_SYNC_VALUE_HI	0x64u
++#define CSG_OUT_EP_CURRENT	0x10u
++#define CSG_OUT_EP_REQ		0x14u
++#define CSG_OUT_RESOURCE_DEP	0x1Cu
++static void
++csf_dump_stuck(struct csf_group *g, vm_offset_t sync)
++{
++	vm_offset_t blk = csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE;
++	uint32_t pos = (uint32_t)(sh_rd64(blk + G_IO_OUT) & (CORE_RING_BYTES - 1));
++
++	printf("SWEET CSF: stuck group %u CS: cmd_ptr %#llx wait %#x req_resource %#x sync_ptr %#llx sync_value %#x:%#x scoreboards %#x blocked %u "
++	    "req %#x ack %#x fault %#x fatal %#x\n", g->slot, sh_rd64(g->cs_out + CS_OUT_CMD_PTR), sh_rd(g->cs_out + CS_OUT_WAIT),
++	    sh_rd(g->cs_out + CS_OUT_REQ_RESOURCE), sh_rd64(g->cs_out + CS_OUT_SYNC_PTR), sh_rd(g->cs_out + CS_OUT_SYNC_VALUE_HI),
++	    sh_rd(g->cs_out + CS_OUT_SYNC_VALUE), sh_rd(g->cs_out + CS_OUT_SCOREBOARDS), sh_rd(g->cs_out + CS_OUT_BLOCKED),
++	    sh_rd(g->cs_in + CS_IN_REQ), sh_rd(g->cs_out + CS_OUT_ACK), sh_rd(g->cs_out + CS_OUT_FAULT), sh_rd(g->cs_out + CS_OUT_FATAL));
++	printf("SWEET CSF: stuck group %u CSG: req %#x ack %#x state %#x ep_current %#x ep_req %#x resource_dep %#x; GLB db req %#x ack %#x\n", g->slot,
++	    sh_rd(g->csg_in + CSG_IN_REQ), sh_rd(g->csg_out + CSG_OUT_ACK), sh_rd(g->csg_out + CSG_OUT_STATUS_STATE), sh_rd(g->csg_out + CSG_OUT_EP_CURRENT),
++	    sh_rd(g->csg_out + CSG_OUT_EP_REQ), sh_rd(g->csg_out + CSG_OUT_RESOURCE_DEP), sh_rd(csf.in + GLB_IN_DOORBELL_REQ), sh_rd(csf.out + GLB_OUT_DOORBELL_ACK));
++	printf("SWEET CSF: stuck group %u ring@%#x: %#llx %#llx %#llx %#llx %#llx %#llx\n", g->slot, pos,
++	    sh_rd64(blk + G_RING + pos), sh_rd64(blk + G_RING + ((pos + 8) & (CORE_RING_BYTES - 1))), sh_rd64(blk + G_RING + ((pos + 16) & (CORE_RING_BYTES - 1))),
++	    sh_rd64(blk + G_RING + ((pos + 24) & (CORE_RING_BYTES - 1))), sh_rd64(blk + G_RING + ((pos + 32) & (CORE_RING_BYTES - 1))),
++	    sh_rd64(blk + G_RING + ((pos + 40) & (CORE_RING_BYTES - 1))));
++	csf_state("stuck");
++	printf("SWEET CSF: stuck GPU_IRQ_MASK %#x JOB_IRQ_MASK %#x MMU_IRQ_MASK %#x kicks %u\n", rr(0x028u), rr(0x1008u), rr(0x2008u), csf_kicks);
++	lck_mtx_lock(csf.lock);
++	(void)csf_w32(G_DOORBELL0 + (g->slot + 1u) * 0x10000u, 1);
++	lck_mtx_unlock(csf.lock);
++	for (int i = 0; i < 20; i++) {
++		delay(10000);
++	}
++	printf("SWEET CSF: stuck group %u after one more doorbell + 200 ms: sync %llu extract %#llx cmd_ptr %#llx blocked %u (CSG events serviced so far %u, kicks %u)\n",
++	    g->slot, sh_rd64(sync), sh_rd64(blk + G_IO_OUT), sh_rd64(g->cs_out + CS_OUT_CMD_PTR), sh_rd(g->cs_out + CS_OUT_BLOCKED), csf_csg_events, csf_kicks);
++}
++
++/*
++ * 0 = the queue's sync object reached seqno; -1 = CS fault/fatal (printed) or timeout. Called WITHOUT csf.lock: the poll loop must
++ * not block the ping thread or other clients for up to 10 s, so every hardware write in it (CSG event servicing, which does a
++ * read-modify-write of GLB_IN_DOORBELL_REQ in csf_ring_csg, and the kick) and the shared stall timer run under csf.lock per
++ * iteration (review 1, S1: unlocked, that RMW raced csf_submit / the ping thread and could drop a CSG doorbell). The caller holds
++ * a waiter reference (g->waiters) so the group cannot be destroyed or reused under the loop (review 1, M1).
++ */
++static int
++csf_wait(struct csf_group *g, uint64_t seqno, uint64_t us)
++{
++	vm_offset_t sync = csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE + G_SYNC;
++	uint64_t now, end;
++
++	vm_offset_t io_out = csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE + G_IO_OUT;
++	uint64_t last_extract = sh_rd64(io_out), kick_ns;
++	unsigned loops = 0, ex_changes = 0;
++
++	nanoseconds_to_absolutetime(20 * NSEC_PER_MSEC, &kick_ns);
++	lck_mtx_lock(csf.lock);
++	if (g->kick_since == 0 || sh_rd64(sync) != g->kick_sync) {
++		g->kick_sync = sh_rd64(sync);
++		g->kick_since = mach_absolute_time();
++	}
++	lck_mtx_unlock(csf.lock);
++
++	clock_interval_to_deadline((uint32_t)us, NSEC_PER_USEC, &end);
++	for (;;) {
++		uint64_t ex;
++
++		if (sh_rd64(sync) >= seqno) {
++			return 0;
++		}
++		lck_mtx_lock(csf.lock);
++		csf_service_csgs();
++		/*
++		 * Kick: the awaited sync object has not moved for 20 ms -> ring
++		 * the queue doorbell again (the csf_submit write). Observed (runs csf14..csf17, 2026-11-21): a job parked at its
++		 * FLUSH_CACHE2 with GLB doorbell req != ack (the MCU had not taken the CSG doorbell) finished within 200 ms of one
++		 * more queue doorbell every time. Root cause open ([guess] the MCU waits for a wake-up the host never provides).
++		 */
++		loops++;
++		ex = sh_rd64(io_out);
++		if (ex != last_extract) {
++			last_extract = ex;
++			ex_changes++;
++		}
++		/* progress = the queue's sync object moved (csf14..csf21: the extract test never fired, kicks 0; see ex_changes) */
++		if (sh_rd64(sync) != g->kick_sync) {
++			g->kick_sync = sh_rd64(sync);
++			g->kick_since = mach_absolute_time();
++		} else if (g->submitted > g->kick_sync && mach_absolute_time() - g->kick_since >= kick_ns) {
++			(void)csf_w32(G_DOORBELL0 + (g->slot + 1u) * 0x10000u, 1);
++			if (++csf_kicks <= 4 || (csf_kicks & 255) == 0) {
++				uint64_t fl_ns = 0;
++
++				if (csf_host_flush_at) {
++					absolutetime_to_nanoseconds(mach_absolute_time() - csf_host_flush_at, &fl_ns);
++				}
++				/*
++				 * d3 diagnostics for the FLUSH_CACHE2 stall. GLB evts = (req ^ ack) & GLB_EVT_MASK GENMASK(26, 20): panthor acks
++				 * GLB_IDLE BIT(26) (panthor_sched.c sched_process_idle_event_locked), 0425 never does. GPU_RAW bit 17 =
++				 * CLEAN_CACHES_COMPLETED: csf_gpu_flush clears it after every host flush (a live vmBind), which may race a
++				 * flush the MCU runs for the CS [guess].
++				 */
++				printf("SWEET CSF: kick %u group %u seq %llu: extract %#llx insert %#llx stalled 20 ms, GLB db req %#x ack %#x; GLB req %#x ack %#x "
++				    "evts %#x; GPU_RAW %#x JOB_RAW %#x; host flushes %u, last %llu us ago\n", csf_kicks, g->slot, seqno, ex, g->insert,
++				    sh_rd(csf.in + GLB_IN_DOORBELL_REQ), sh_rd(csf.out + GLB_OUT_DOORBELL_ACK), sh_rd(csf.in + GLB_IN_REQ),
++				    sh_rd(csf.out + GLB_OUT_ACK), (sh_rd(csf.in + GLB_IN_REQ) ^ sh_rd(csf.out + GLB_OUT_ACK)) & 0x07F00000u, rr(G_RAWSTAT),
++				    rr(G_JOB_RAW), csf_host_flushes, fl_ns / 1000);
++			}
++			g->kick_since = mach_absolute_time();
++		}
++		lck_mtx_unlock(csf.lock);
++		if ((sh_rd(g->cs_in + CS_IN_REQ) ^ sh_rd(g->cs_out + CS_OUT_ACK)) & (CS_FAULT_BIT | CS_FATAL_BIT)) {
++			printf("SWEET CSF: group %u CS fault %#x fatal %#x fault_info %#llx fatal_info %#llx cmd_ptr %#llx AS%u fstat %#x faddr %#x\n", g->slot,
++			    sh_rd(g->cs_out + CS_OUT_FAULT), sh_rd(g->cs_out + CS_OUT_FATAL), sh_rd64(g->cs_out + CS_OUT_FAULT_INFO), sh_rd64(g->cs_out + CS_OUT_FATAL_INFO),
++			    sh_rd64(g->cs_out + CS_OUT_CMD_PTR), g->vm->as, rr(AS_FSTATR(g->vm->as)), rr(AS_FADDR(g->vm->as)));
++			return -1;
++		}
++		clock_get_uptime(&now);
++		if (now > end) {
++			if (us < 1000000) {
++				return -1;	/* a poll (Mesa checks fences with 0 / short timeouts, observed csf22: loops 1) */
++			}
++			printf("SWEET CSF: group %u wait for %llu timed out at %llu (extract %#llx insert %#llx blocked %u; loops %u extract changes %u kicks %u)\n",
++			    g->slot, seqno, sh_rd64(sync), sh_rd64(csf.sc + CORE_OFF + g->slot * CORE_GRP_STRIDE + G_IO_OUT), g->insert,
++			    sh_rd(g->cs_out + CS_OUT_BLOCKED), loops, ex_changes, csf_kicks);
++			if (us >= 1000000) {	/* the full dump (and its 200 ms re-ring) only for real waits, not for polls */
++				csf_dump_stuck(g, sync);
++			}
++			return -1;
++		}
++		delay(1000);
++	}
++}
++
++/* waiter references (review 1, M1); 0 = held. csf.lock NOT held by the caller. */
++static int
++csf_group_hold(struct csf_group *g)
++{
++	int rc = EINVAL;
++
++	lck_mtx_lock(csf.lock);
++	if (g->used) {
++		g->waiters++;
++		rc = 0;
++	}
++	lck_mtx_unlock(csf.lock);
++	return rc;
++}
++
++static void
++csf_group_release(struct csf_group *g)
++{
++	lck_mtx_lock(csf.lock);
++	if (g->waiters != 0) {
++		g->waiters--;
++	}
++	lck_mtx_unlock(csf.lock);
++}
++
++/*
++ * Called with csf.lock held. Waits (dropping the lock) until no thread is inside csf_wait on g; a wait is capped at 10 s
++ * (sweet_csf_wait) plus the 200 ms stuck dump, so 12 s bounds it. 0 = no waiters left, -1 = still waited on (the group stays live, printed).
++ */
++static int
++csf_group_quiesce(struct csf_group *g)
++{
++	for (unsigned ms = 0; g->waiters != 0 && ms < 12000u; ms++) {
++		lck_mtx_unlock(csf.lock);
++		delay(1000);
++		lck_mtx_lock(csf.lock);
++	}
++	if (g->waiters != 0) {
++		printf("SWEET CSF: group %u still has %u waiters after 12 s, not destroyed\n", g->slot, g->waiters);
++		return -1;
++	}
++	return 0;
++}
++
++static void
++csf_group_destroy(struct csf_group *g)
++{
++	uint32_t req = sh_rd(g->csg_in + CSG_IN_REQ);
++
++	sh_wr(g->csg_in + CSG_IN_REQ, (req & ~CSG_STATE_MASK) | CSG_STATE_TERMINATE);
++	csf_ring_csg(g->slot);
++	if (!wait_for(0, g->csg_out + CSG_OUT_ACK, CSG_STATE_MASK, CSG_STATE_TERMINATE, 100000)) {
++		printf("SWEET CSF: group %u TERMINATE not acked\n", g->slot);
++	}
++	req = sh_rd(g->cs_in + CS_IN_REQ);
++	sh_wr(g->cs_in + CS_IN_REQ, req & ~CS_STATE_MASK);
++	(void)csf_vm_map(g->vm, CORE_KVA + (uint64_t)g->slot * 0x10000, 0, 0x2000, 0);
++	g->vm->groups--;
++	g->used = 0;
++}
++
++/* sweetcsf=3: the core API end to end; 0 = all three jobs stored their values */
++static int
++csf_core_selftest(void)
++{
++	vm_offset_t t = csf.sc + CORE_OFF + CORE_TEST_OFF;
++	uint64_t tpa = csf.sc_pa + CORE_OFF + CORE_TEST_OFF, w[CS_STREAM_WORDS], sq;
++	struct csf_vm *vm;
++	struct csf_group *g;
++	int rc = 0;
++	const uint32_t vals[3] = { CS_MAGIC, CS_MAGIC + 1, CS_MAGIC + 2 };
++	const uint64_t vas[3] = { 0x100000, 0x100000, 0x300000 };
++
++	bzero((void *)t, 3 * FW_PG);
++	flush_dcache64((addr64_t)tpa, 3 * FW_PG, TRUE);
++	lck_mtx_lock(csf.lock);
++	vm = csf_vm_create();
++	if (vm == NULL || csf_vm_map(vm, 0x100000, tpa, FW_PG, FW_S_RD | FW_S_WR) || csf_vm_map(vm, 0x200000, tpa + FW_PG, FW_PG, FW_S_RD)) {
++		lck_mtx_unlock(csf.lock);
++		printf("SWEET CSF: core self-test: VM setup failed\n");
++		return -1;
++	}
++	g = csf_group_create(vm);
++	lck_mtx_unlock(csf.lock);
++	if (g == NULL) {
++		printf("SWEET CSF: core self-test: group create failed\n");
++		return -1;
++	}
++	for (unsigned k = 0; k < 3 && rc == 0; k++) {
++		if (k == 2) {	/* a page mapped while the group is live: LOCK / flush / UNLOCK path */
++			lck_mtx_lock(csf.lock);
++			rc = csf_vm_map(vm, 0x300000, tpa + 2 * FW_PG, FW_PG, FW_S_RD | FW_S_WR);
++			lck_mtx_unlock(csf.lock);
++			if (rc) {
++				printf("SWEET CSF: core self-test: live map failed\n");
++				break;
++			}
++		}
++		cs_store_stream(w, vas[k], vals[k]);
++		for (unsigned i = 0; i < CS_STREAM_WORDS; i++) {
++			sh_wr64(t + FW_PG + 8 * i, w[i]);
++		}
++		lck_mtx_lock(csf.lock);
++		sq = csf_submit(g, 0x200000, CS_STREAM_WORDS * 8);
++		lck_mtx_unlock(csf.lock);
++		rc = (sq == 0 || csf_group_hold(g) != 0) ? -1 : 0;
++		if (rc == 0) {
++			rc = csf_wait(g, sq, 1000000) != 0 ? -1 : 0;
++			csf_group_release(g);
++		}
++		printf("SWEET CSF: core self-test job %u seqno %llu: %s, value %#x (want %#x)\n", k + 1, sq, rc ? "FAILED" : "done",
++		    sh_rd(t + (k == 2 ? 2 * FW_PG : 0)), vals[k]);
++		if (rc == 0 && sh_rd(t + (k == 2 ? 2 * FW_PG : 0)) != vals[k]) {
++			rc = -1;
++		}
++	}
++	lck_mtx_lock(csf.lock);
++	csf_group_destroy(g);
++	csf_vm_destroy(vm);
++	lck_mtx_unlock(csf.lock);
++	printf("SWEET CSF: core self-test SUMMARY %s (MMU_RAW %#x, GPU_RAW %#x)\n", rc ? "FAILED" : "3 jobs stored", rr(G_MMU_RAW), rr(G_RAWSTAT));
++	return rc;
++}
++
++/* ---------------- exported API (sweet_mali_csf.h) ---------------- */
++int
++sweet_csf_ready(void)
++{
++	return csf.core && csf.lock != NULL && csf.in != 0;
++}
++
++int
++sweet_csf_query(struct sweet_csf_info *o)
++{
++	if (!sweet_csf_ready()) {
++		return ENXIO;
++	}
++	bzero(o, sizeof(*o));
++	o->gpu_id = rr(G_ID);
++	o->l2_features = rr(0x004);
++	o->core_features = rr(0x008);
++	o->tiler_features = rr(0x00C);
++	o->mem_features = rr(0x010);
++	o->mmu_features = rr(0x014);
++	o->as_present = rr(0x018);
++	o->csf_id = rr(0x01C);
++	o->gpu_features = rr(0x060);
++	o->thread_max_threads = rr(0x0A0);
++	o->thread_max_workgroup = rr(0x0A4);
++	o->thread_max_barrier = rr(0x0A8);
++	o->thread_features = rr(0x0AC);
++	for (unsigned i = 0; i < 4; i++) {
++		o->texture_features[i] = rr(0x0B0 + 4 * i);
++	}
++	o->shader_present = (uint64_t)rr(0x100) | ((uint64_t)rr(0x104) << 32);
++	o->tiler_present = (uint64_t)rr(0x110) | ((uint64_t)rr(0x114) << 32);
++	o->l2_present = (uint64_t)rr(0x120) | ((uint64_t)rr(0x124) << 32);
++	o->coherency_features = rr(0x300);
++	lck_mtx_lock(csf.lock);
++	o->iface_version = sh_rd(csf.sh + GLB_CTL_VERSION);
++	o->group_num = sh_rd(csf.sh + GLB_CTL_GROUP_NUM);
++	o->cs_per_group = sh_rd(csf.sh + 0x1000 + CSG_CTL_STREAM_NUM);
++	o->cs_features = sh_rd(csf.sh + 0x1000 + 0x40 + CS_CTL_FEATURES);
++	lck_mtx_unlock(csf.lock);
++	o->cs_regs = csf.regs;
++	o->cs_scoreboards = csf.sbs;
++	o->timestamp_freq = gPEClockFrequencyInfo.timebase_frequency_hz;
++	return 0;
++}
++
++int
++sweet_csf_vm_create(void **out)
++{
++	struct csf_vm *vm;
++
++	if (!sweet_csf_ready()) {
++		return ENXIO;
++	}
++	lck_mtx_lock(csf.lock);
++	vm = csf_vm_create();
++	lck_mtx_unlock(csf.lock);
++	*out = vm;
++	return vm ? 0 : EBUSY;
++}
++
++void
++sweet_csf_vm_destroy(void *p)
++{
++	struct csf_vm *vm = p;
++
++	if (vm == NULL || vm < csf_vms || vm >= csf_vms + CORE_VMS || !vm->used || vm->groups) {
++		return;
++	}
++	lck_mtx_lock(csf.lock);
++	csf_vm_destroy(vm);
++	lck_mtx_unlock(csf.lock);
++}
++
++int
++sweet_csf_vm_map(void *p, uint64_t va, const uint64_t *pa4k, uint32_t n4k, uint32_t flags)
++{
++	struct csf_vm *vm = p;
++	uint32_t f = ((flags & SWEET_CSF_MAP_RD) ? FW_S_RD : 0) | ((flags & SWEET_CSF_MAP_WR) ? FW_S_WR : 0) | ((flags & SWEET_CSF_MAP_EX) ? FW_S_EX : 0);
++	int rc;
++
++	if (vm == NULL || vm < csf_vms || vm >= csf_vms + CORE_VMS || !vm->used || n4k == 0 || (va & 0xFFF) ||
++	    va + (uint64_t)n4k * FW_PG > SWEET_CSF_VA_LIMIT || va + (uint64_t)n4k * FW_PG < va || (pa4k != NULL && f == 0)) {
++		return EINVAL;
++	}
++	lck_mtx_lock(csf.lock);
++	rc = csf_vm_update(vm, va, 0, pa4k, (uint64_t)n4k * FW_PG, pa4k ? f : 0);
++	lck_mtx_unlock(csf.lock);
++	return rc ? EIO : 0;
++}
++
++int
++sweet_csf_group_create(void *p, void **out)
++{
++	struct csf_vm *vm = p;
++	struct csf_group *g;
++
++	if (vm == NULL || vm < csf_vms || vm >= csf_vms + CORE_VMS || !vm->used) {
++		return EINVAL;
++	}
++	lck_mtx_lock(csf.lock);
++	g = csf_group_create(vm);
++	lck_mtx_unlock(csf.lock);
++	*out = g;
++	return g ? 0 : EBUSY;
++}
++
++void
++sweet_csf_group_destroy(void *p)
++{
++	struct csf_group *g = p;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS) {
++		return;
++	}
++	lck_mtx_lock(csf.lock);
++	if (g->used && csf_group_quiesce(g) == 0 && g->used) {
++		csf_group_destroy(g);
++	}
++	lck_mtx_unlock(csf.lock);
++}
++
++int
++sweet_csf_submit(void *p, uint64_t stream_va, uint32_t bytes, uint64_t *seqno)
++{
++	struct csf_group *g = p;
++	uint64_t s;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS || !g->used || bytes == 0 || (bytes & 7) || (stream_va & 7) ||
++	    stream_va + bytes > SWEET_CSF_VA_LIMIT) {
++		return EINVAL;
++	}
++	lck_mtx_lock(csf.lock);
++	s = csf_submit(g, stream_va, bytes);
++	lck_mtx_unlock(csf.lock);
++	*seqno = s;
++	return s ? 0 : EBUSY;
++}
++
++int
++sweet_csf_group_hold(void *p)
++{
++	struct csf_group *g = p;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS) {
++		return EINVAL;
++	}
++	return csf_group_hold(g);
++}
++
++void
++sweet_csf_group_release(void *p)
++{
++	struct csf_group *g = p;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS) {
++		return;
++	}
++	csf_group_release(g);
++}
++
++int
++sweet_csf_wait(void *p, uint64_t seqno, uint64_t us)
++{
++	struct csf_group *g = p;
++	int rc;
++
++	if (g == NULL || g < csf_groups || g >= csf_groups + CORE_GROUPS || seqno == 0) {
++		return EINVAL;
++	}
++	if (us > 10ull * 1000 * 1000) {
++		us = 10ull * 1000 * 1000;
++	}
++	if (csf_group_hold(g) != 0) {
++		return EINVAL;
++	}
++	rc = seqno > g->submitted ? EINVAL : (csf_wait(g, seqno, us) ? EIO : 0);
++	csf_group_release(g);
++	return rc;
++}
++
++/* sweetcsf=2: the stage-(d0) self-test (shim/gpufw.c cs_test, same order and values); 0 = the GPU stored CS_MAGIC and the group terminated */
++/*
++ * Polled stand-in for panthor's JOB IRQ (panthor_fw.c: the "job" interrupt -> panthor_sched_report_fw_events): service CSG and
++ * global events every 1 ms while any group exists, not only while a client sits in csf_wait. Until 2026-11-26 events were
++ * serviced only inside csf_wait, so an event raised between Mesa's fence polls waited for the next poll [guess: that delay is
++ * one candidate for the FLUSH_CACHE2 stall, the other the unacknowledged GLB_IDLE].
++ */
++static void
++csf_svc_thread(void *arg, wait_result_t wr)
++{
++	(void)arg;
++	(void)wr;
++	for (;;) {
++		int any = 0;
++
++		delay(1000);
++		lck_mtx_lock(csf.lock);
++		for (unsigned i = 0; i < CORE_GROUPS; i++) {
++			any |= csf_groups[i].used;
++		}
++		if (any) {
++			csf_service_csgs();
++		}
++		lck_mtx_unlock(csf.lock);
++	}
++}
++
++static void
++csf_ring_csg0(void)
++{
++	uint32_t r = sh_rd(csf.in + GLB_IN_DOORBELL_REQ);
++
++	sh_wr(csf.in + GLB_IN_DOORBELL_REQ, (r & ~1u) | (~sh_rd(csf.out + GLB_OUT_DOORBELL_ACK) & 1u));
++	__builtin_arm_dmb(0x3);	/* dmb osh (kbase csf.c:813) */
++	(void)csf_w32(G_DOORBELL0, 1);
++}
++
++static int
++csf_cs_selftest(vm_offset_t sh, uint32_t sh0, uint32_t sh1)
++{
++	vm_offset_t csg_ctl = sh + 0x1000, cs_ctl = csg_ctl + 0x40, csv = csf.sc + FW_SCRATCH_BYTES;
++	vm_offset_t csg_in, csg_out, cs_in, cs_out, io_in = csv + CS_IO_IN, io_out = csv + CS_IO_OUT, target = csv + CS_TARGET;
++	uint64_t as1 = csf.sc_pa + FW_SCRATCH_BYTES + CS_AS1_L0;
++	uint32_t susp = sh_rd(csg_ctl + CSG_CTL_SUSPEND), protm = sh_rd(csg_ctl + CSG_CTL_PROTM), feat = sh_rd(cs_ctl + CS_CTL_FEATURES);
++	uint32_t shp = rr(G_SH_PRESENT), req, ack, rc = 1;
++	const char *res = "timeout", *st;
++
++	if (!fw_iface_ok(sh_rd(csg_ctl + CSG_CTL_INPUT_VA), CSG_IN_BYTES, sh0, sh1) || !fw_iface_ok(sh_rd(csg_ctl + CSG_CTL_OUTPUT_VA), CSG_OUT_BYTES, sh0, sh1) ||
++	    !fw_iface_ok(sh_rd(cs_ctl + CS_CTL_INPUT_VA), CS_IN_BYTES, sh0, sh1) || !fw_iface_ok(sh_rd(cs_ctl + CS_CTL_OUTPUT_VA), CS_OUT_BYTES, sh0, sh1) ||
++	    susp > CS_SUSP_MAX || (feat & 0xFFu) + 1u < 8u) {
++		printf("SWEET CSF: cs self-test refused (interface/suspend/register count)\n");
++		return 1;
++	}
++	csg_in = sh + (sh_rd(csg_ctl + CSG_CTL_INPUT_VA) - sh0);
++	csg_out = sh + (sh_rd(csg_ctl + CSG_CTL_OUTPUT_VA) - sh0);
++	cs_in = sh + (sh_rd(cs_ctl + CS_CTL_INPUT_VA) - sh0);
++	cs_out = sh + (sh_rd(cs_ctl + CS_CTL_OUTPUT_VA) - sh0);
++	if (csf_w32(B_TC_LO, FW_TRANSCFG_ON) || csf_w32(B_TC_HI, 0) || csf_w32(B_TT_LO, (uint32_t)as1) || csf_w32(B_TT_HI, (uint32_t)(as1 >> 32)) ||
++	    csf_w32(B_MA_LO, FW_MEMATTR_LO) || csf_w32(B_MA_HI, FW_MEMATTR_HI) || csf_w32(B_CMD, AS_CMD_UPDATE) || !wait_for(B_STATUS, 0, 1, 0, 1000000)) {
++		printf("SWEET CSF: cs self-test: AS1 setup failed\n");
++		goto as1_off;
++	}
++	sh_wr(io_in, CS_PROG_WORDS * 8);
++	sh_wr(cs_in + CS_IN_CONFIG, 1u | (1u << 8));
++	sh_wr(cs_in + CS_IN_ACK_IRQ_MASK, 0xFFFFFFFFu);
++	sh_wr(cs_in + CS_IN_RING_BASE, CS_VA_RING);
++	sh_wr(cs_in + CS_IN_RING_BASE + 4, 0);
++	sh_wr(cs_in + CS_IN_RING_SIZE, CS_RING_BYTES);
++	sh_wr(cs_in + CS_IN_RING_INPUT, CS_MCU_IO);
++	sh_wr(cs_in + CS_IN_RING_INPUT + 4, 0);
++	sh_wr(cs_in + CS_IN_RING_OUTPUT, CS_MCU_IO + 0x1000u);
++	sh_wr(cs_in + CS_IN_RING_OUTPUT + 4, 0);
++	req = sh_rd(cs_in + CS_IN_REQ);
++	sh_wr(cs_in + CS_IN_REQ, (req & ~(CS_STATE_MASK | CS_IDLE_SYNC_WAIT | CS_IDLE_EMPTY)) | CS_STATE_START | CS_IDLE_SYNC_WAIT | CS_IDLE_EMPTY);
++	sh_wr(csg_in + CSG_IN_ALLOW_COMPUTE, shp);
++	sh_wr(csg_in + CSG_IN_ALLOW_COMPUTE + 4, 0);
++	sh_wr(csg_in + CSG_IN_ALLOW_FRAGMENT, shp);
++	sh_wr(csg_in + CSG_IN_ALLOW_FRAGMENT + 4, 0);
++	sh_wr(csg_in + CSG_IN_ALLOW_OTHER, 1u);
++	sh_wr(csg_in + CSG_IN_ENDPOINT_REQ, cs_ep_req((unsigned)__builtin_popcount(shp)));
++	sh_wr(csg_in + CSG_IN_SUSPEND_BUF, CS_MCU_SUSP);
++	sh_wr(csg_in + CSG_IN_SUSPEND_BUF + 4, 0);
++	sh_wr(csg_in + CSG_IN_PROTM_BUF, (protm != 0 && protm <= CS_PROTM_MAX) ? CS_MCU_PROTM : 0u);
++	sh_wr(csg_in + CSG_IN_PROTM_BUF + 4, 0);
++	sh_wr(csg_in + CSG_IN_CONFIG, 1u);
++	sh_wr(csg_in + CSG_IN_ACK_IRQ_MASK, 0xFFFFFFFFu);
++	req = sh_rd(csg_in + CSG_IN_DOORBELL_REQ);
++	sh_wr(csg_in + CSG_IN_DOORBELL_REQ, (req & ~1u) | (~sh_rd(csg_out + CSG_OUT_DOORBELL_ACK) & 1u));
++	req = sh_rd(csg_in + CSG_IN_REQ);
++	ack = sh_rd(csg_out + CSG_OUT_ACK);
++	req = (req & ~(CSG_STATE_MASK | CSG_EP_CONFIG)) | CSG_STATE_START | (~ack & CSG_EP_CONFIG);
++	sh_wr(csg_in + CSG_IN_REQ, req);
++	csf_ring_csg0();
++	st = wait_for(0, csg_out + CSG_OUT_ACK, CSG_STATE_MASK | CSG_EP_CONFIG, req & (CSG_STATE_MASK | CSG_EP_CONFIG), 1000000) ? "START acked" :
++	    (wait_for(0, csg_out + CSG_OUT_ACK, CSG_STATE_MASK, CSG_STATE_START, 100000) ? "state START acked (EP_CONFIG not)" : "START NOT acked");
++	if (wait_for(0, target, 0xFFFFFFFFu, CS_MAGIC, 1000000)) {
++		res = "stored";
++		rc = 0;
++	} else if ((sh_rd(cs_in + CS_IN_REQ) ^ sh_rd(cs_out + CS_OUT_ACK)) & (CS_FAULT_BIT | CS_FATAL_BIT)) {
++		res = "cs-fault";
++	}
++	(void)wait_for(0, io_out, 0xFFFFFFFFu, CS_PROG_WORDS * 8, 100000);
++	printf("SWEET CSF: cs self-test CSG0 %s; csg ack %#x, cs ack %#x, target %#x, extract %#x, blocked %u, fault %#x, fatal %#x, fault_info %#x, AS1 fstat %#x, MMU_RAW %#x\n",
++	    st, sh_rd(csg_out + CSG_OUT_ACK), sh_rd(cs_out + CS_OUT_ACK), sh_rd(target), sh_rd(io_out), sh_rd(cs_out + CS_OUT_BLOCKED), sh_rd(cs_out + CS_OUT_FAULT),
++	    sh_rd(cs_out + CS_OUT_FATAL), sh_rd(cs_out + CS_OUT_FAULT_INFO), rr(B_FSTAT), rr(G_MMU_RAW));
++	req = sh_rd(csg_in + CSG_IN_REQ);
++	sh_wr(csg_in + CSG_IN_REQ, (req & ~CSG_STATE_MASK) | CSG_STATE_TERMINATE);
++	csf_ring_csg0();
++	if (!wait_for(0, csg_out + CSG_OUT_ACK, CSG_STATE_MASK, CSG_STATE_TERMINATE, 1000000)) {
++		printf("SWEET CSF: cs self-test: CSG0 TERMINATE NOT acked\n");
++		rc = 1;
++	}
++	req = sh_rd(cs_in + CS_IN_REQ);
++	sh_wr(cs_in + CS_IN_REQ, req & ~CS_STATE_MASK);
++	printf("SWEET CSF: cs self-test SUMMARY result=%s\n", res);
++as1_off:
++	(void)csf_w32(B_TC_LO, FW_TRANSCFG_OFF);
++	(void)csf_w32(B_TC_HI, 0);
++	(void)csf_w32(B_CMD, AS_CMD_UPDATE);
++	(void)wait_for(B_STATUS, 0, 1, 0, 1000000);
++	return (int)rc;
++}
++
++void
++sweet_mali_csf_init(void)
++{
++	static int started;
++	uint32_t on = 0, psize = 0, coh, ver, sh_mask, req, ack, cfg = GLB_CFG_ALLOC_EN | GLB_CFG_POWEROFF | GLB_CFG_PROGRESS;
++	uint64_t pa = 0, len = 0;
++	DTEntry mm;
++	void const *p = NULL;
++	const uint8_t *b;
++	struct fw_img im;
++	const char *why;
++	vm_offset_t sh, va = 0;
++	int coh_set = 0;
++	thread_t th;
++
++	if (started || !sweet_is_gs201()) {
++		return;
++	}
++	started = 1;
++	if (!PE_parse_boot_argn("sweetcsf", &on, sizeof(on)) || on < 1 || on > 4) {
++		printf("SWEET CSF: off (boot-arg sweetcsf=1 boots the Mali-G710 firmware), zero writes\n");
++		return;
++	}
++	if (SecureDTLookupEntry(NULL, "/chosen/memory-map", &mm) != kSuccess || SecureDTGetProperty(mm, "GPUFW", &p, &psize) != kSuccess ||
++	    psize != 2 * sizeof(uint64_t)) {
++		printf("SWEET CSF: refused, zero writes: no GPUFW <pa, len> in /chosen/memory-map (mkpayload.py --gpufw)\n");
++		return;
++	}
++	memcpy(&pa, p, sizeof(pa));
++	memcpy(&len, (uint8_t const *)p + sizeof(pa), sizeof(len));
++	if (len < FW_HDR_BYTES || len > 0x100000 || pa + len < pa) {
++		printf("SWEET CSF: refused, zero writes: GPUFW <%#llx, %#llx> out of bounds\n", pa, len);
++		return;
++	}
++	b = (const uint8_t *)ml_static_ptovirt((vm_offset_t)pa);
++	why = fw_parse(b, (uint32_t)len, &im);
++	if (why != NULL) {
++		printf("SWEET CSF: refused, zero writes: firmware: %s\n", why);
++		return;
++	}
++	printf("SWEET CSF: firmware %llu bytes, header minor %u, version_hash %#x, %u sections (%u PROT skipped), %#x data bytes\n",
++	    len, im.minor, im.hash, im.n, im.n_prot, im.data_used);
++	why = csf_precheck();
++	if (why != NULL) {
++		printf("SWEET CSF: refused, zero writes: %s\n", why);
++		return;
++	}
++	if (kmem_alloc_contig(kernel_map, &va, CSF_RAM_BYTES, PAGE_MASK, 0, 0, KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		printf("SWEET CSF: refused, zero writes: no contiguous scratch\n");
++		return;
++	}
++	csf.sc = va;
++	csf.sc_pa = (uint64_t)kvtophys(va);
++	if ((csf.sc_pa & 0xFFF) || csf.sc_pa == 0) {
++		printf("SWEET CSF: refused, zero writes: scratch pa %#llx\n", csf.sc_pa);
++		return;
++	}
++	csf.core = (on >= 3);	/* 3: core + self-test, 4: core only (the user client, patch 0426) */
++	csf.lock = lck_mtx_alloc_init(lck_grp_alloc_init("sweetcsf", LCK_GRP_ATTR_NULL), LCK_ATTR_NULL);
++	why = csf_build(b, &im, on == 2);
++	if (why != NULL) {
++		printf("SWEET CSF: refused, zero writes: plan: %s\n", why);
++		return;
++	}
++	sh = csf.sc + FW_TBL_PAGES * FW_PG + im.s[im.shared].off;
++	coh = rr(G_COH);
++	if (coh != COH_NONE) {
++		(void)csf_w32(G_COH, COH_NONE);
++		coh_set = 1;
++	}
++	if (csf_w32(G_L2_ON, CSF_L2_PRESENT) || !wait_for(G_L2_READY, 0, 0xFFFFFFFFu, CSF_L2_PRESENT, 1000000)) {
++		printf("SWEET CSF: L2 did not come up\n");
++		csf_undo(0, coh_set, coh);
++		return;
++	}
++	if (csf_w32(A_TC_LO, FW_TRANSCFG_ON) || csf_w32(A_TC_HI, 0) || csf_w32(A_TT_LO, (uint32_t)csf.sc_pa) ||
++	    csf_w32(A_TT_HI, (uint32_t)(csf.sc_pa >> 32)) || csf_w32(A_MA_LO, FW_MEMATTR_LO) || csf_w32(A_MA_HI, FW_MEMATTR_HI) ||
++	    csf_w32(A_CMD, AS_CMD_UPDATE) || !wait_for(A_STATUS, 0, 1, 0, 1000000)) {
++		printf("SWEET CSF: AS0 setup failed\n");
++		csf_undo(0, coh_set, coh);
++		return;
++	}
++	(void)csf_w32(G_MCU_CTRL, MCU_AUTO);
++	if (!wait_for(G_JOB_RAW, 0, JOB_GLOBAL_IF, JOB_GLOBAL_IF, 1000000)) {
++		csf_state("boot timeout");
++		csf_undo(1, coh_set, coh);
++		return;
++	}
++	ver = sh_rd(sh + GLB_CTL_VERSION);
++	printf("SWEET CSF: MCU booted: iface version %u.%u.%u, features %#x, groups %u (stride %#x), input_va %#x, output_va %#x\n",
++	    ver >> 24, (ver >> 16) & 0xff, ver & 0xffff, sh_rd(sh + GLB_CTL_FEATURES), sh_rd(sh + GLB_CTL_GROUP_NUM), sh_rd(sh + GLB_CTL_GROUP_STRIDE),
++	    sh_rd(sh + GLB_CTL_INPUT_VA), sh_rd(sh + GLB_CTL_OUTPUT_VA));
++	if (ver == 0 || !fw_iface_ok(sh_rd(sh + GLB_CTL_INPUT_VA), GLB_IN_BYTES, im.s[im.shared].va0, im.s[im.shared].va1) ||
++	    !fw_iface_ok(sh_rd(sh + GLB_CTL_OUTPUT_VA), GLB_OUT_BYTES, im.s[im.shared].va0, im.s[im.shared].va1)) {
++		printf("SWEET CSF: global interface unusable\n");
++		csf_undo(1, coh_set, coh);
++		return;
++	}
++	csf.in = sh + (sh_rd(sh + GLB_CTL_INPUT_VA) - im.s[im.shared].va0);
++	csf.out = sh + (sh_rd(sh + GLB_CTL_OUTPUT_VA) - im.s[im.shared].va0);
++	csf.sh = sh;
++	csf.sh0 = im.s[im.shared].va0;
++	csf.sh1 = im.s[im.shared].va1;
++	{	/* CS 0 of CSG 0: work registers / scoreboards (panthor_fw.h CS_FEATURES_*, all CSs are equal on this firmware [obs d0]) */
++		uint32_t f = sh_rd(sh + 0x1000 + 0x40 + CS_CTL_FEATURES);
++
++		csf.regs = (f & 0xFFu) + 1u;
++		csf.sbs = (f >> 8) & 0xFFu;
++	}
++	/* global init (panthor_fw_init_global_iface, panthor_fw.c:1061-1096) */
++	sh_mask = rr(G_SH_PRESENT);
++	csf.shp = sh_mask;
++	sh_wr(csf.in + GLB_IN_CORE_EN_LO, sh_mask);
++	sh_wr(csf.in + GLB_IN_CORE_EN_HI, 0);
++	sh_wr(csf.in + GLB_IN_POWEROFF_TIMER, fw_timer(10000, gPEClockFrequencyInfo.timebase_frequency_hz));
++	sh_wr(csf.in + GLB_IN_PROGRESS_TIMER, (uint32_t)((5ull * 500 * 1024 * 1024) >> 10));
++	sh_wr(csf.in + GLB_IN_IDLE_TIMER, fw_timer(800, gPEClockFrequencyInfo.timebase_frequency_hz));
++	sh_wr(csf.in + GLB_IN_ACK_IRQ_MASK, GLB_CFG_ALLOC_EN | GLB_PING | GLB_CFG_PROGRESS | GLB_CFG_POWEROFF | GLB_IDLE_EN | GLB_IDLE |
++	    (ver >= CSF_VERSION(4, 1) ? GLB_STATE_MASK : 0u));
++	req = sh_rd(csf.in + GLB_IN_REQ);
++	ack = sh_rd(csf.out + GLB_OUT_ACK);
++	req = fw_toggle((req & ~(GLB_IDLE_EN | GLB_COUNTER_EN)) | GLB_IDLE_EN | GLB_COUNTER_EN, ack, cfg);
++	sh_wr(csf.in + GLB_IN_REQ, req);
++	(void)csf_w32(G_DOORBELL0, 1);
++	printf("SWEET CSF: global config %s\n", wait_for(0, csf.out + GLB_OUT_ACK, cfg, req & cfg, 1000000) ? "acked" : "NOT acked");
++	if (!csf_ping()) {
++		printf("SWEET CSF: first ping NOT acked\n");
++		csf_state("first ping");
++		csf_undo(1, coh_set, coh);
++		return;
++	}
++	csf.pings = 1;
++	if (on == 2) {
++		(void)csf_cs_selftest(sh, im.s[im.shared].va0, im.s[im.shared].va1);
++	}
++	if (on == 3) {
++		if (csf.regs < 8 || csf.sbs == 0 || csf.sbs > 16) {
++			printf("SWEET CSF: core refused: CS features regs %u scoreboards %u\n", csf.regs, csf.sbs);
++		} else {
++			(void)csf_core_selftest();
++		}
++	}
++	csf_state("running");
++	printf("SWEET CSF: firmware RUNNING, first ping acked; scratch pa %#llx; ping thread every 5 s\n", csf.sc_pa);
++	if (kernel_thread_start(csf_thread, NULL, &th) == KERN_SUCCESS) {
++		thread_deallocate(th);
++	} else {
++		printf("SWEET CSF: GAP: no ping thread\n");
++	}
++	if (csf.core && kernel_thread_start(csf_svc_thread, NULL, &th) == KERN_SUCCESS) {
++		thread_deallocate(th);
++		printf("SWEET CSF: event service thread every 1 ms while a group exists\n");
++	}
++}
+diff --git a/bsd/dev/sweet_mali_csf.h b/bsd/dev/sweet_mali_csf.h
+new file mode 100644
+index 0000000..89e7fb9
+--- /dev/null
++++ b/bsd/dev/sweet_mali_csf.h
+@@ -0,0 +1,42 @@
++/*
++ * sweet_mali_csf.h - exported API of the gs201 Mali-G710 CSF core (bsd/dev/sweet_mali_csf.c, patch 0425) for the IOKit user client
++ * (iokit/Kernel/arm/SweetMaliCSF.cpp, patch 0426). HARDWARE WRITER behind it, unreviewed, local wip only (AGENTS.md rule 8).
++ * All functions return 0 or an errno; they serialize on the core's lock (sweet_csf_wait per poll iteration). GPU pages are 4 KiB; the kernel
++ * page (16 KiB) is split by the caller into four physical 4 KiB addresses.
++ */
++#ifndef SWEET_MALI_CSF_H
++#define SWEET_MALI_CSF_H
++#include <stdint.h>
++
++#define SWEET_CSF_MAP_RD	(1u << 0)
++#define SWEET_CSF_MAP_WR	(1u << 1)
++#define SWEET_CSF_MAP_EX	(1u << 2)
++#define SWEET_CSF_VA_LIMIT	0xFFFF00000000ull	/* user VAs below this (the core keeps rings + sync objects above) */
++
++struct sweet_csf_info {
++	uint32_t gpu_id, csf_id, l2_features, core_features, tiler_features, mem_features, mmu_features, as_present;
++	uint32_t thread_max_threads, thread_features, thread_max_workgroup, thread_max_barrier, texture_features[4];
++	uint64_t shader_present, tiler_present, l2_present;
++	uint32_t coherency_features, gpu_features;
++	uint32_t iface_version, group_num, cs_per_group, cs_regs, cs_scoreboards, cs_features;
++	uint64_t timestamp_freq;
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++int sweet_csf_ready(void);
++int sweet_csf_query(struct sweet_csf_info *out);
++int sweet_csf_vm_create(void **vm);
++void sweet_csf_vm_destroy(void *vm);
++int sweet_csf_vm_map(void *vm, uint64_t va, const uint64_t *pa4k, uint32_t n4k, uint32_t flags);	/* pa4k == NULL: unmap n4k pages */
++int sweet_csf_group_create(void *vm, void **grp);
++void sweet_csf_group_destroy(void *grp);
++int sweet_csf_submit(void *grp, uint64_t stream_va, uint32_t bytes, uint64_t *seqno);
++int sweet_csf_wait(void *grp, uint64_t seqno, uint64_t timeout_us);
++int sweet_csf_group_hold(void *grp);	/* waiter reference: sweet_csf_group_destroy waits until it is released */
++void sweet_csf_group_release(void *grp);
++#ifdef __cplusplus
++}
++#endif
++#endif

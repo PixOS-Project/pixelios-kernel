@@ -1,6 +1,6 @@
 #!/bin/bash
 # Read-only post-reset evidence from the phone while it sits in recovery / Android (after an unexplained reset), BEFORE `adb reboot bootloader`.
-#   tools/phone-postmortem [--out DIR] [--dry-run]
+#   tools/phone-postmortem [--out DIR] [--dry-run] [--board NAME]   (NAME: bluejay (default) or cheetah, the ro.product.device to match)
 # Only runs against an adb serial whose `getprop ro.product.device` says bluejay (every adb call after `adb devices` carries -s SERIAL). Every probe is one fixed read-only `adb shell` command wrapped in
 # `timeout 8` (no write, no flash, no reboot); serials (androidboot.serialno, ro.serialno) are redacted. Saves each probe to DIR/NN-name.txt
 # (default logs/phone/postmortem-<stamp>/) and prints the reset-cause lines. Ends in RESULT: PASS|FAIL|ERROR ... ; exit 0/1/2.
@@ -10,7 +10,9 @@ case "${1:-}" in -h|--help) printf 'usage: %s\n' "${0##*/}"; sed -n '2,/^[^#]/{/
 set -u
 cd "$(dirname "$0")/.." || exit 2
 out=""; dry=0
-while [ $# -gt 0 ]; do case "$1" in --out) out=$2; shift 2 ;; --dry-run) dry=1; shift ;; *) echo "usage: phone-postmortem [--out DIR] [--dry-run]"; echo "RESULT: ERROR bad argument"; exit 2 ;; esac; done
+board=bluejay
+while [ $# -gt 0 ]; do case "$1" in --out) out=$2; shift 2 ;; --dry-run) dry=1; shift ;; --board) board=${2:-}; shift 2 ;; *) echo "usage: phone-postmortem [--out DIR] [--dry-run] [--board bluejay|cheetah]"; echo "RESULT: ERROR bad argument"; exit 2 ;; esac; done
+case "$board" in bluejay|cheetah) ;; *) echo "RESULT: ERROR --board must be bluejay or cheetah"; exit 2 ;; esac
 [ -n "$out" ] || out=logs/phone/postmortem-$(date -u +%Y%m%dT%H%M%SZ)
 # name|command (read-only; fixed list)
 PROBES=(
@@ -32,9 +34,9 @@ ser=""
 while read -r s st _; do
 	[ -n "$s" ] && [ -n "$st" ] || continue
 	case "$st" in device|recovery|sideload|rescue) ;; *) continue ;; esac
-	[ "$(t adb -s "$s" shell getprop ro.product.device 2>/dev/null | tr -d '\r')" = bluejay ] && { ser=$s; break; }
+	[ "$(t adb -s "$s" shell getprop ro.product.device 2>/dev/null | tr -d '\r')" = "$board" ] && { ser=$s; break; }
 done < <(t adb devices 2>/dev/null | sed 1d)
-[ -n "$ser" ] || { echo "RESULT: ERROR no adb device reports bluejay, nothing read"; exit 2; }
+[ -n "$ser" ] || { echo "RESULT: ERROR no adb device reports $board, nothing read"; exit 2; }
 mkdir -p "$out"; n=0; ok=0
 for p in "${PROBES[@]}"; do
 	name=${p%%|*}; cmd=${p#*|}; n=$((n+1)); f=$(printf '%s/%02d-%s.txt' "$out" "$n" "$name")

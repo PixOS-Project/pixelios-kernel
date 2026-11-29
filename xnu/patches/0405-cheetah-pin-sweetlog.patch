@@ -1,0 +1,29 @@
+cheetah: pin the sweetlog output
+
+sweetprobe proved the channel works, but sweetlog's lines never showed: either /usr/bin/log is
+missing in the root image (the tool then writes "SWEETLOG: cannot exec /usr/bin/log") or
+log stream produced nothing. Both messages are early in the boot and had scrolled out of the
+40-line ring, so SWEETLOG now has its own pinned status slot.
+
+Ported onto main as 0405 (2026-11-20) from wip/cheetah-usb-wdt 0172: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -999,7 +999,7 @@ static unsigned int fbcon_sel_n;
+ /* Status lines are pinned one slot per topic and always show the latest value: on a long
+  * unattended run the ring scrolls away within minutes, and these are the lines that say
+  * whether the UI still swaps frames and whether those frames are empty. */
+-#define FBCON_STAT_MAX 8
++#define FBCON_STAT_MAX 9
+ static char fbcon_stat[FBCON_STAT_MAX][FBCON_LINE];
+ static unsigned int fbcon_stat_n[FBCON_STAT_MAX];
+ static const struct {
+@@ -1014,6 +1014,7 @@ static const struct {
+ 	{ "SWEET LAY", 9 },
+ 	{ "SMP ", 4 },
+ 	{ "SWEET FB: display", 17 },
++	{ "SWEETLOG", 8 },
+ };
+ 
+ /* The renderer probe prints a fixed set of lines once, early in the boot; the ring has

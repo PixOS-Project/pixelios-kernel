@@ -1,0 +1,67 @@
+Cheetah (2026-11-27): Settings-join test, boot-arg sweetwlancaps=1|2 (opt-in). wifid never sends Set 20 (ASSOCIATE) in any log; the
+likely blocker is Get 12 (card capabilities), which this driver answers all zero (WIFI-BT-PLAN-2026-11-27.md gap 1). The bit numbers come
+from itlwm's apple80211_var.h:545-566 (TKIP 1, AES_CCM 3, PMGT 6, SHSLOT 9, SHPREAMBLE 10, TKIPMIC 12, WPA1 13, WPA2 14, WPA 15, WME 17;
+macOS, not iOS-verified). The layout is open: RE-A L6 says a 13-byte bitmap, itlwm says u32 version + bitmap. Mode 1 writes the bitmap
+at +0, mode 2 writes version 1 at +0 and the bitmap from +4. Answer data only: no firmware command, no register access.
+Publication review 2026-11-29: docs/reviews/cheetah-pub-wifi-r1.md (no blocker; dispositions in device/google/cheetah/docs/PORT-STATUS.md).
+
+diff --git a/bsd/dev/sweet_wlan_sta.h b/bsd/dev/sweet_wlan_sta.h
+--- a/bsd/dev/sweet_wlan_sta.h
++++ b/bsd/dev/sweet_wlan_sta.h
+@@ -264,13 +264,33 @@
+ 	}
+ }
+ 
++/* patch 0433 (cheetah Settings-join test): the includer may map SWSTA_CAPS_MODE() to a boot-arg; 0 = caps all zero (as before) */
++#ifndef SWSTA_CAPS_MODE
++#define SWSTA_CAPS_MODE() 0
++#endif
++/* WPA2-PSK capability bits, numbers from itlwm apple80211_var.h:545-566 (macOS public reverse engineering, not iOS-verified):
++ * TKIP 1, AES_CCM 3, PMGT 6, SHSLOT 9, SHPREAMBLE 10, TKIPMIC 12, WPA1 13, WPA2 14, WPA 15, WME 17. Mode 1: bit n at byte n/8 of the
++ * 13-byte buffer (RE-A L6 layout); mode 2: u32 version 1 at +0 and the bitmap from +4 (itlwm apple80211_ioctl.h:434-443 layout). */
++static inline void swsta_caps_fill(uint8_t *b, uint32_t len, int mode)
++{
++	static const uint8_t bits[] = { 1, 3, 6, 9, 10, 12, 13, 14, 15, 17 };
++	uint32_t base = mode == 2 ? 4u : 0u;
++	if (mode == 2 && len >= 4) swsta_p32(b, 0, 1);
++	for (unsigned i = 0; i < sizeof bits; i++) {
++		uint32_t at = base + bits[i] / 8u;
++		if (at < len) b[at] |= (uint8_t)(1u << (bits[i] % 8u));
++	}
++}
++
+ static inline int swsta_cd_get(void *cx, uint32_t type, const struct swsta_view *v, void *buf, uint32_t len)
+ {
+ 	uint8_t *b = (uint8_t *)buf;
+ 	(void)cx;
+ 	SWSTA_MEMSET(b, 0, len);	/* every byte the notes do not give is zero */
+ 	switch (type) {
+-	case SWSTA_T_CARD_CAPS: return 0;				/* 13 B bitmap, bits 0..102 [RE-A L6]; no bit set (open) */
++	case SWSTA_T_CARD_CAPS:						/* 13 B bitmap, bits 0..102 [RE-A L6]; no bit set (open) unless 0433 mode 1/2 */
++		if (SWSTA_CAPS_MODE() == 1 || SWSTA_CAPS_MODE() == 2) swsta_caps_fill(b, len, SWSTA_CAPS_MODE());
++		return 0;
+ 	case SWSTA_T_POWER:						/* 24 B {version 1, N radios 1, state} [RE-A L8] */
+ 		swsta_p32(b, 0, 1); swsta_p32(b, 4, 1); swsta_p32(b, 8, v->power_on ? 1u : 0u); return 0;
+ 	case SWSTA_T_RSSI_BOUNDS: return 0;				/* 16 B, words +4/+8/+0xc published [RE-A L12]; values open */
+diff --git a/bsd/dev/sweet_wlan_a80211.c b/bsd/dev/sweet_wlan_a80211.c
+--- a/bsd/dev/sweet_wlan_a80211.c
++++ b/bsd/dev/sweet_wlan_a80211.c
+@@ -23,6 +23,18 @@
+ #define SWSTA_MEMCMP memcmp
+ #define SWSTA_PROBE_LOG(l) printf("SWEET PROBE: %s\n", (l))      /* patch 0363 (lowclk B3): the Set 383 key log of sweet_wlan_sta.h swsta_p383 */
+ extern int sweet_probe_on(void);   /* patch 0363: bsd/dev/sweet_probe.c, boot-arg sweetprobe (0 / absent = off) */
++/* patch 0433: boot-arg sweetwlancaps=1|2 fills the Get 12 card caps with WPA2-PSK bits (layout test, see sweet_wlan_sta.h) */
++#include <pexpert/pexpert.h>
++static int sweet_a80211_caps_mode(void)
++{
++	static int mode = -1;
++	if (mode < 0) {
++		uint32_t v = 0;
++		mode = (PE_parse_boot_argn("sweetwlancaps", &v, sizeof v) && (v == 1u || v == 2u)) ? (int)v : 0;
++	}
++	return mode;
++}
++#define SWSTA_CAPS_MODE() sweet_a80211_caps_mode()
+ #include "sweet_wlan_sta.h"
+ #include "sweet_wlan_a80211.h"
+ #include "sweet_wlan_radio.h"

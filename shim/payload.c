@@ -1,12 +1,13 @@
 #include "payload.h"
 #include "shim_assert.h"
 
-uintptr_t shim_find_magic(uintptr_t start, uintptr_t end, const char *magic, unsigned len)
+uintptr_t shim_find_magic(uintptr_t start, uintptr_t end, const char *magic, uint32_t len)
 {
+	/* style-allow: assert payload validation: a mismatch is reported through the return value */
 	if (!len || end < start || end - start < len)
 		return 0;
 	for (uintptr_t p = start; p <= end - len; p++) {
-		unsigned i;
+		uint32_t i;
 		for (i = 0; i < len; i++)
 			if (*(volatile const uint8_t *)(p + i) != (uint8_t)magic[i])
 				break;
@@ -43,10 +44,14 @@ uintptr_t shim_find_payload_tail(uintptr_t lo, uintptr_t hi, uint64_t size, uint
 
 const char *payload_check(const struct payload *p)
 {
-	/* An image packed by another mkpayload (other cmdline size, other seg table offset): never boot it. */
+	/* style-allow: assert payload validation: a mismatch is reported through the return value */
+	/* An image packed by another mkpayload (other cmdline size, other seg table offset): never
+	 * boot it. */
 	if (p->version != PAYLOAD_VERSION)
-		return "payload version mismatch: shim and tools/mkpayload.py disagree (rebuild with tools/build-xnu-image.sh)";
-	/* mkpayload always writes the NUL; do not hand XNU an unterminated boot-args line (review bootline-1024-r1 F3). */
+		return "payload version mismatch: shim and tools/mkpayload.py disagree"
+		       " (rebuild with tools/build-xnu-image.sh)";
+	/* mkpayload always writes the NUL; do not hand XNU an unterminated boot-args line (review
+	 * bootline-1024-r1 F3). */
 	if (p->cmdline[BOOT_LINE_LENGTH - 1])
 		return "payload cmdline not NUL-terminated";
 	return 0;
@@ -92,18 +97,23 @@ const char *payload_segs_check(const struct payload *p, uint64_t avail, uint32_t
 	return 0;
 }
 
-int payload_ranges_overlap(uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t b_hi)
+int32_t payload_ranges_overlap(uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t b_hi)
 {
-	return a_lo < a_hi && b_lo < b_hi && a_hi > b_lo && a_lo < b_hi;	/* half-open [lo, hi) ranges; an empty range overlaps nothing */
+	/* style-allow: assert payload validation: a mismatch is reported through the return value */
+	/* half-open [lo, hi) ranges; an empty range overlaps nothing */
+	return a_lo < a_hi && b_lo < b_hi && a_hi > b_lo && a_lo < b_hi;
 }
 
-uint64_t payload_bootflags(int resident, uint32_t s2_on)
+uint64_t payload_bootflags(int32_t resident, uint32_t s2_on)
 {
+	/* style-allow: assert payload validation: a mismatch is reported through the return value */
 	return resident && s2_on == 1 ? kBootFlagsSweetEL2 : 0;
 }
 
-void payload_fill_boot_args(volatile struct boot_args *ba, const struct payload *p, uint64_t top, uint64_t dt_va, uint64_t bootflags)
+void payload_fill_boot_args(volatile struct boot_args *ba, const struct payload *p, uint64_t top,
+	uint64_t dt_va, uint64_t bootflags)
 {
+	/* style-allow: assert payload validation: a mismatch is reported through the return value */
 	ba->Revision = 2;
 	ba->Version = 2;
 	ba->virtBase = p->virt_base;
@@ -112,7 +122,7 @@ void payload_fill_boot_args(volatile struct boot_args *ba, const struct payload 
 	ba->topOfKernelData = top;
 	ba->deviceTreeP = dt_va;
 	ba->deviceTreeLength = (uint32_t)p->adt_size;
-	for (int i = 0; i < BOOT_LINE_LENGTH; i++)
+	for (int32_t i = 0; i < BOOT_LINE_LENGTH; i++)
 		ba->CommandLine[i] = p->cmdline[i];
 	ba->bootFlags = bootflags;
 	ba->memSizeActual = p->mem_size;

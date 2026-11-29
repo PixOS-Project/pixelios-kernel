@@ -128,7 +128,8 @@ class ShimAsserts(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             f = os.path.join(d, 'payload.h'); write(f, src)
-            return subprocess.run([CC, '-fsyntax-only', '-x', 'c', f], capture_output=True, text=True)
+            # -I shim: payload.h includes loader_gs201.h (gs201 loader hooks, no-ops elsewhere)
+            return subprocess.run([CC, '-fsyntax-only', '-I', os.path.join(ROOT, 'shim'), '-x', 'c', f], capture_output=True, text=True)
         finally:
             shutil.rmtree(d)
 

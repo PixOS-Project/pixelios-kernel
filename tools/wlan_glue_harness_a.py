@@ -45,10 +45,11 @@ struct sw_g2w {
 #define SW_G2K_BLOB     13
 #define SW_G2_E_PAYW    355u
 #define SW_G2_CLMCHUNK  1400u
-#define SW_G2_CLMMAX    12u
+#define SWG_E_CLMCHUNK  1400u   /* SW_G2_E_CAP (0174) names the header's chunk size; restated like the other literals */
+#define SW_G2_CLMMAX    14u
 #define SW_G2K_E_ITEM   14
 #define SW_G2K_E_WR     15
-#define SW_G2_MAX   1816u
+#define SW_G2_MAX   1872u
 #define SWG_E_MAX        64u    /* T-4a7f: the header constants the glue's L24 code names (sweet_wlan_g2.h; test_glue_l24_header_restated checks them) */
 #define SWG_E_MAX_CLM    48u
 #define SWG_E_PAYW       355u

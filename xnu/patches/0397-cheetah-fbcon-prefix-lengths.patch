@@ -1,0 +1,26 @@
+cheetah: fix two pinned-line prefixes that never matched
+
+Observed on hardware 2026-11-09: the "SWEET LAY" summary never appeared although the kernel
+logged it - the prefix table stored "SWEET LAY" with length 10, so the compare included the
+':' and could never match (the same mistake made "SWEET FB: AppleCLCD", length 20 instead of
+19, never match, which is why the framebuffer start line was never pinned either).
+
+The table now carries the real lengths; a check script would catch this class of mistake.
+
+Ported onto main as 0397 (2026-11-20) from wip/cheetah-usb-wdt 0164: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1009,9 +1009,9 @@ static const struct {
+ 	{ "SWEET FPS: ", 11 },
+ 	{ "SWEET FB: content", 17 },
+ 	{ "SWEET FB: swap", 14 },
+-	{ "SWEET FB: AppleCLCD", 20 },
++	{ "SWEET FB: AppleCLCD", 19 },
+ 	{ "SWEET JETSAM", 12 },
+-	{ "SWEET LAY", 10 },
++	{ "SWEET LAY", 9 },
+ };
+ 
+ /* The renderer probe prints a fixed set of lines once, early in the boot; the ring has

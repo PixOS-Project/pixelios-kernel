@@ -71,3 +71,4 @@ int payload_ranges_overlap(uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t
 uint64_t payload_bootflags(int resident, uint32_t s2_on);
 /* Everything in boot_args except Video, from the payload header (host-tested in loader_host_test.c). */
 void payload_fill_boot_args(volatile struct boot_args *ba, const struct payload *p, uint64_t top, uint64_t dt_va, uint64_t bootflags);
+#include "loader_gs201.h"	/* gs201 additions to loader_boot (no-ops elsewhere) */

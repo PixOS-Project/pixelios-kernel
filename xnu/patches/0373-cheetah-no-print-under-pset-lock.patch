@@ -1,0 +1,52 @@
+Ported onto main as 0373 (2026-11-20) from wip/cheetah-usb-wdt 0138: regenerated against main's stack 0001-0368 plus the ports before it. Any change to a path bluejay or sweet also run is gated on the gs201 boot flag (sweet_gs201 / sweet_is_gs201(), osfmk/arm64/sweet_early.h, introduced by 0369-cheetah-bringup-core.patch: bootFlags bit 61, set only by a gs201 shim), so their behaviour is unchanged. Kept as a gate: the two Apple debug prints still run on every board but gs201.
+
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1365,6 +1365,8 @@ ml_mcache_flush(void)
+ 
+ extern lck_mtx_t pset_create_lock;
+ 
++extern int sweet_is_gs201(void);      /* osfmk/arm64/sweet_early.c (SWEET); 0 on other configurations */
++
+ kern_return_t
+ ml_processor_register(ml_processor_info_t *in_processor_info,
+     processor_t *processor_out, ipi_handler_t *ipi_handler_out,
+@@ -1432,7 +1434,9 @@ ml_processor_register(ml_processor_info_t *in_processor_info,
+ #endif /* HAS_CLUSTER */
+ 	lck_mtx_lock(&pset_create_lock);
+ 	pset = pset_find(in_processor_info->cluster_id, NULL);
+-	kprintf("[%d]%s>pset_find(cluster_id=%d) returned pset %d\n", current_processor()->cpu_id, __FUNCTION__, in_processor_info->cluster_id, pset ? pset->pset_id : -1);
++	if (!sweet_is_gs201()) {	/* gs201 (cheetah): no console write under pset_create_lock from an unregistered CPU (it deadlocked SMP) */
++		kprintf("[%d]%s>pset_find(cluster_id=%d) returned pset %d\n", current_processor()->cpu_id, __FUNCTION__, in_processor_info->cluster_id, pset ? pset->pset_id : -1);
++	}
+ 	if (pset == NULL) {
+ #if __AMP__
+ 		pset_cluster_type_t pset_cluster_type = this_cpu_datap->cpu_cluster_type == CLUSTER_TYPE_E ? PSET_AMP_E : PSET_AMP_P;
+@@ -1445,7 +1449,9 @@ ml_processor_register(ml_processor_info_t *in_processor_info,
+ 		assert(pset != PROCESSOR_SET_NULL);
+ #endif /* __AMP__ */
+ 	}
+-	kprintf("[%d]%s>cpu_id %p cluster_id %d cpu_number %d is type %d\n", current_processor()->cpu_id, __FUNCTION__, in_processor_info->cpu_id, in_processor_info->cluster_id, this_cpu_datap->cpu_number, in_processor_info->cluster_type);
++	if (!sweet_is_gs201()) {	/* gs201 (cheetah): no console write under pset_create_lock from an unregistered CPU (it deadlocked SMP) */
++		kprintf("[%d]%s>cpu_id %p cluster_id %d cpu_number %d is type %d\n", current_processor()->cpu_id, __FUNCTION__, in_processor_info->cpu_id, in_processor_info->cluster_id, this_cpu_datap->cpu_number, in_processor_info->cluster_type);
++	}
+ 	lck_mtx_unlock(&pset_create_lock);
+ 
+ 	processor_t processor = PERCPU_GET_RELATIVE(processor, cpu_data, this_cpu_datap);
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -410,3 +410,12 @@ sweet_cntvct_dump(unsigned int from, unsigned int to, int serial)
+ 	}
+ }
+ #endif /* SWEET */
++#if !defined(SWEET)
++/* The gs201 gate has callers outside SWEET-only code (osfmk/arm64/machine_routines.c): never gs201 here. */
++int sweet_is_gs201(void);
++int
++sweet_is_gs201(void)
++{
++	return 0;
++}
++#endif
