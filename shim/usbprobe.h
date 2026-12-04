@@ -18,7 +18,14 @@
  * the probe touches exactly these addresses and nothing else.
  */
 
+/* The DWC3 core: USB_BASE (soc.json usb_base, tools/boards.py emits it for a shim_hooks SoC) or
+ * the built-in gs101 window above. The gs101 PHY bank and PMU words below exist only with the
+ * built-in window: a board that names its own controller gets no read of gs101 addresses. */
+#ifdef USB_BASE
+#define USBPROBE_DWC3_BASE		USB_BASE
+#else
 #define USBPROBE_DWC3_BASE		0x11110000UL
+#endif
 #define USBPROBE_GCTL_OFF		0xC110u
 #define USBPROBE_GSNPSID_OFF		0xC120u
 #define USBPROBE_GUSB2PHYCFG0_OFF	0xC200u
@@ -41,11 +48,13 @@
 #define USBPROBE_DEPCMDPAR0_OFF(n)	(USBPROBE_DEP_BASE(n) + 0x08u)
 #define USBPROBE_DEPCMD_OFF(n)		(USBPROBE_DEP_BASE(n) + 0x0Cu)
 
+#ifndef USB_BASE
 #define USBPROBE_PHY_BASE		0x11100000UL
 #define USBPROBE_PHY_DUMP_WORDS		16u	/* first 0x40 bytes, 4-byte reads */
 
 #define USBPROBE_PMU_PHY_USB20		0x17463EB0UL
 #define USBPROBE_PMU_PHY_USBDP		0x17463EB4UL
+#endif
 
 /* Fault-guarded 32-bit MMIO read shared with shim.c: returns 1 and
  * stores the value on success, 0 when the access faulted (device-side

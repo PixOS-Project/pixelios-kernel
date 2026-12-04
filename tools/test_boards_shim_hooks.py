@@ -81,7 +81,8 @@ class ShimHooksFlag(unittest.TestCase):
         with boards_at(self.tmp):
             self.assertEqual({b: boards.c_header(b) for b in boards.BOARDS}, real)
 
-    def test_opt_in_adds_one_line_after_the_soc_macros(self):
+    def test_opt_in_adds_the_hook_lines_after_the_soc_macros(self):
+        # SOC_SHIM_HOOKS and the SoC's USB_BASE (gs101's soc.json usb_base here), nothing else
         real = boards.c_header("bluejay").splitlines()
         edit_json(gs101_soc_json(self.tmp), shim_hooks=True)
         with boards_at(self.tmp):
@@ -92,9 +93,10 @@ class ShimHooksFlag(unittest.TestCase):
                 self.assertNotIn("SOC_SHIM_HOOKS", boards.c_header(b), b)
         self.assertEqual(hooked.count(HOOK_LINE), 1)
         i = hooked.index(HOOK_LINE)
-        self.assertEqual(hooked[:i] + hooked[i + 1:], real)
+        self.assertEqual(hooked[i + 1], "#define USB_BASE 0x11110000UL")
+        self.assertEqual(hooked[:i] + hooked[i + 2:], real)
         self.assertTrue(hooked[i - 1].startswith("#define SOC_"), hooked[i - 1])
-        self.assertFalse(hooked[i + 1].startswith("#define SOC_"), hooked[i + 1])
+        self.assertFalse(hooked[i + 2].startswith("#define SOC_"), hooked[i + 2])
         out = subprocess.run([sys.executable, "-I", os.path.join(self.tmp, "tools", "boards.py"), "bluejay", "--get", "shim_hooks"],
                              capture_output=True, text=True, cwd=ROOT)
         self.assertEqual((out.returncode, out.stdout), (0, "1\n"), out.stderr)

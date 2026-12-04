@@ -12,7 +12,8 @@
  * Safety contract (audited by tools/test-bluejay-boot.py):
  *  - every register WRITE goes through the single static helper w32()
  *    in usbgadget.c, which refuses offsets outside the DWC3 device
- *    EXACT register set of base 0x11110000 (usbprobe.c): GEVNTADR/SIZ/
+ *    EXACT register set of the base USBPROBE_DWC3_BASE (usbprobe.h:
+ *    0x11110000 on gs101, the board's USB_BASE elsewhere): GEVNTADR/SIZ/
  *    COUNT, DCFG, DCTL, DEVTEN, DALEPENA and the DEPCMD blocks of
  *    physical eps 0..3 (w32_allowed in usbgadget.c); nothing else;
  *  - register access happens only through the fault-guarded extern
