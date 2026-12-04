@@ -57,16 +57,26 @@ _DEVICES = load_devices()
 BOARDS = {name: v[3] for name, v in _DEVICES.items()}
 
 
-def shim_hooks(board):
-    """True when the board's SoC opts into the shim board hooks (shim/soc_hooks.h): soc.json "shim_hooks": true.
-    The key belongs to the SoC (its soc/<vendor>/<soc>/shim/soc_hooks.c implements the hooks), so a board.json may not set it;
-    any value but a JSON boolean is refused. Absent = False: the shim builds exactly as without the key."""
-    if "shim_hooks" in _load(os.path.join(_DEVICES[board][0], "board.json")):
-        raise ValueError(f"{board}: shim_hooks is a soc.json key (the SoC implements the hooks), not a board.json key")
-    v = _load(os.path.join(_DEVICES[board][1], "soc.json")).get("shim_hooks", False)
+def soc_flag(board, key):
+    """A SoC opt-in flag of soc.json (shim_hooks, adt_hooks): the key belongs to the SoC (its own code implements what it enables), so a board.json
+    may not set it; any value but a JSON boolean is refused. Absent = False: the board builds exactly as without the key."""
+    if key in _load(os.path.join(_DEVICES[board][0], "board.json")):
+        raise ValueError(f"{board}: {key} is a soc.json key (the SoC implements the hooks), not a board.json key")
+    v = _load(os.path.join(_DEVICES[board][1], "soc.json")).get(key, False)
     if not isinstance(v, bool):
-        raise ValueError(f"{board}: soc.json shim_hooks must be true or false, got {v!r}")
+        raise ValueError(f"{board}: soc.json {key} must be true or false, got {v!r}")
     return v
+
+
+def shim_hooks(board):
+    """True when the board's SoC opts into the shim board hooks (shim/soc_hooks.h): soc.json "shim_hooks": true
+    (its soc/<vendor>/<soc>/shim/soc_hooks.c implements the hooks; soc_flag rules)."""
+    return soc_flag(board, "shim_hooks")
+
+
+def device_name(board):
+    """Marketing name from board.json "name" (e.g. "Pixel 6a"): the About page's Model Name (tools/mkadt.py product_overrides)."""
+    return _DEVICES[board][2]["name"]
 
 
 def device_dir(board):
@@ -549,6 +559,24 @@ def _el2_macros(v):
     return out
 
 
+_PSTORE_KEYS = (("PSTORE_BASE", "pstore_base"), ("PSTORE_SIZE", "pstore_size"), ("PSTORE_CONSOLE_SIZE", "pstore_console_size"))
+
+
+def _pstore_macros(board, values):
+    """Optional fixed ramoops window of a board whose bootloader hands the probe its pstore zone at a known address (board.json pstore_base,
+    pstore_size, pstore_console_size, each cited to the device's reserved-memory node). Used before the FDT is parsed (shim/soc_hooks.h
+    soc_hook_pstore_fallback). All three or none; a board without them gets the same header as before."""
+    have = [k for _, k in _PSTORE_KEYS if k in values]
+    if not have:
+        return []
+    if len(have) != len(_PSTORE_KEYS):
+        raise ValueError(f"{board}: pstore_base, pstore_size and pstore_console_size go together (got {have})")
+    base, size, con = (values[k] for _, k in _PSTORE_KEYS)
+    if not all(isinstance(x, int) and x > 0 for x in (base, size, con)) or con > size or base % 0x1000:
+        raise ValueError(f"{board}: pstore window must be positive integers, page-aligned base, console_size <= size")
+    return [f"#define {macro} {values[key]:#x}UL" for macro, key in _PSTORE_KEYS]
+
+
 def c_header(board: str) -> str:
     values = BOARDS[board]
     names = {
@@ -566,6 +594,7 @@ def c_header(board: str) -> str:
     for macro, key in names.items():
         value = 8 if key == "cpu_count" else values[key]
         lines.append(f"#define {macro} {value}" if key == "cpu_count" else f"#define {macro} {value:#x}UL")
+    lines += _pstore_macros(board, values)
     for i, mpidr in enumerate(values["cpu_mpidrs"]):
         lines.append(f"#define BOARD_MPIDR_{i} {mpidr:#x}UL")
     watchdogs = values["watchdog_bases"] + (0, 0)
@@ -636,7 +665,8 @@ def wlan_seq_render(doc, path="wlan_seq.json") -> str:
         blk = "WLB_NONE" if r["blk"] is None else "WLB_" + r["blk"]
         return f"\t{{ {step}u, WLK_{r['kind'].upper()}, {blk}, {r['off']:#x}u, {r['mask']:#x}u, {r['value']:#x}u, {a}u, {b}u }},"
 
-    out = ["/* Generated from soc/google/gs101/wlan_seq.json by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
+    src = os.path.relpath(path, ROOT) if os.path.isabs(path) else "soc/google/gs101/wlan_seq.json"	# the SoC's own table (gs101 text unchanged)
+    out = [f"/* Generated from {src} by tools/boards.py; do not edit. Plain integers only (no pointers). */", "#pragma once", "#include <stdint.h>", "",
            f'#define WLAN_SEQ_SHA256 "{sha}"', f"#define WLAN_SEQ_NROWS {len(rows)}u", f"#define WLAN_SEQ_NTEAR {len(tear)}u", f"#define WLAN_SEQ_LAST {last}u",
            f"#define WLAN_SEQ_DEFAULT_N {int(doc['default_last_step'])}u", "",
            "enum { " + ", ".join(f"WLK_{k.upper()}" for k in _WLAN_SEQ_KINDS) + " };",
