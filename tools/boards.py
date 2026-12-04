@@ -11,7 +11,7 @@ constants (name, codename, soc, status, marketing, notes) are metadata. Integers
 written as "0x..." strings. Run `tools/pix devices` to list them.
 
   boards.py BOARD OUT.h          write the generated C header
-  boards.py BOARD --get KEY      print one value (shell use), e.g. soc_dir
+  boards.py BOARD --get KEY      print one value (shell use), e.g. soc_dir; shim_hooks prints 1 or 0
 """
 import glob
 import json
@@ -55,6 +55,18 @@ def load_devices(root=ROOT):
 
 _DEVICES = load_devices()
 BOARDS = {name: v[3] for name, v in _DEVICES.items()}
+
+
+def shim_hooks(board):
+    """True when the board's SoC opts into the shim board hooks (shim/soc_hooks.h): soc.json "shim_hooks": true.
+    The key belongs to the SoC (its soc/<vendor>/<soc>/shim/soc_hooks.c implements the hooks), so a board.json may not set it;
+    any value but a JSON boolean is refused. Absent = False: the shim builds exactly as without the key."""
+    if "shim_hooks" in _load(os.path.join(_DEVICES[board][0], "board.json")):
+        raise ValueError(f"{board}: shim_hooks is a soc.json key (the SoC implements the hooks), not a board.json key")
+    v = _load(os.path.join(_DEVICES[board][1], "soc.json")).get("shim_hooks", False)
+    if not isinstance(v, bool):
+        raise ValueError(f"{board}: soc.json shim_hooks must be true or false, got {v!r}")
+    return v
 
 
 def device_dir(board):
@@ -565,6 +577,8 @@ def c_header(board: str) -> str:
     for name in sorted({os.path.basename(os.path.dirname(p)).upper()
                         for p in glob.glob(os.path.join(ROOT, "soc", "*", "*", "soc.json"))}):
         lines.append(f"#define SOC_{name} {1 if name == this_soc else 0}")
+    if shim_hooks(board):	# only when set: a board without the key gets the same header as before (shim/soc_hooks.h defaults it to 0)
+        lines.append("#define SOC_SHIM_HOOKS 1")
     for key, addr in sorted(values.get("wlan", {}).items()):
         lines.append(f"#define WLAN_{key.upper()} {int(addr, 0):#x}UL")
     if "gpu" in values:
@@ -675,6 +689,11 @@ if __name__ == "__main__":
             print(soc_dir(args.board))
         elif args.get == "soc":
             print(_DEVICES[args.board][2]["soc"])
+        elif args.get == "shim_hooks":
+            try:
+                print(1 if shim_hooks(args.board) else 0)
+            except ValueError as exc:
+                raise SystemExit(f"error: {exc}")
         else:
             print(BOARDS[args.board][args.get])
     elif args.wlan_seq:
