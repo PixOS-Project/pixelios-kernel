@@ -344,6 +344,14 @@ socshim=../$("$PYTHON" ../tools/boards.py "$board" --get soc_dir)/shim
 for f in ufsdiag ufsinit; do
 	"$CC" $CFLAGS -I"$socshim" -I. -c "$socshim/$f.c" -o "$O/$f.o"
 done
+# Board hooks (soc_hooks.h): only a SoC whose soc.json sets "shim_hooks": true has a soc_hooks.c, compiled and
+# linked here; boards.py emits SOC_SHIM_HOOKS 1 for it. Without the key nothing is compiled or linked.
+shim_hooks=$("$PYTHON" ../tools/boards.py "$board" --get shim_hooks) || exit 2
+hook_objs=
+if [ "$shim_hooks" = 1 ]; then
+	"$CC" $CFLAGS -I"$socshim" -I. -c "$socshim/soc_hooks.c" -o "$O/soc_hooks.o"
+	hook_objs=$O/soc_hooks.o
+fi
 # Gate honesty: usbproto.c and usbgadget.c are
 # cross-compiled with the shim CFLAGS on EVERY build so the object
 # audits in tools/test-bluejay-boot.py always see them; they are only
@@ -508,10 +516,10 @@ if [ "$touch_rails" = 1 ] || [ "$touch_dvfs" = 1 ] || [ "$gpu_clk" = 1 ] || [ "$
 	usb_objs="$usb_objs $O/acpm.o"
 fi
 clr_obj=""; [ "$pmic_src_clear" != 1 ] || clr_obj="$O/pmicsrc_clear.o"   # SC2046: no unquoted $(...) in the readelf list
-abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/pr3marker.o $O/pr3run.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/pmicsrc.o ${clr_obj:+"$clr_obj"} $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/mifclk.o $O/mifclk_audit.o $O/sweetprobe.o $O/sweetprobe_smc.o $O/sweetprobe_audit.o $O/sweetprobe_smc_audit.o $O/gpus2mpu.o $O/wlanh1.o $O/gpurails.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs $el2_objs | grep -c ABS64 || { rc=$?; [ $rc = 1 ] || { echo "error: build GAP: grep -c ABS64 failed rc=$rc" >&2; exit 1; }; })
+abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/pr3marker.o $O/pr3run.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $hook_objs $O/usbprobe.o $O/usbproto.o $O/usbgadget.o $O/usbpool.o $O/udump.o $O/wlanprobe.o $O/wlanrails.o $O/pmicsrc.o ${clr_obj:+"$clr_obj"} $O/wlanen.o $O/wlansmc.o $O/wlansmc_iso.o $O/wlansmc_link.o $O/wlanlink.o $O/gpuprobe.o $O/gpupower.o $O/gpupower_stack.o $O/gpupower_job.o $O/gpujob.o $O/gpuclk.o $O/mifclk.o $O/mifclk_audit.o $O/sweetprobe.o $O/sweetprobe_smc.o $O/sweetprobe_audit.o $O/sweetprobe_smc_audit.o $O/gpus2mpu.o $O/wlanh1.o $O/gpurails.o $O/gpurailon.o $O/acpm_railon.o $O/touchprobe.o $O/acpm.o $qr_objs $el2_objs | grep -c ABS64 || { rc=$?; [ $rc = 1 ] || { echo "error: build GAP: grep -c ABS64 failed rc=$rc" >&2; exit 1; }; })
 [ "$abs" = 0 ] || { echo "error: $abs absolute relocations in C objects" >&2; exit 1; }
 "$CC" $CFLAGS -static -T shim.ld -Wl,--build-id=none -Wl,--no-warn-rwx-segments -Wl,-N \
-	$O/start.o $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $O/usbprobe.o $O/usbpool.o $usb_objs $qr_objs $el2_objs -o $O/shim.elf
+	$O/start.o $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o $O/fdt.o $O/pstore.o $O/loader.o $O/payload.o $O/ufs.o $O/ufsdiag.o $O/ufsinit.o $hook_objs $O/usbprobe.o $O/usbpool.o $usb_objs $qr_objs $el2_objs -o $O/shim.elf
 "$OBJCOPY" -O binary $O/shim.elf $O/Image
 size_hex=$("$NM" $O/shim.elf | awk '$3=="_end"{print $1}')
 size=$((16#$size_hex))
@@ -567,6 +575,15 @@ else
 	chk "wlan: every xnu/patches/*.patch ends with a newline" bash -c 'for p in ../xnu/patches/[0-9]*.patch; do [ "$(tail -c1 "$p" | od -An -c | tr -d " ")" = "\n" ] || { echo "no final newline: $p"; exit 1; }; done'
 	chk "host_test (compile)" gcc -O1 -Wall -o $O/host_test console.c ramlog.c host_test.c
 	chk "host_test" $O/host_test $O/host.ppm
+	# Board hooks: no SoC on trunk sets shim_hooks, so the `#if SOC_SHIM_HOOKS` call sites in shim.c/loader.c are
+	# compiled here for a hook SoC that is not gs101 (this board's header with SOC_GS101 0 + SOC_SHIM_HOOKS 1)
+	mkdir -p "$O/hookcheck"
+	sed -e 's/^#define SOC_GS101 1$/#define SOC_GS101 0/' "$O/board_config.h" >"$O/hookcheck/board_config.h"
+	echo '#define SOC_SHIM_HOOKS 1' >>"$O/hookcheck/board_config.h"
+	hk_cflags=${CFLAGS/"-include $O/board_config.h"/"-include $O/hookcheck/board_config.h"}
+	chk "soc_hooks call sites (shim.c, hook SoC)" "$CC" $hk_cflags -c shim.c -o "$O/hookcheck/shim.o"
+	chk "soc_hooks call sites (loader.c, hook SoC)" "$CC" $hk_cflags -c loader.c -o "$O/hookcheck/loader.o"
+	chk "soc_hooks call sites reference every always-built hook" sh -c 'u=$("$1" -u "$2/shim.o" "$2/loader.o") || exit 1; for h in entry video console pstore_fallback probes payload bootflags before_jump; do echo "$u" | grep -q " U soc_hook_$h\$" || { echo "no call of soc_hook_$h"; exit 1; }; done' sh "$NM" "$O/hookcheck"
 	chk "ramlog_host_test (compile)" gcc -O1 -Wall -Wextra -o $O/ramlog_host_test ramlog.c ramlog_host_test.c
 	chk "ramlog_host_test" $O/ramlog_host_test
 	# ASan/UBSan catch a 1-byte overflow of the report buffer (review T-98a7-assert F3); if the host gcc has no sanitizer runtime the test still runs, loudly without them
