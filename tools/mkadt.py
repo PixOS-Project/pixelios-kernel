@@ -172,16 +172,19 @@ def product_overrides(props, config, board='bluejay'):
     gamut = display_gamut(config)
     if gamut:
         out = [(k, v) for k, v in out if k != 'artwork-display-gamut'] + [('artwork-display-gamut', cstr(gamut))]
-        print(f'ADT GAP: /product artwork-display-gamut set to {gamut} (board.json artwork_display_gamut / PIXOS_ADT_GAMUT; D22AP says P3) [mkadt]', file=sys.stderr)
+        print(f'ADT GAP: /product artwork-display-gamut set to {gamut} (board.json artwork_display_gamut, PIXOS_ADT_GAMUT for such a board; D22AP says P3) [mkadt]', file=sys.stderr)
     return out
 
 
 def display_gamut(config, env=None):
     """/product artwork-display-gamut replacement, or None = the D22AP value ('P3') unchanged. board.json artwork_display_gamut sets a board's default; env
-    PIXOS_ADT_GAMUT overrides it for one build. [guess] MobileGestalt derives HasExtendedColorDisplay from it, which makes WebKit and CoreAnimation pick 10-bit
+    PIXOS_ADT_GAMUT overrides it for one build, on a board that sets artwork_display_gamut only (a board without the key, bluejay included, keeps its ADT
+    whatever the environment says). [guess] MobileGestalt derives HasExtendedColorDisplay from it, which makes WebKit and CoreAnimation pick 10-bit
     IOSurface formats; a port whose GPU path does not render those sets sRGB. Only 'sRGB' and 'P3' are accepted."""
     env = os.environ if env is None else env
-    gamut = env.get('PIXOS_ADT_GAMUT') or config.get('artwork_display_gamut')
+    if not config.get('artwork_display_gamut'):
+        return None
+    gamut = env.get('PIXOS_ADT_GAMUT') or config['artwork_display_gamut']
     if gamut and gamut not in ('sRGB', 'P3'):
         raise SystemExit(f'artwork-display-gamut {gamut!r} (board.json artwork_display_gamut / PIXOS_ADT_GAMUT): sRGB or P3 only')
     return gamut or None

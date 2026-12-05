@@ -103,17 +103,22 @@ class MkadtBoardInputs(unittest.TestCase):
         self.assertIsNone(mkadt.display_gamut({}, env={}))
         self.assertEqual(mkadt.display_gamut({"artwork_display_gamut": "sRGB"}, env={}), "sRGB")
         self.assertEqual(mkadt.display_gamut({"artwork_display_gamut": "sRGB"}, env={"PIXOS_ADT_GAMUT": "P3"}), "P3")
-        self.assertEqual(mkadt.display_gamut({}, env={"PIXOS_ADT_GAMUT": "sRGB"}), "sRGB")
+        # the environment changes only a board that sets the key: bluejay (no key) keeps P3 (PR #5 review)
+        self.assertIsNone(mkadt.display_gamut({}, env={"PIXOS_ADT_GAMUT": "sRGB"}))
+        self.assertIsNone(mkadt.display_gamut({}, env={"PIXOS_ADT_GAMUT": "rec2020"}))
         for bad in ({"artwork_display_gamut": "srgb"}, {"artwork_display_gamut": "Display P3"}):
             with self.assertRaises(SystemExit):
                 mkadt.display_gamut(bad, env={})
         with self.assertRaises(SystemExit):
-            mkadt.display_gamut({}, env={"PIXOS_ADT_GAMUT": "rec2020"})
+            mkadt.display_gamut({"artwork_display_gamut": "sRGB"}, env={"PIXOS_ADT_GAMUT": "rec2020"})
         base = [("artwork-display-gamut", b"P3\0")]
         old = os.environ.pop("PIXOS_ADT_GAMUT", None)
         try:
             self.assertEqual(dict(mkadt.product_overrides(base, {"artwork_display_gamut": "sRGB"}, "bluejay"))["artwork-display-gamut"], b"sRGB\0")
             self.assertEqual(dict(mkadt.product_overrides(base, {}, "bluejay"))["artwork-display-gamut"], b"P3\0")
+            os.environ["PIXOS_ADT_GAMUT"] = "sRGB"
+            self.assertEqual(dict(mkadt.product_overrides(base, {}, "bluejay"))["artwork-display-gamut"], b"P3\0")
+            del os.environ["PIXOS_ADT_GAMUT"]
         finally:
             if old is not None:
                 os.environ["PIXOS_ADT_GAMUT"] = old
