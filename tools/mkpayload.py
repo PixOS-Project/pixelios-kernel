@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack an xnu kernel Mach-O + ADT into the payload the sweet shim boots.
 
-  mkpayload.py KERNEL ADT OUT [--cmdline "..."] [--ramdisk IMAGE] [--wlanfw CONTAINER] [--wlancred BLOB]
+  mkpayload.py KERNEL ADT OUT [--cmdline "..."] [--ramdisk IMAGE] [--wlanfw CONTAINER] [--wlancred BLOB] [--board NAME]
 
 The kernel is linked as a PIE with LC_DYLD_CHAINED_FIXUPS. Nobody else
 (no kmutil, no iBoot) resolves those for us, and xnu only rebases static
@@ -28,6 +28,7 @@ turn into md0 (boot with rd=md0). --wlanfw does the same for the BCM4389 contain
 property WLANFW (page-rounded placement, <phys, exact size>), which nothing turns into a disk; the container is
 validated (magic, CRCs) before it is packed. --wlancred (tools/mkwlancred.py, 128 bytes) is placed the same way as property WLANCRED
 <phys, 128>; it is validated (magic, crc) and only `wlancred: present` is reported, never a phys address or any value.
+The ADT's RAM range must lie in one board.json dram_bank, or in banks that are physically adjacent (banks_cover).
 """
 import argparse, os, struct, sys
 
@@ -188,6 +189,16 @@ def lab_markers(adt_blob, cmdline):
     return found
 
 
+def banks_cover(banks, phys, size):
+    """True when [phys, phys + size) lies in physically contiguous DRAM banks: a window spanning several adjacent banks (e.g. two 2 GiB banks listed
+    separately in board.json) is one contiguous range. Asked only after the single-bank check failed, so a window one bank holds is judged as before."""
+    covered = phys
+    for base, bsize in sorted(banks):
+        if base <= covered < base + bsize:
+            covered = base + bsize
+    return phys + size <= covered
+
+
 def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet', wlanfw_path=None, wlancred_path=None, lab=False):
     buf = bytearray(open(kernel_path, 'rb').read())
     if KERNEL_TAG not in buf:
@@ -213,7 +224,7 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, board='sweet', wlan
     # The ADT decides where the kernel's RAM is (mkadt.py --highmem).
     PHYS_BASE, MEM_SIZE = adt_dram(adt_blob)
     if not any(PHYS_BASE >= base and PHYS_BASE + MEM_SIZE <= base + size
-               for base, size in boards.BOARDS[board]['dram_banks']):
+               for base, size in boards.BOARDS[board]['dram_banks']) and not banks_cover(boards.BOARDS[board]['dram_banks'], PHYS_BASE, MEM_SIZE):
         raise SystemExit(f'ADT RAM range does not fit board {board}')
     pieces = [(s['vmaddr'], s['vmsize'], buf[s['fileoff']:s['fileoff'] + s['filesize']]) for s in segs]
     ramdisk = None
@@ -287,7 +298,7 @@ if __name__ == '__main__':
     ap.add_argument('--ramdisk', help='root image for md0 (boot with rd=md0)')
     ap.add_argument('--wlanfw', help='BCM4389 firmware container (tools/pack_wlanfw.py) -> /chosen/memory-map WLANFW')
     ap.add_argument('--wlancred', help='credential blob (tools/mkwlancred.py) -> /chosen/memory-map WLANCRED')
-    ap.add_argument('--board', choices=('sweet', 'bluejay'), default='sweet')
+    ap.add_argument('--board', choices=sorted(boards.BOARDS), default='sweet')
     a = ap.parse_args()
     blob, info = build(a.kernel, a.adt, a.cmdline, a.ramdisk, a.board, a.wlanfw, a.wlancred)
     open(a.out, 'wb').write(blob)

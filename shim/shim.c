@@ -31,6 +31,7 @@
 #include "gpus2mpu.h"
 #include "gpujob.h"
 #include "touchprobe.h"
+#include "soc_hooks.h"
 #ifdef EL2_TRAP
 #include "el2.h"
 #endif
@@ -111,7 +112,11 @@ static inline void wr32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; 
 static inline void wr8(uintptr_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 
 extern char secondary_entry[];
-#if SOC_GS101
+/* The probe flow (bluejay_probe, the fault-guarded accessors, the exception skip) runs on gs101 and
+ * on every SoC that opts into the board hooks (soc_hooks.h). Its gs101-only register steps keep
+ * their own SOC_GS101 guards: DECON re-arm, PMU CPU prep, the REBOOT_BL words. */
+#define SHIM_PROBE (SOC_GS101 || SOC_SHIM_HOOKS)
+#if SHIM_PROBE
 static const uint64_t board_mpidrs[NR_CPUS] = {
 	BOARD_MPIDR_0, BOARD_MPIDR_1, BOARD_MPIDR_2, BOARD_MPIDR_3,
 	BOARD_MPIDR_4, BOARD_MPIDR_5, BOARD_MPIDR_6, BOARD_MPIDR_7,
@@ -121,7 +126,7 @@ static const uint64_t board_mpidrs[NR_CPUS] = {
 static const char *stage;	/* set at runtime: no absolute pointers in data */
 volatile uint64_t probe_entry_el;
 static volatile uint32_t probe_guard, probe_fault;
-#if SOC_GS101
+#if SHIM_PROBE
 static volatile uintptr_t probe_fault_address;
 #endif
 static volatile uint64_t sec_mpidr[NR_CPUS];
@@ -162,9 +167,9 @@ static uint64_t smc(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3)
  * usbprobe.h): sets probe_guard around the load so a data abort or
  * SError from a gated clock/power domain lands in exc_handler's
  * probe_guard skip and the caller prints "unreadable" instead of
- * panicking. That skip is compiled in only for SOC_GS101, so on
- * other boards try_read32 is only as guarded as a raw read (and
- * nothing calls it there).
+ * panicking. That skip is compiled in only for the probe SoCs
+ * (SHIM_PROBE), so on other boards try_read32 is only as guarded as
+ * a raw read (and nothing calls it there).
  */
 int try_read32(uintptr_t address, uint32_t *value)
 {
@@ -178,8 +183,8 @@ int try_read32(uintptr_t address, uint32_t *value)
 	return !probe_fault;
 }
 
-#if SOC_GS101
-/* Defined for SOC_GS101 only; declared (with try_read32) in
+#if SHIM_PROBE
+/* Defined for the probe SoCs only (SHIM_PROBE); declared (with try_read32) in
  * shim/usbgadget.h, whose only caller is usbgadget.c - linked into the
  * shim only when build.sh runs with --usb-gadget. */
 int try_write32(uintptr_t address, uint32_t value)
@@ -236,6 +241,9 @@ static void report_bluejay_watchdog(const char *label, const struct wdt_state *s
  * reset. ponytail: the WDT path assumes the s3c2410 layout and an unmasked
  * PMU reset source (UNSURE on gs101); it only runs after both PSCI calls
  * returned, i.e. already failed. */
+#if defined(REBOOT_BL) && !SOC_GS101
+#error "REBOOT_BL: the bootloader-reset words below are gs101 PMU registers"
+#endif
 #ifdef REBOOT_BL
 /* Reset INTO THE BOOTLOADER without a button press (docs/research/10): ABL reads the volatile PMU register
  * SYSIP_DAT0 (0x17460810) after reset; 0xfc = "reboot bootloader". Only EL3 can write it: the PMU SMC
@@ -305,6 +313,7 @@ static void __attribute__((noreturn)) bluejay_reset_chain(void)
 }
 
 	/* WTCON/WTCNT layout and ENABLE/RSTEN bits: https://github.com/torvalds/linux/blob/master/drivers/watchdog/s3c2410_wdt.c */
+#if SOC_GS101	/* gs101 display block; a hook SoC arms its display in soc_hook_video() */
 /* Linaro reports ABL disables DECON HW trigger: https://patchew.org/linux/20241216-gs101-simplefb-v1-0-8ccad1830281%40linaro.org/ */
 /* DECON0 is 0x1c300000 in GS101 DTS; TRIG_CON is 0x30 and HW_TRIG_EN is bit 0: https://android.googlesource.com/kernel/google-modules/display/+/661047c0c1c4939aa81fcc822bb21dc5a484f913/samsung/cal_9845/regs-decon.h */
 /* Whole-word command-mode trigger value 0x3061: https://gitlab.com/postmarketOS/pmaports/-/blob/v26.06/device/testing/soc-google-gs101/00-enable-fb.sh */
@@ -324,6 +333,7 @@ static void decon_rearm_trigger(void)
 	}
 	con_hex2("DECON TRIG", "before=", before, "after=", after);
 }
+#endif	/* SOC_GS101 */
 
 static void report_cpu(unsigned cpu)
 {
@@ -342,6 +352,7 @@ static void report_cpu(unsigned cpu)
 	con_hex("timer freq used", counter_freq());
 }
 
+#if SOC_GS101	/* gs101 PMU words and SMC; no other SoC has a derived CPU prep */
 static int prepare_bluejay_cpu(unsigned cpu)
 {
 	uint64_t caller = rsr("mpidr_el1");
@@ -362,6 +373,7 @@ static int prepare_bluejay_cpu(unsigned cpu)
 	con_hex("PMU intr-gen success", ok);
 	return ok;
 }
+#endif	/* SOC_GS101 */
 
 #ifdef USB_GADGET
 /* ---- stage-2 USB CDC-ACM log gadget (build flag --usb-gadget, default OFF) ----
@@ -571,6 +583,15 @@ static void udump_dump(void)
 static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 {
 	stage = "bluejay probe";
+#if SOC_SHIM_HOOKS
+	uint32_t soc_entry = soc_hook_entry(dtb);	/* first: before anything can hang */
+#ifdef USB_GADGET
+	if (soc_entry & SOC_ENTRY_USB_EARLY)
+		usb_gadget_start(dtb);
+#else
+	(void)soc_entry;
+#endif
+#endif
 	struct wdt_state wdt_cl0 = {0}, wdt_cl1 = {0};
 	disable_bluejay_watchdog(WDT_CL0_BASE, &wdt_cl0);
 	disable_bluejay_watchdog(WDT_CL1_BASE, &wdt_cl1);
@@ -585,19 +606,35 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	} else {
 		video = (struct fdt_video){ FB_BASE, FB_SIZE, FB_W, FB_H, FB_STRIDE };
 	}
+#if SOC_SHIM_HOOKS
+	soc_hook_video(&video);
+#endif
 	con_set_video(video.base, video.width, video.height, video.stride);
 	con_clear(0xff000000U);
 	con_str("FB", live_framebuffer ? "from live FDT" : "board fallback");
+#if SOC_SHIM_HOOKS
+	soc_hook_console(&video);
+#endif
 	con_hex("ENTRY EL", probe_entry_el);
 	pr3_marker_run();	/* style-allow: func-len legacy */ /* style-allow: sized-types legacy */
 	/* Locate the ramoops console zone before anything can crash: from
 	 * here on every checkpoint save (and the panic path) hands the log
 	 * to Android through pstore. */
+#if SOC_SHIM_HOOKS
+	if (!pstore_init(dtb))
+		soc_hook_pstore_fallback();
+#else
 	pstore_init(dtb);
+#endif
 	pstore_save();			/* checkpoint 1: earliest log */
+#if SOC_SHIM_HOOKS
+	soc_hook_probes();
+#endif
 	report_bluejay_watchdog("WDT CL0", &wdt_cl0);
 	report_bluejay_watchdog("WDT CL1", &wdt_cl1);
+#if SOC_GS101
 	decon_rearm_trigger();
+#endif
 	pstore_save();			/* checkpoint 2: watchdog + DECON */
 #ifdef PMIC_SRC
 	/* READ-ONLY (--pmic-src, pmicsrc.c, docs/research/139): the PMIC reset-source latches through
@@ -617,6 +654,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	 * probe (and the USB log, if built in), so a failure still yields
 	 * data. The probe sections never run on the success path. */
 	con_str("SECTION", "boot XNU");
+#if SOC_SHIM_HOOKS
+	soc_hook_pre_xnu();
+#endif
 #ifdef XNU_UFS
 	/* ABL shut the UFS host down; XNU's sweet_ufs driver (patch 0080) expects HCE + link up. */
 	con_hex("UFS cold init rc", (uint32_t)ufs_cold_init());
@@ -693,6 +733,9 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	}
 #endif
 #ifdef USB_GADGET
+#if SOC_SHIM_HOOKS
+	if (!(soc_entry & SOC_ENTRY_USB_EARLY))	/* else soc_hook_entry() asked for it at the top */
+#endif
 	usb_gadget_start(dtb);		/* live log from here on */
 #endif
 #if defined(EL2_TRAP) && !defined(EL2_RESIDENT)	/* EL2_RESIDENT (SPEC 3.4 (b) design item 1 (ii)): the T1/T2 test reads are compiled out, there is no trap page */
@@ -741,12 +784,16 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 			/* ALREADY_ON / ON_PENDING: the core is coming; just wait. */
 			con_str("CPU path", "already on / on pending; wait");
 		} else {
+#if SOC_GS101
 			con_str("CPU path", "error: PMU prep, then one retry");
 			prepare_bluejay_cpu(cpu);
 			ret = (int32_t)smc(PSCI_CPU_ON, board_mpidrs[cpu],
 						   (uintptr_t)secondary_entry, cpu);
 			con_hex2("CPU_ON 2nd", "cpu=", cpu, "ret=", (uint32_t)ret);
 			retried = 1;
+#else
+			con_str("CPU path", "error: no CPU prep for this SoC; not retried");
+#endif
 		}
 		/* 2 s: A76s can take ~300 ms to reach secondary_entry. */
 		uint64_t deadline = now() + counter_freq() * 2;
@@ -1022,7 +1069,7 @@ static void __attribute__((noreturn)) bluejay_probe(uintptr_t dtb)
 	bluejay_reset_chain();
 #endif
 }
-#endif
+#endif	/* SHIM_PROBE */
 
 static uint64_t now(void)
 {
@@ -1044,8 +1091,9 @@ uint64_t touch_ticks(void)	/* touchprobe.c / gpupower.c: bounded waits (CNTPCT) 
 }
 #endif
 
-static void __attribute__((noreturn)) reset(unsigned after_s)
+static void __attribute__((noreturn)) reset(uint32_t after_s)
 {
+	/* style-allow: assert on the stop path (STYLE-C rule 4: no assertion in reset) */
 	(void)after_s;	/* unused under --pstore-fast */
 #if SOC_GS101
 #ifdef PSTORE_FAST
@@ -1059,6 +1107,20 @@ static void __attribute__((noreturn)) reset(unsigned after_s)
 	pager_replay();
 	bluejay_reset_chain();
 #endif
+#elif SOC_SHIM_HOOKS
+	/* A hook SoC: PSCI only. The branch below writes sweet's Qualcomm restart-reason and PSHOLD
+	 * words, which are not this SoC's. */
+	con_skip();
+#ifdef PSTORE_FAST
+	after_s = 5;
+#endif
+	con_hex("RESET PSCI SYSTEM_RESET in s", after_s);
+	wait_ticks(counter_freq() * after_s);
+	__asm__ volatile("dsb sy" ::: "memory");
+	smc(PSCI_SYSTEM_RESET, 0, 0, 0);
+	/* bounded: halt on purpose: the reset was requested, wait for it to take effect */
+	for (;;)
+		__asm__ volatile("wfe");
 #else
 	con_skip();
 	con_str("RESET", after_s > 20 ? "in 40s" : "in 20s");
@@ -1101,6 +1163,8 @@ void __attribute__((noreturn)) shim_halt(void)
 		(void)try_write32(WDT_CL0_BASE + 8, 1);
 		(void)try_write32(WDT_CL0_BASE, (3U << 3) | (1U << 5) | 1U);
 	}
+#elif SOC_SHIM_HOOKS
+	(void)smc(PSCI_SYSTEM_RESET, 0, 0, 0);	/* a hook SoC: PSCI only (no sweet words) */
 #else
 	wr32(IMEM_RESTART_REASON, RESTART_BOOTLOADER);
 	__asm__ volatile("dsb sy" ::: "memory");
@@ -1145,11 +1209,12 @@ static void irq_handler(void)
 
 void exc_handler(uint64_t slot, uint64_t *regs)
 {
+	/* style-allow: assert on the stop path (STYLE-C rule 4: no assertion in exc_handler) */
 	if (slot == 5) {	/* IRQ from current EL */
 		irq_handler();
 		return;
 	}
-#if SOC_GS101
+#if SHIM_PROBE
 	if (probe_guard) {
 		if (slot == 4) {
 			uint64_t esr = rsr("esr_el1");
@@ -1435,7 +1500,8 @@ static uint32_t to_us(uint64_t ticks)
 
 void shim_main(uint64_t dtb)
 {
-#if SOC_GS101
+	/* style-allow: assert stage dispatch only; the checks live in the stages it calls (loader.c) */
+#if SHIM_PROBE
 	bluejay_probe(dtb);
 #endif
 	struct mmu_info mi = { 0 };	/* mmu_enable can bail before n_l3/sctlr_* are set */
@@ -1463,7 +1529,7 @@ void shim_main(uint64_t dtb)
 	uint64_t mem_off = ticks_mem();
 
 	stage = "mmu enable";
-	int rc = mmu_enable(&mi, dtb);
+	int32_t rc = mmu_enable(&mi, dtb);
 
 	stage = "fill on";
 	uint64_t fill_on = rc ? 0 : ticks_fill(RED);

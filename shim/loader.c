@@ -166,7 +166,7 @@ const char *loader_boot(uintptr_t dtb)
 	tail_hit = payload_addr != 0;
 #endif
 	if (!payload_addr)
-		payload_addr = shim_find_magic(rd_start, rd_end, "SWEETXNU", 8);
+		payload_addr = SOC_HOOK_FIND_PAYLOAD(rd_start, rd_end, "SWEETXNU", 8);	/* soc_hooks.h */
 	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t_scan1));
 	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
 	uint32_t scan_ms = (uint32_t)(frq >= 1000 ? (t_scan1 - t_scan0) / (frq / 1000) : 0);
@@ -219,9 +219,9 @@ const char *loader_boot(uintptr_t dtb)
 	zero64(ba_pa, PAGE_16K);
 	volatile struct boot_args *ba = (volatile struct boot_args *)ba_pa;
 #ifdef EL2_RESIDENT
-	uint64_t bootflags = payload_bootflags(1, el2_s2_on);
+	uint64_t bootflags = SOC_HOOK_BOOTFLAGS(payload_bootflags(1, el2_s2_on));
 #else
-	uint64_t bootflags = 0;
+	uint64_t bootflags = SOC_HOOK_BOOTFLAGS(0);	/* soc_hooks.h */
 #endif
 	payload_fill_boot_args(ba, p, top, adt_pa - pa_of_va_base, bootflags);	/* xnu reads deviceTreeP with the MMU on: a VA */
 	/* --mif-clk (T-5030): MIF/INT GET + one MIF request, sweetmif* tokens; no-op otherwise */
@@ -258,7 +258,7 @@ const char *loader_boot(uintptr_t dtb)
 	uintptr_t entry_pa = p->entry_va + pa_of_va_base;
 	con_hex("JUMP", entry_pa);
 	con_str("XNU", "jumping (fbcon clears screen)");
-
+	SOC_HOOK_BEFORE_JUMP();	/* soc_hooks.h: the last SoC step before the jump */
 	/* Everything was written with the MMU and caches off; drop any stale I-cache lines too. */
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
 	((xnu_entry_t)entry_pa)(ba_pa);
