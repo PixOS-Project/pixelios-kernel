@@ -174,6 +174,9 @@ static const char *gsnpsid_family(uint32_t gsnpsid)
 
 void usbprobe_report(uintptr_t fdt)
 {
+	/* style-allow: assert report only, every read is fault-guarded and printed */
+	/* style-allow: func-len one long list of register reads and prints (legacy, unchanged here) */
+	/* style-allow: sized-types legacy counters, not touched by the board-base change */
 	char line[RAMLOG_LINE_MAX];
 	unsigned p;
 
@@ -323,6 +326,7 @@ void usbprobe_report(uintptr_t fdt)
 		emit("USB", line, p);
 	}
 
+#ifdef USBPROBE_PHY_BASE	/* gs101 PHY bank + PMU words: built-in window only (usbprobe.h) */
 	/* USB2 PHY common register bank: first 0x40 bytes as words. */
 	for (unsigned row = 0; row < USBPROBE_PHY_DUMP_WORDS / 4; row++) {
 		p = 0;
@@ -350,6 +354,7 @@ void usbprobe_report(uintptr_t fdt)
 	p = put_reg(line, sizeof(line), p, "usb20", &pmu20);
 	p = put_reg(line, sizeof(line), p, " usbdp", &pmudp);
 	emit("USB", line, p);
+#endif
 
 	/* Event-buffer range flags: where does GEVNTADR point, and is that
 	 * inside an FDT reserved range or inside the shim image? */
