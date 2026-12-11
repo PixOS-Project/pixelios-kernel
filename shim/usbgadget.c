@@ -16,12 +16,12 @@
  */
 #include <stddef.h>
 #include <stdint.h>
-
+#include "usbprobe.h"	/* USBPROBE_DWC3_BASE: the board's DWC3 (USB_BASE) or gs101's */
 #include "console.h"
 #include "usbproto.h"
 #include "usbgadget.h"
 
-#define USBG_DWC3_BASE		0x11110000UL	/* usbprobe.c */
+#define USBG_DWC3_BASE		USBPROBE_DWC3_BASE	/* usbprobe.h */
 
 /* Whitelist for w32(): the DWC3 device register window (stage-2 task). */
 #define USBG_DEP_LO		0xC800u	/* DEPCMD blocks of phys eps 0..3 */

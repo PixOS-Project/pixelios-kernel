@@ -577,6 +577,21 @@ def _pstore_macros(board, values):
     return [f"#define {macro} {values[key]:#x}UL" for macro, key in _PSTORE_KEYS]
 
 
+USB_BASE_BUILTIN = 0x11110000	# shim/usbprobe.h: the DWC3 window the shim uses when the board header has no USB_BASE (gs101's)
+
+
+def _usb_base_macro(board, values):
+    """USB_BASE (soc.json usb_base, the DWC3 core) for a shim_hooks SoC: shim/usbprobe.h and usbgadget.c then use the board's controller
+    instead of the built-in gs101 window, and usbprobe.c skips the gs101 USB PHY / PMU words. Emitted for hook SoCs only, so the gs101
+    header (and every gs101 object) stays as it was; tools/test_boards_usb_base.py pins the built-in window to gs101's soc.json usb_base.
+    A hook SoC must name its controller (the gadget would otherwise program gs101's address)."""
+    if "usb_base" not in values:
+        raise ValueError(f"{board}: a shim_hooks SoC needs soc.json usb_base (the shim's USB code would use gs101's DWC3 window)")
+    if not isinstance(values["usb_base"], int) or values["usb_base"] <= 0 or values["usb_base"] % 0x10000:
+        raise ValueError(f"{board}: usb_base must be a positive, 64 KiB aligned address, got {values['usb_base']!r}")
+    return [f"#define USB_BASE {values['usb_base']:#x}UL"]
+
+
 def c_header(board: str) -> str:
     values = BOARDS[board]
     names = {
@@ -608,6 +623,7 @@ def c_header(board: str) -> str:
         lines.append(f"#define SOC_{name} {1 if name == this_soc else 0}")
     if shim_hooks(board):	# only when set: a board without the key gets the same header as before (shim/soc_hooks.h defaults it to 0)
         lines.append("#define SOC_SHIM_HOOKS 1")
+        lines += _usb_base_macro(board, values)
     for key, addr in sorted(values.get("wlan", {}).items()):
         lines.append(f"#define WLAN_{key.upper()} {int(addr, 0):#x}UL")
     if "gpu" in values:

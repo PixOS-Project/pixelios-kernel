@@ -2,6 +2,7 @@
 `--get shim_hooks` prints 1 only for a board whose soc.json sets "shim_hooks": true; every other header stays as it was.
 The opt-in cases run on a private copy of the device/ and soc/ JSON (no file of the checkout is written)."""
 import contextlib
+import itertools
 import json
 import os
 import shutil
@@ -19,13 +20,14 @@ HOOK_LINE = "#define SOC_SHIM_HOOKS 1"
 
 def copy_tree(dst):
     """device/*/*/board.json, soc/*/*/soc.json and tools/boards.py of the checkout, at the same paths under dst."""
-    for rel in ("device", "soc"):
-        for d, _, files in os.walk(os.path.join(ROOT, rel)):
-            for f in files:
-                if f in ("board.json", "soc.json"):
-                    out = os.path.join(dst, os.path.relpath(d, ROOT))
-                    os.makedirs(out, exist_ok=True)
-                    shutil.copy2(os.path.join(d, f), out)
+    # literal tops, not a loop variable: tools/unit_select.py can then bound the walk to device/ and soc/ (a walk it cannot bound makes
+    # this file, and every test that imports copy_tree, an always-run test)
+    for d, _, files in itertools.chain(os.walk(os.path.join(ROOT, "device")), os.walk(os.path.join(ROOT, "soc"))):
+        for f in files:
+            if f in ("board.json", "soc.json"):
+                out = os.path.join(dst, os.path.relpath(d, ROOT))
+                os.makedirs(out, exist_ok=True)
+                shutil.copy2(os.path.join(d, f), out)
     os.makedirs(os.path.join(dst, "tools"))
     shutil.copy2(os.path.join(ROOT, "tools", "boards.py"), os.path.join(dst, "tools"))
 
@@ -78,7 +80,8 @@ class ShimHooksFlag(unittest.TestCase):
         with boards_at(self.tmp):
             self.assertEqual({b: boards.c_header(b) for b in boards.BOARDS}, real)
 
-    def test_opt_in_adds_one_line_after_the_soc_macros(self):
+    def test_opt_in_adds_the_hook_lines_after_the_soc_macros(self):
+        # SOC_SHIM_HOOKS and the SoC's USB_BASE (gs101's soc.json usb_base here), nothing else
         real = boards.c_header("bluejay").splitlines()
         edit_json(gs101_soc_json(self.tmp), shim_hooks=True)
         with boards_at(self.tmp):
@@ -89,9 +92,10 @@ class ShimHooksFlag(unittest.TestCase):
                 self.assertNotIn("SOC_SHIM_HOOKS", boards.c_header(b), b)
         self.assertEqual(hooked.count(HOOK_LINE), 1)
         i = hooked.index(HOOK_LINE)
-        self.assertEqual(hooked[:i] + hooked[i + 1:], real)
+        self.assertEqual(hooked[i + 1], "#define USB_BASE 0x11110000UL")
+        self.assertEqual(hooked[:i] + hooked[i + 2:], real)
         self.assertTrue(hooked[i - 1].startswith("#define SOC_"), hooked[i - 1])
-        self.assertFalse(hooked[i + 1].startswith("#define SOC_"), hooked[i + 1])
+        self.assertFalse(hooked[i + 2].startswith("#define SOC_"), hooked[i + 2])
         out = subprocess.run([sys.executable, "-I", os.path.join(self.tmp, "tools", "boards.py"), "bluejay", "--get", "shim_hooks"],
                              capture_output=True, text=True, cwd=ROOT)
         self.assertEqual((out.returncode, out.stdout), (0, "1\n"), out.stderr)
