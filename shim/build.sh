@@ -96,6 +96,11 @@ export O
 PYTHON=${PYTHON:-python3}
 soc=$("$PYTHON" ../tools/boards.py "$board" --get soc 2>/dev/null) || { echo "unknown board: $board (tools/pix devices)" >&2; exit 2; }
 gs101=0; [ "$soc" = google/gs101 ] && gs101=1
+# A SoC that opts into the board hooks (soc.json "shim_hooks", shim/soc_hooks.h) runs the shared probe flow like gs101 (shim.c SHIM_PROBE:
+# try_write32, the watchdog step, the USB gadget, --boot-xnu); the flags that need only that flow accept either (probe_soc). Every other
+# flag keeps its gs101 check: its code reads gs101 board keys.
+shim_hooks=$("$PYTHON" ../tools/boards.py "$board" --get shim_hooks) || exit 2
+probe_soc=$gs101; [ "$shim_hooks" = 1 ] && probe_soc=1
 if [ "$udump_mib" != 0 ]; then
 	# Framed read-only userdata dump over the USB gadget
 	# (default OFF). UDUMP_MAX_BLOCKS = 16384 blocks = 64 MiB.
@@ -127,9 +132,12 @@ CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -march=armv8-a+crc -mgeneral-regs-
 [ "$pr3_marker" != 1 ] || [ "$boot_xnu" != 1 ] || { echo "--pr3-marker is a shim-only probe (site A is XNU RAM)" >&2; exit 2; }
 [ "$pr3_marker" != 1 ] || [ "$gs101" = 1 ] || { echo "--pr3-marker needs a gs101 board (try_write32)" >&2; exit 2; }
 if [ "$usb_gadget" = 1 ]; then
-	# Stage-2 CDC-ACM log gadget (default OFF): bluejay only (needs try_write32).
-	[ "$gs101" = 1 ] || { echo "--usb-gadget needs a gs101 board" >&2; exit 2; }
+	# Stage-2 CDC-ACM log gadget (default OFF): a probe SoC only (needs try_write32).
+	[ "$probe_soc" = 1 ] || { echo "--usb-gadget needs a gs101 board or a SoC with shim_hooks" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DUSB_GADGET"
+	# soc.json "usb_hs_only": the SoC's gadget has only run at high speed, so the SuperSpeed default (port of xnu 0173) is not assumed there
+	usb_hs_only=$("$PYTHON" ../tools/boards.py "$board" --get usb_hs_only) || exit 2
+	[ "$usb_hs_only" != 1 ] || usb2=1
 	if [ "$usb2" = 1 ]; then
 		CFLAGS="$CFLAGS -DUSB_GADGET_HS_ONLY"
 		echo "USB2 GAP: --usb2: shim gadget forced to high speed (opt-out of the SuperSpeed default)" >&2
@@ -292,8 +300,8 @@ if [ "$el2_trap" = 1 ]; then
 	fi
 fi
 if [ "$boot_xnu" = 1 ]; then
-	# Jump into the SWEETXNU payload (ramdisk) right after display setup; bluejay only.
-	[ "$gs101" = 1 ] || { echo "--boot-xnu needs a gs101 board" >&2; exit 2; }
+	# Jump into the SWEETXNU payload (ramdisk; see payload_in_image below) right after display setup; a probe SoC only.
+	[ "$probe_soc" = 1 ] || { echo "--boot-xnu needs a gs101 board or a SoC with shim_hooks" >&2; exit 2; }
 	CFLAGS="$CFLAGS -DBOOT_XNU"
 fi
 if [ "$gpu_handover" = 1 ]; then
@@ -345,8 +353,7 @@ for f in ufsdiag ufsinit; do
 	"$CC" $CFLAGS -I"$socshim" -I. -c "$socshim/$f.c" -o "$O/$f.o"
 done
 # Board hooks (soc_hooks.h): only a SoC whose soc.json sets "shim_hooks": true has a soc_hooks.c, compiled and
-# linked here; boards.py emits SOC_SHIM_HOOKS 1 for it. Without the key nothing is compiled or linked.
-shim_hooks=$("$PYTHON" ../tools/boards.py "$board" --get shim_hooks) || exit 2
+# linked here; boards.py emits SOC_SHIM_HOOKS 1 for it (shim_hooks is read at the top). Without the key nothing is compiled or linked.
 hook_objs=
 if [ "$shim_hooks" = 1 ]; then
 	"$CC" $CFLAGS -I"$socshim" -I. -c "$socshim/soc_hooks.c" -o "$O/soc_hooks.o"
@@ -356,8 +363,8 @@ fi
 # cross-compiled with the shim CFLAGS on EVERY build so the object
 # audits in tools/test-bluejay-boot.py always see them; they are only
 # LINKED with --usb-gadget, so the default images stay unchanged.
-# usbgadget.o calls try_write32, which shim.c defines under
-# SOC_GS101, so --usb-gadget is only meaningful with a gs101 board.
+# usbgadget.o calls try_write32, which shim.c defines under SHIM_PROBE
+# (gs101 or a shim_hooks SoC), so --usb-gadget needs such a board.
 "$CC" $CFLAGS -c usbproto.c -o $O/usbproto.o
 "$CC" $CFLAGS -c usbgadget.c -o $O/usbgadget.o
 "$CC" $CFLAGS -c usbpool.c -o $O/usbpool.o
@@ -524,6 +531,14 @@ abs=$("$READELF" -r $O/shim.o $O/shim_assert.o $O/console.o $O/ramlog.o $O/mmu.o
 size_hex=$("$NM" $O/shim.elf | awk '$3=="_end"{print $1}')
 size=$((16#$size_hex))
 truncate -s "$size" $O/Image
+payload_in_image=$("$PYTHON" ../tools/boards.py "$board" --get payload_in_image) || exit 2
+if [ -n "$payload" ] && [ "$payload_in_image" = 1 ]; then
+	# soc.json "payload_in_image": the payload also travels inside the kernel Image, right after _end, and the arm64 header's image_size
+	# (offset 16) is patched to cover it, for a bootloader that copies exactly image_size bytes but does not put the ramdisk where /chosen
+	# says; the SoC's soc_hook_payload() finds it at _end. The ramdisk keeps its copy.
+	cat "$payload" >>$O/Image
+	"$PYTHON" -c 'import os, struct, sys; f = open(sys.argv[1], "r+b"); f.seek(16); f.write(struct.pack("<Q", os.path.getsize(sys.argv[1]))); f.close()' $O/Image
+fi
 if [ -n "$payload" ]; then
 	cp "$payload" $O/ramdisk.bin
 else
@@ -609,6 +624,9 @@ else
 	chk "usbgadget_host_test HS-only" $O/usbgadget_host_test_hs
 	chk "usbpool_host_test (compile)" gcc -O1 -Wall -Wextra -I. -DUSB_DMA_HI_BASE=1 -o $O/usbpool_host_test usbpool.c usbpool_host_test.c
 	chk "usbpool_host_test" $O/usbpool_host_test
+	# The el2/wlan/gpu/touch/ACPM host tests below need the gs101 board keys (soc/google/gs101/soc.json: wlan, gpu, acpm, touch_*), which a
+	# board on another SoC does not have: they run on gs101 boards only. The gate builds bluejay, where every one of them runs.
+	if [ "$gs101" = 1 ]; then
 	# --el2-trap (el2.c, EL2_TRAP only): pure decode/dispatch/accounting, then the real printer against the run-plan regexes (spec B3 / B3p). The default image never links el2.c.
 	chk "el2_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -DEL2_TRAP -I. -o $O/el2_host_test el2.c el2_host_test.c
 	chk "el2_host_test" $O/el2_host_test
@@ -748,6 +766,7 @@ else
 	chk "a MIF_CLK_LEVEL_KHZ that is not a MIF table row does not compile" sh -c '! gcc -O1 -w -DMIF_CLK -DMIF_CLK_LEVEL_KHZ=1716001 -I. -I$O -include $O/board_config.h -c -o /dev/null acpm.c 2>/dev/null'
 	chk "MIF_CLK_LEVEL_KHZ without MIF_CLK does not compile" sh -c '! gcc -O1 -w -DMIF_CLK_LEVEL_KHZ=1716000 -I. -I$O -include $O/board_config.h -c -o /dev/null acpm.c 2>/dev/null'
 	chk "acpm objects built without --mif-clk have no acpm_dvfs_mif_top" sh -c 'test -s $O/acpm_ro.o && test -s $O/acpm_dvfs_ro.o && test -s $O/acpm_dvfs_rw.o && test -s $O/acpm_gpuclk.o && ! nm $O/acpm_ro.o $O/acpm_dvfs_ro.o $O/acpm_dvfs_rw.o $O/acpm_gpuclk.o | grep -q acpm_dvfs_mif_top'
+	fi
 	chk "udump_host_test (compile)" gcc -O1 -Wall -Wextra -Werror -I. -o $O/udump_host_test udump.c udump_host_test.c
 	chk "udump_host_test" $O/udump_host_test
 	# the debounce under test is the header shipped in xnu patch 0087 (new-file hunk: drop the leading "+")

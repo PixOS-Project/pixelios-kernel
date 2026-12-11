@@ -14,7 +14,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from tools import adt, boards, mkadt  # noqa: E402
-from tools.test_boards_shim_hooks import boards_at, copy_tree, edit_json  # noqa: E402
+from tools.test_boards_shim_hooks import TRUNK_BOARDS, boards_at, copy_tree, edit_json  # noqa: E402
 
 SEED = b"\0" * 64
 HOOK_MODULE = '''from tools.mkadt import cstr, node
@@ -172,7 +172,7 @@ class MkadtBoardInputs(unittest.TestCase):
         return path
 
     def test_adt_hooks_opt_in(self):
-        for board in boards.BOARDS:
+        for board in TRUNK_BOARDS:
             self.assertIsNone(mkadt.soc_adt_hooks(board), board)
         tools = os.path.join(self.tmp, "tools")
         for f in ("mkadt.py", "adt.py"):

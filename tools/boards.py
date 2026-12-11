@@ -11,7 +11,7 @@ constants (name, codename, soc, status, marketing, notes) are metadata. Integers
 written as "0x..." strings. Run `tools/pix devices` to list them.
 
   boards.py BOARD OUT.h          write the generated C header
-  boards.py BOARD --get KEY      print one value (shell use), e.g. soc_dir; shim_hooks prints 1 or 0
+  boards.py BOARD --get KEY      print one value (shell use), e.g. soc_dir; a SOC_FLAGS key prints 1 or 0
 """
 import glob
 import json
@@ -66,6 +66,14 @@ def soc_flag(board, key):
     if not isinstance(v, bool):
         raise ValueError(f"{board}: soc.json {key} must be true or false, got {v!r}")
     return v
+
+
+# The soc.json opt-ins (soc_flag rules) that shell callers read with `--get KEY`:
+#  shim_hooks        the SoC implements shim/soc_hooks.h (soc/<vendor>/<soc>/shim/soc_hooks.c)
+#  adt_hooks         tools/mkadt_<soc>.py adds the SoC's ADT nodes
+#  payload_in_image  shim/build.sh also appends the XNU payload to the kernel Image (image_size covers it); the hooks find it at _end
+#  usb_hs_only       shim/build.sh builds the USB gadget high speed only (--usb2), the SoC's gadget never ran SuperSpeed
+SOC_FLAGS = ("shim_hooks", "adt_hooks", "payload_in_image", "usb_hs_only")
 
 
 def shim_hooks(board):
@@ -719,9 +727,9 @@ if __name__ == "__main__":
             print(soc_dir(args.board))
         elif args.get == "soc":
             print(_DEVICES[args.board][2]["soc"])
-        elif args.get == "shim_hooks":
+        elif args.get in SOC_FLAGS:
             try:
-                print(1 if shim_hooks(args.board) else 0)
+                print(1 if soc_flag(args.board, args.get) else 0)
             except ValueError as exc:
                 raise SystemExit(f"error: {exc}")
         else:

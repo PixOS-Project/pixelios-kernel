@@ -15,6 +15,9 @@ sys.path.insert(0, ROOT)
 from tools import boards  # noqa: E402
 
 HOOK_LINE = "#define SOC_SHIM_HOOKS 1"
+# The boards that were on main before any SoC opted into a flag: their headers and flags must stay as they were. A board that
+# comes with its own hook SoC is not one of them, so the checks below name these instead of iterating over every board.
+TRUNK_BOARDS = ("bluejay", "sweet")
 
 
 def copy_tree(dst):
@@ -64,8 +67,8 @@ class ShimHooksFlag(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def test_trunk_boards_have_no_hooks(self):
-        # no SoC on trunk opts in: no header carries the macro and --get prints 0
-        for board in boards.BOARDS:
+        # no trunk SoC opts in: no trunk header carries the macro and --get prints 0
+        for board in TRUNK_BOARDS:
             self.assertFalse(boards.shim_hooks(board), board)
             self.assertNotIn("SOC_SHIM_HOOKS", boards.c_header(board), board)
         out = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "boards.py"), "bluejay", "--get", "shim_hooks"],
@@ -84,7 +87,7 @@ class ShimHooksFlag(unittest.TestCase):
         with boards_at(self.tmp):
             self.assertTrue(boards.shim_hooks("bluejay"))
             hooked = boards.c_header("bluejay").splitlines()
-            other = [b for b in boards.BOARDS if boards._DEVICES[b][2]["soc"] != "google/gs101"]
+            other = [b for b in TRUNK_BOARDS if boards._DEVICES[b][2]["soc"] != "google/gs101"]
             for b in other:
                 self.assertNotIn("SOC_SHIM_HOOKS", boards.c_header(b), b)
         self.assertEqual(hooked.count(HOOK_LINE), 1)

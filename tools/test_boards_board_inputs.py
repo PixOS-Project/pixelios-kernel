@@ -10,7 +10,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from tools import boards  # noqa: E402
-from tools.test_boards_shim_hooks import boards_at, copy_tree, edit_json, gs101_soc_json  # noqa: E402
+from tools.test_boards_shim_hooks import TRUNK_BOARDS, boards_at, copy_tree, edit_json, gs101_soc_json  # noqa: E402
 
 PSTORE = {"pstore_base": "0xfd3ff000", "pstore_size": "0x400000", "pstore_console_size": "0x200000"}
 PSTORE_LINES = ["#define PSTORE_BASE 0xfd3ff000UL", "#define PSTORE_SIZE 0x400000UL", "#define PSTORE_CONSOLE_SIZE 0x200000UL"]
@@ -69,11 +69,11 @@ class BoardInputs(unittest.TestCase):
 
     def test_soc_flags_follow_the_shim_hooks_rules(self):
         saved = {p: read(p) for p in (gs101_soc_json(self.tmp), self.bluejay_json)}
-        for key in ("shim_hooks", "adt_hooks"):
+        for key in boards.SOC_FLAGS:
             for p, text in saved.items():		# back to the checkout's JSON
                 with open(p, "w") as f:
                     f.write(text)
-            for board in boards.BOARDS:
+            for board in TRUNK_BOARDS:
                 self.assertIs(boards.soc_flag(board, key), False, (board, key))
             edit_json(gs101_soc_json(self.tmp), **{key: True})
             with boards_at(self.tmp):
@@ -88,6 +88,24 @@ class BoardInputs(unittest.TestCase):
             with boards_at(self.tmp):
                 with self.assertRaisesRegex(ValueError, "soc.json key"):
                     boards.soc_flag("bluejay", key)
+
+    def test_get_prints_every_soc_flag(self):
+        # shim/build.sh reads shim_hooks, payload_in_image and usb_hs_only through `boards.py BOARD --get KEY`: 0 on trunk, 1 when opted in
+        import subprocess
+        script = os.path.join(self.tmp, "tools", "boards.py")
+        for key in boards.SOC_FLAGS:
+            for board in TRUNK_BOARDS:
+                out = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "boards.py"), board, "--get", key],
+                                     capture_output=True, text=True)
+                self.assertEqual((out.returncode, out.stdout), (0, "0\n"), (board, key, out.stderr))
+            edit_json(gs101_soc_json(self.tmp), **{key: True})
+            out = subprocess.run([sys.executable, "-I", script, "bluejay", "--get", key], capture_output=True, text=True)
+            self.assertEqual((out.returncode, out.stdout), (0, "1\n"), (key, out.stderr))
+            edit_json(gs101_soc_json(self.tmp), **{key: "yes"})
+            out = subprocess.run([sys.executable, "-I", script, "bluejay", "--get", key], capture_output=True, text=True)
+            self.assertNotEqual(out.returncode, 0, key)
+            self.assertIn("must be true or false", out.stderr, key)
+            edit_json(gs101_soc_json(self.tmp), **{key: False})
 
     def test_wlan_seq_source_line(self):
         path = os.path.join(ROOT, boards.soc_dir("bluejay"), "wlan_seq.json")
